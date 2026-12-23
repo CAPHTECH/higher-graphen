@@ -66,7 +66,7 @@ impl InMemorySpaceStore {
             .spaces
             .get_mut(&incidence.space_id)
             .expect("validated incidence space should exist");
-        push_unique(&mut space.incidence_ids, incidence.id.clone());
+        space.incidence_ids.push(incidence.id.clone());
         Ok(incidence)
     }
 
@@ -85,7 +85,7 @@ impl InMemorySpaceStore {
             .spaces
             .get_mut(&complex.space_id)
             .expect("validated complex space should exist");
-        push_unique(&mut space.complex_ids, complex.id.clone());
+        space.complex_ids.push(complex.id.clone());
         Ok(complex)
     }
 
@@ -526,7 +526,7 @@ impl InMemorySpaceStore {
             .spaces
             .get_mut(&cell.space_id)
             .expect("validated cell space should exist");
-        push_unique(&mut space.cell_ids, cell.id.clone());
+        space.cell_ids.push(cell.id.clone());
         for context_id in &cell.context_ids {
             push_unique(&mut space.context_ids, context_id.clone());
         }
@@ -551,6 +551,10 @@ impl InMemorySpaceStore {
 }
 
 mod construction;
+mod patch;
+mod query;
 
+#[cfg(test)]
+mod patch_tests;
 #[cfg(test)]
 mod pushout_store_adapter_tests;

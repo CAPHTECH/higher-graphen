@@ -18,11 +18,7 @@ pub(super) fn assemble_candidate(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let max_dimension = cells
-        .iter()
-        .map(|cell| cell.dimension)
-        .max()
-        .map_or(0, |value| value);
+    let max_dimension = cells.iter().map(|cell| cell.dimension).max().unwrap_or(0);
     let complex_fragment = name
         .trim()
         .to_ascii_lowercase()

@@ -163,7 +163,7 @@ objects rather than hidden implementation details.
 ## Release And Install
 
 The latest release is
-[`v0.7.1`](https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.7.1),
+[`v0.8.0`](https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.8.0),
 which includes Darwin arm64 binaries for the `casegraphen` and `highergraphen`
 CLIs.
 
@@ -182,8 +182,8 @@ Library consumers can depend on the workspace crates directly, for example:
 
 ```toml
 [dependencies]
-higher-graphen-core = "0.7.1"
-higher-graphen-runtime = "0.7.1"
+higher-graphen-core = "0.8.0"
+higher-graphen-runtime = "0.8.0"
 ```
 
 The example workspace packages remain unpublished validation fixtures. To build

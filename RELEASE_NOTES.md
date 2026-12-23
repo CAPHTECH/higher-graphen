@@ -1,5 +1,32 @@
 # Release Notes
 
+## v0.8.0
+
+Release scope:
+
+- Minor release for the HigherGraphen Rust workspace at `0.8.0`.
+- Adds domain-neutral atomic batch patching, incidence queries, space
+  snapshots, and origin-based replacement helpers to `higher-graphen-structure`
+  to support incremental graph indexers (such as CodeGraphen). Zero new
+  dependencies, no consumer domain vocabulary. Design spec:
+  `docs/specs/space-patch.md`. Formal model: `docs/specs/xiryu/space_patch.xry`
+  (k-induction verified).
+
+Highlights:
+
+- Atomic space patching: `SpacePatch`, `SpacePatchOp`, `DanglingPolicy`
+  (`Reject` default, `Cascade` with recursive coface closure),
+  `SpacePatchReceipt` (`changed_cell_ids()`, `is_noop()`), and staged atomic
+  `InMemorySpaceStore::apply_patch` with canonical sorted membership lists and
+  space-level `context_ids` preservation.
+- Query, snapshot, and origin helpers: `IncidenceQuery`, `SpaceSnapshot`,
+  `CellQuery::with_source_uri`, `cells_in_space`, `incidences_in_space`,
+  `query_incidences`, `snapshot`, `from_snapshot`, and
+  `build_replace_by_source_uri_patch`.
+- Performance and compatibility: removed redundant $O(N^2)$ uniqueness scans on
+  already-verified absent inserts in `space/store.rs`, and resolved a
+  `clippy::map_or_identity` lint in `morphism/helpers.rs` on rustc 1.99.
+
 ## v0.7.1
 
 Release scope:

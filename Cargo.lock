@@ -8,31 +8,23 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb5db76e7f1415e03e4dcb94804ed92093edb01dea1585677630a2213514c098"
 dependencies = [
- "higher-graphen-core 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "higher-graphen-projection 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "higher-graphen-reasoning 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "higher-graphen-structure 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "higher-graphen-architecture-smoke"
-version = "0.7.1"
-dependencies = [
- "casegraphen",
  "higher-graphen-core 0.7.1",
+ "higher-graphen-projection 0.7.1",
  "higher-graphen-reasoning 0.7.1",
- "higher-graphen-runtime",
  "higher-graphen-structure 0.7.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "higher-graphen-core"
-version = "0.7.1"
+name = "higher-graphen-architecture-smoke"
+version = "0.8.0"
 dependencies = [
+ "casegraphen",
+ "higher-graphen-core 0.8.0",
+ "higher-graphen-reasoning 0.8.0",
+ "higher-graphen-runtime",
+ "higher-graphen-structure 0.8.0",
  "serde",
  "serde_json",
 ]
@@ -47,37 +39,36 @@ dependencies = [
 ]
 
 [[package]]
-name = "higher-graphen-evidence"
-version = "0.7.1"
+name = "higher-graphen-core"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "higher-graphen-evidence"
+version = "0.8.0"
+dependencies = [
+ "higher-graphen-core 0.8.0",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "higher-graphen-feed-example"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
+ "higher-graphen-core 0.8.0",
  "higher-graphen-runtime",
  "serde_json",
 ]
 
 [[package]]
 name = "higher-graphen-interpretation"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "higher-graphen-projection"
-version = "0.7.1"
-dependencies = [
- "higher-graphen-core 0.7.1",
+ "higher-graphen-core 0.8.0",
  "serde",
  "serde_json",
 ]
@@ -88,18 +79,16 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7eebf2d7a65e068c96f69214ce58756c9b078917ce4611844835eb3d560224b6"
 dependencies = [
- "higher-graphen-core 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "higher-graphen-core 0.7.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "higher-graphen-reasoning"
-version = "0.7.1"
+name = "higher-graphen-projection"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
- "higher-graphen-projection 0.7.1",
- "higher-graphen-structure 0.7.1",
+ "higher-graphen-core 0.8.0",
  "serde",
  "serde_json",
 ]
@@ -110,30 +99,32 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e60c6e39dd7600ef9cf2718ecc79b594c24ba84e191725d71119afb9f883948c"
 dependencies = [
- "higher-graphen-core 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "higher-graphen-projection 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "higher-graphen-structure 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "higher-graphen-core 0.7.1",
+ "higher-graphen-projection 0.7.1",
+ "higher-graphen-structure 0.7.1",
  "serde",
 ]
 
 [[package]]
-name = "higher-graphen-runtime"
-version = "0.7.1"
+name = "higher-graphen-reasoning"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
- "higher-graphen-interpretation",
- "higher-graphen-projection 0.7.1",
- "higher-graphen-reasoning 0.7.1",
- "higher-graphen-structure 0.7.1",
+ "higher-graphen-core 0.8.0",
+ "higher-graphen-projection 0.8.0",
+ "higher-graphen-structure 0.8.0",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "higher-graphen-structure"
-version = "0.7.1"
+name = "higher-graphen-runtime"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
+ "higher-graphen-core 0.8.0",
+ "higher-graphen-interpretation",
+ "higher-graphen-projection 0.8.0",
+ "higher-graphen-reasoning 0.8.0",
+ "higher-graphen-structure 0.8.0",
  "serde",
  "serde_json",
 ]
@@ -144,19 +135,28 @@ version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a94245bb8c24bc2d573e69fbe287c38a547c1a136dddb7d6c90ba6427fc1c571"
 dependencies = [
- "higher-graphen-core 0.7.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "higher-graphen-core 0.7.1",
  "serde",
 ]
 
 [[package]]
-name = "highergraphen-cli"
-version = "0.7.1"
+name = "higher-graphen-structure"
+version = "0.8.0"
 dependencies = [
- "higher-graphen-core 0.7.1",
- "higher-graphen-projection 0.7.1",
- "higher-graphen-reasoning 0.7.1",
+ "higher-graphen-core 0.8.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "highergraphen-cli"
+version = "0.8.0"
+dependencies = [
+ "higher-graphen-core 0.8.0",
+ "higher-graphen-projection 0.8.0",
+ "higher-graphen-reasoning 0.8.0",
  "higher-graphen-runtime",
- "higher-graphen-structure 0.7.1",
+ "higher-graphen-structure 0.8.0",
  "serde",
  "serde_json",
  "syn",

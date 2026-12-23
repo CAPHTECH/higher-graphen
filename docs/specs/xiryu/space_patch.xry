@@ -1,0 +1,76 @@
+# Formal model of HigherGraphen SpacePatch atomic update semantics.
+# Representative finite space:
+# - c_a: dim-0 cell in origin A
+# - c_b: dim-0 cell in origin B
+# - c_hi: dim-1 cell in origin A with boundary {c_a}
+# - cob_a_hi: c_a's inverse coboundary reference to c_hi
+# - inc_ab: directed incidence c_a -> c_b (origin A)
+# - inc_ba: directed incidence c_b -> c_a (origin B)
+# - cx_*: membership in one complex in this space
+
+mode induction
+steps 1
+
+var c_a
+var c_b
+var c_hi
+var cob_a_hi
+var inc_ab
+var inc_ba
+var cx_a
+var cx_b
+var cx_hi
+var cx_inc_ab
+var cx_inc_ba
+enum last_outcome = init_st | committed | rolled_back
+
+init not c_a and not c_b and not c_hi and not cob_a_hi
+init not inc_ab and not inc_ba
+init not cx_a and not cx_b and not cx_hi and not cx_inc_ab and not cx_inc_ba
+init last_outcome == init_st
+
+# Upsert origin A's dim-0 cell and (when c_b exists) its outgoing incidence.
+action upsert_a_clean: true => next.c_a and (c_b -> next.inc_ab) and (not c_b -> not next.inc_ab) and next.last_outcome == committed
+
+# Upsert origin B's dim-0 cell and (when c_a exists) its outgoing incidence.
+action upsert_b_clean: true => next.c_b and (c_a -> next.inc_ba) and (not c_a -> not next.inc_ba) and next.last_outcome == committed
+
+# Upsert dim-1 cell c_hi with boundary c_a; maintains inverse coboundary link.
+action upsert_hi: c_a => next.c_hi and next.cob_a_hi and next.last_outcome == committed
+
+# Add existing cells/incidences whose endpoints are already in the complex.
+action add_a_to_complex: c_a and not cx_a => next.cx_a and next.last_outcome == committed
+action add_b_to_complex: c_b and not cx_b => next.cx_b and next.last_outcome == committed
+action add_hi_to_complex: c_hi and not cx_hi => next.cx_hi and next.last_outcome == committed
+action add_inc_ab_to_complex: inc_ab and cx_a and cx_b and not cx_inc_ab => next.cx_inc_ab and next.last_outcome == committed
+action add_inc_ba_to_complex: inc_ba and cx_a and cx_b and not cx_inc_ba => next.cx_inc_ba and next.last_outcome == committed
+
+# Remove c_a under DanglingPolicy::Reject when unreferenced.
+action remove_a_reject_ok: c_a and not inc_ab and not inc_ba and not c_hi and not cx_a => not next.c_a and next.last_outcome == committed
+
+# Attempted removal of c_a under DanglingPolicy::Reject when referenced: atomic rollback.
+action remove_a_reject_fail: c_a and (inc_ab or inc_ba or c_hi or cx_a) => next.last_outcome == rolled_back
+
+# Remove c_a under DanglingPolicy::Cascade: removes all dependent incidences, higher cells, and complex memberships.
+action remove_a_cascade: c_a => not next.c_a and not next.inc_ab and not next.inc_ba and not next.c_hi and not next.cob_a_hi and not next.cx_a and not next.cx_hi and not next.cx_inc_ab and not next.cx_inc_ba and next.last_outcome == committed
+
+# Re-applying origin A's exact state leaves the graph unchanged (idempotent stutter).
+action replace_origin_a_idempotent: true => true
+
+# Allow explicit idle step.
+action idle: true => true
+
+# Invariant 1: No dangling incidence endpoints.
+invariant inc_ab -> (c_a and c_b)
+invariant inc_ba -> (c_a and c_b)
+
+# Invariant 2: Boundary/coboundary inverse symmetry and boundary existence.
+invariant c_hi <-> cob_a_hi
+invariant c_hi -> c_a
+
+# Invariant 3: Complex membership references only existing elements and includes incidence endpoints.
+invariant cx_a -> c_a
+invariant cx_b -> c_b
+invariant cx_hi -> c_hi
+invariant cx_inc_ab -> (inc_ab and cx_a and cx_b)
+invariant cx_inc_ba -> (inc_ba and cx_a and cx_b)

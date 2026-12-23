@@ -8,3 +8,6 @@ target/
 .casegraphen/private/
 .casegraphen/**/*.sqlite
 .casegraphen/**/*.sqlite-*
+
+# CodeGraphen workspace index artifacts.
+.codegraphen/

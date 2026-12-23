@@ -3,6 +3,8 @@
 pub mod coverage;
 pub mod graph_analytics;
 pub mod order;
+pub mod patch;
+pub mod query;
 pub mod structural;
 pub mod traversal;
 
@@ -13,6 +15,8 @@ use std::collections::BTreeSet;
 pub use coverage::*;
 pub use graph_analytics::*;
 pub use order::*;
+pub use patch::*;
+pub use query::*;
 pub use structural::*;
 pub use traversal::*;
 
@@ -400,6 +404,9 @@ pub struct CellQuery {
     /// Optional context membership filter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_id: Option<Id>,
+    /// Optional provenance `SourceRef.uri` filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_uri: Option<String>,
 }
 
 impl CellQuery {
@@ -437,28 +444,23 @@ impl CellQuery {
         self
     }
 
+    /// Returns this query with a provenance source URI filter.
+    #[must_use]
+    pub fn with_source_uri(mut self, source_uri: impl Into<String>) -> Self {
+        self.source_uri = Some(source_uri.into().trim().to_owned());
+        self
+    }
+
     fn matches(&self, cell: &Cell) -> bool {
-        if let Some(space_id) = &self.space_id {
-            if &cell.space_id != space_id {
-                return false;
-            }
-        }
-        if let Some(cell_type) = &self.cell_type {
-            if &cell.cell_type != cell_type {
-                return false;
-            }
-        }
-        if let Some(dimension) = self.dimension {
-            if cell.dimension != dimension {
-                return false;
-            }
-        }
-        if let Some(context_id) = &self.context_id {
-            if !cell.context_ids.contains(context_id) {
-                return false;
-            }
-        }
-        true
+        let context_ok = match &self.context_id {
+            Some(context_id) => cell.context_ids.contains(context_id),
+            None => true,
+        };
+        matches_opt_eq(&self.space_id, &cell.space_id)
+            && matches_opt_eq(&self.cell_type, &cell.cell_type)
+            && matches_opt_eq(&self.dimension, &cell.dimension)
+            && context_ok
+            && matches_source_uri(cell.provenance.as_ref(), self.source_uri.as_deref())
     }
 }
 
