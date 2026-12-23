@@ -6,7 +6,9 @@
 //! frontier reports without depending on an external solver.
 
 use higher_graphen_core::{CoreError, Id, Result};
-use higher_graphen_structure::space::{GraphPath, InMemorySpaceStore, TraversalDirection};
+use higher_graphen_structure::space::{
+    GraphPath, InMemorySpaceStore, SpaceReader, TraversalDirection,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -490,10 +492,10 @@ impl ModelCheckingReport {
     }
 }
 
-/// Deterministic bounded model checker over an in-memory finite space store.
+/// Deterministic bounded model checker over any finite [`SpaceReader`].
 #[derive(Clone, Copy, Debug)]
-pub struct ModelChecker<'a> {
-    store: &'a InMemorySpaceStore,
+pub struct ModelChecker<'a, S: SpaceReader + ?Sized = InMemorySpaceStore> {
+    store: &'a S,
 }
 
 mod engine;

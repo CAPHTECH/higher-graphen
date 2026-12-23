@@ -1,8 +1,6 @@
 use super::super::*;
 use super::patch::verify_space_integrity;
 use super::InMemorySpaceStore;
-use std::cmp::Reverse;
-use std::collections::BTreeSet;
 
 impl InMemorySpaceStore {
     /// Returns incidences matching all supplied query selectors.
@@ -75,84 +73,14 @@ impl InMemorySpaceStore {
         new_incidences: Vec<Incidence>,
         dangling_policy: DanglingPolicy,
     ) -> Result<SpacePatch> {
-        self.ensure_space_exists(&space_id)?;
-        let uri = normalize_required("source_uri", source_uri.to_owned())?;
-
-        let existing_cells = self.query_cells(
-            &CellQuery::new()
-                .in_space(space_id.clone())
-                .with_source_uri(uri.clone()),
-        );
-        let existing_incidences = self.query_incidences(
-            &IncidenceQuery::new()
-                .in_space(space_id.clone())
-                .with_source_uri(uri),
-        );
-
-        let keep_cell_ids: BTreeSet<Id> = new_cells.iter().map(|c| c.id.clone()).collect();
-        let keep_inc_ids: BTreeSet<Id> = new_incidences.iter().map(|i| i.id.clone()).collect();
-
-        let mut patch = SpacePatch::new(space_id).with_dangling_policy(dangling_policy);
-        append_removed_incidences(&mut patch, existing_incidences, &keep_inc_ids);
-        append_upserted_cells(&mut patch, new_cells);
-        append_removed_cells(&mut patch, existing_cells, &keep_cell_ids);
-        append_upserted_incidences(&mut patch, new_incidences);
-        Ok(patch)
-    }
-}
-
-fn append_removed_incidences(
-    patch: &mut SpacePatch,
-    existing: Vec<Incidence>,
-    keep_ids: &BTreeSet<Id>,
-) {
-    let mut ids: Vec<Id> = existing
-        .into_iter()
-        .map(|inc| inc.id)
-        .filter(|id| !keep_ids.contains(id))
-        .collect();
-    ids.sort();
-    for id in ids {
-        patch
-            .operations
-            .push(SpacePatchOp::RemoveIncidence { incidence_id: id });
-    }
-}
-
-fn append_upserted_cells(patch: &mut SpacePatch, mut new_cells: Vec<Cell>) {
-    new_cells.sort_by(|left, right| {
-        left.dimension
-            .cmp(&right.dimension)
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    for cell in new_cells {
-        patch.operations.push(SpacePatchOp::UpsertCell { cell });
-    }
-}
-
-fn append_removed_cells(patch: &mut SpacePatch, existing: Vec<Cell>, keep_ids: &BTreeSet<Id>) {
-    let mut doomed: Vec<Cell> = existing
-        .into_iter()
-        .filter(|cell| !keep_ids.contains(&cell.id))
-        .collect();
-    doomed.sort_by(|left, right| {
-        Reverse(left.dimension)
-            .cmp(&Reverse(right.dimension))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    for cell in doomed {
-        patch
-            .operations
-            .push(SpacePatchOp::RemoveCell { cell_id: cell.id });
-    }
-}
-
-fn append_upserted_incidences(patch: &mut SpacePatch, mut new_incidences: Vec<Incidence>) {
-    new_incidences.sort_by(|left, right| left.id.cmp(&right.id));
-    for incidence in new_incidences {
-        patch
-            .operations
-            .push(SpacePatchOp::UpsertIncidence { incidence });
+        super::super::build_replace_origin_patch_from_reader(
+            self,
+            space_id,
+            source_uri,
+            new_cells,
+            new_incidences,
+            dangling_policy,
+        )
     }
 }
 

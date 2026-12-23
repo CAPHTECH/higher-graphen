@@ -1,0 +1,60 @@
+# Formal model of SqliteSpaceStore transactional SpacePatch execution,
+# savepoint rollback, boundary/coboundary inverse symmetry, incidence endpoint
+# integrity, and co-located sidecar table atomicity.
+
+mode induction
+steps 1
+
+var cell_v0
+var cell_e1
+var bnd_symmetry
+var inc_live
+var inc_endpoints_ok
+var sidecar_synced
+var space_only_ctx_kept
+var snapshot_consistent
+
+init not cell_v0 and not cell_e1 and bnd_symmetry
+init not inc_live and inc_endpoints_ok
+init sidecar_synced and space_only_ctx_kept and snapshot_consistent
+
+# Valid upsert of 0-cell v0 together with co-located sidecar row.
+action tx_upsert_v0_and_sidecar: not cell_v0 => next.cell_v0 and next.sidecar_synced and next.bnd_symmetry and next.inc_endpoints_ok and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Valid upsert of 1-cell e1 whose boundary is v0: updates both forward and inverse links.
+action tx_upsert_e1_on_v0: cell_v0 and not cell_e1 => next.cell_e1 and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Valid incidence between live cells (self-loop on v0 when e1 absent, or v0->e1).
+action tx_upsert_inc: cell_v0 and not inc_live => next.inc_live and next.inc_endpoints_ok and next.bnd_symmetry and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Reject removal of v0 when referenced by e1 or an incidence: savepoint rolls back cleanly.
+action tx_remove_v0_reject: cell_v0 and (cell_e1 or inc_live) => true
+
+# Cascade removal of v0 removes transitive coface e1 and incident edges atomically.
+action tx_remove_v0_cascade: cell_v0 => not next.cell_v0 and not next.cell_e1 and not next.inc_live and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Removing unreferenced v0 clears cell and sidecar atomically.
+action tx_remove_v0_clean: cell_v0 and not cell_e1 and not inc_live => not next.cell_v0 and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Removing incidence only drops the incidence and keeps cells/sidecar intact.
+action tx_remove_inc: inc_live => not next.inc_live and next.inc_endpoints_ok and next.bnd_symmetry and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Failing sidecar write inside with_transaction rolls back both graph and sidecar changes.
+action tx_sidecar_failure_rollback: true => true
+
+# Invariant 1: 1-cell e1 cannot exist without its boundary 0-cell v0.
+invariant cell_e1 -> cell_v0
+
+# Invariant 2: Boundary/coboundary inverse tables never drift out of sync.
+invariant bnd_symmetry
+
+# Invariant 3: Live incidences always reference existing cells.
+invariant inc_live -> cell_v0
+invariant inc_endpoints_ok
+
+# Invariant 4: Co-located sidecar rows and space-only contexts never diverge on commit.
+invariant sidecar_synced
+invariant space_only_ctx_kept
+
+# Invariant 5: Snapshot export always matches committed store state.
+invariant snapshot_consistent

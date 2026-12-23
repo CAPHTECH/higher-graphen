@@ -1,0 +1,260 @@
+//! Domain-neutral SQLite storage adapter for HigherGraphen spaces, patches, and queries.
+//!
+//! [`SqliteSpaceStore`] implements [`SpaceReader`] and [`SpaceWriter`] using WAL-mode
+//! SQLite tables prefixed with `hg_` so downstream applications can co-locate domain
+//! sidecar tables inside the same database file and commit them in the same ACID
+//! transaction via [`SqliteSpaceStore::with_transaction`].
+
+mod codec;
+mod patch;
+mod patch_ops;
+mod read;
+mod schema;
+
+use codec::sql_err;
+use higher_graphen_core::{CoreError, Id, Result};
+use higher_graphen_structure::space::{
+    analyze_graph_in, find_simple_cycles_in, matches_path_pattern_in, reachable_in, walk_paths_in,
+    Cell, CellQuery, Complex, CycleSearchOptions, GraphAnalyticsInput, GraphAnalyticsReport,
+    GraphPath, InMemorySpaceStore, Incidence, IncidenceQuery, PathPattern, PathPatternMatch,
+    ReachabilityQuery, ReachabilityResult, Space, SpacePatch, SpacePatchReceipt, SpaceReader,
+    SpaceSnapshot, SpaceWriter, TraversalDirection,
+};
+use higher_graphen_structure::topology::SimpleCycleIndicator;
+use rusqlite::{params, Connection};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use patch::SqliteSpaceTx;
+pub use schema::SQLITE_SCHEMA_VERSION;
+
+/// Persistent SQLite-backed store implementing [`SpaceReader`] and [`SpaceWriter`].
+pub struct SqliteSpaceStore {
+    conn: Connection,
+}
+
+impl SqliteSpaceStore {
+    /// Opens or creates a SQLite space store at `path` and ensures the `hg_*` schema exists.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| CoreError::storage_failure("create_dir_all", err.to_string()))?;
+            }
+        }
+        let conn = Connection::open(path).map_err(|err| sql_err("open", err))?;
+        schema::initialize_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Creates an ephemeral in-memory SQLite space store (useful for tests).
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().map_err(|err| sql_err("open_in_memory", err))?;
+        schema::initialize_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Returns a shared reference to the underlying SQLite connection for co-located queries.
+    #[must_use]
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Reads a metadata value from `hg_meta`.
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        read::get_meta(&self.conn, key)
+    }
+
+    /// Writes a metadata key-value pair to `hg_meta`.
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        patch::set_meta_conn(&self.conn, key, value)
+    }
+
+    /// Executes `f` inside a single ACID SQLite transaction.
+    ///
+    /// Returns the closure result after committing, or rolls back automatically on error.
+    pub fn with_transaction<T>(
+        &mut self,
+        f: impl FnOnce(&mut SqliteSpaceTx<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|err| sql_err("begin_transaction", err))?;
+        let mut space_tx = SqliteSpaceTx::new(tx);
+        let value = f(&mut space_tx)?;
+        space_tx.commit()?;
+        Ok(value)
+    }
+
+    /// Validates and imports a [`SpaceSnapshot`] atomically into this store.
+    pub fn import_snapshot(&mut self, snapshot: SpaceSnapshot) -> Result<()> {
+        let validated = InMemorySpaceStore::from_snapshot(snapshot)?.snapshot();
+        self.with_transaction(|tx| {
+            for space in validated.spaces {
+                let empty = Space {
+                    id: space.id,
+                    name: space.name,
+                    description: space.description,
+                    cell_ids: Vec::new(),
+                    incidence_ids: Vec::new(),
+                    complex_ids: Vec::new(),
+                    context_ids: space.context_ids,
+                };
+                tx.create_space(empty)?;
+            }
+            for cell in validated.cells {
+                let space_id = cell.space_id.clone();
+                tx.apply_space_patch(SpacePatch::new(space_id).upsert_cell(cell))?;
+            }
+            for incidence in validated.incidences {
+                let space_id = incidence.space_id.clone();
+                tx.apply_space_patch(SpacePatch::new(space_id).upsert_incidence(incidence))?;
+            }
+            for complex in validated.complexes {
+                let space_id = complex.space_id.clone();
+                tx.apply_space_patch(SpacePatch::new(space_id).upsert_complex(complex))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Writes a WAL-safe atomic snapshot of this database to `target_path` using
+    /// SQLite `VACUUM INTO` followed by atomic rename.
+    pub fn vacuum_into(&self, target_path: impl AsRef<Path>) -> Result<()> {
+        let target = target_path.as_ref();
+        let parent = target.parent().unwrap_or_else(|| Path::new("."));
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|err| CoreError::storage_failure("vacuum_mkdir", err.to_string()))?;
+        }
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let file_name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("space.db");
+        let tmp_path = parent.join(format!(
+            "{file_name}.snap.{}.{nanos}.tmp",
+            std::process::id()
+        ));
+        let tmp_str = tmp_path.to_str().ok_or_else(|| {
+            CoreError::storage_failure("vacuum_into", "snapshot path is not valid UTF-8")
+        })?;
+        let exec_res = self
+            .conn
+            .execute("VACUUM INTO ?1", params![tmp_str])
+            .map_err(|err| sql_err("vacuum_into", err));
+        if let Err(err) = exec_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        fs::rename(&tmp_path, target).map_err(|err| {
+            let _ = fs::remove_file(&tmp_path);
+            CoreError::storage_failure("vacuum_rename", err.to_string())
+        })
+    }
+
+    /// Convenience wrapper over [`reachable_in`].
+    pub fn reachable(&self, query: &ReachabilityQuery) -> Result<ReachabilityResult> {
+        reachable_in(self, query)
+    }
+
+    /// Convenience wrapper over [`walk_paths_in`].
+    pub fn walk_paths(&self, query: &ReachabilityQuery) -> Result<Vec<GraphPath>> {
+        walk_paths_in(self, query)
+    }
+
+    /// Convenience wrapper over [`find_simple_cycles_in`].
+    pub fn find_simple_cycles(
+        &self,
+        space_id: &Id,
+        options: &CycleSearchOptions,
+    ) -> Result<Vec<SimpleCycleIndicator>> {
+        find_simple_cycles_in(self, space_id, options)
+    }
+
+    /// Convenience wrapper over [`matches_path_pattern_in`].
+    pub fn matches_path_pattern(&self, pattern: &PathPattern) -> Result<Vec<PathPatternMatch>> {
+        matches_path_pattern_in(self, pattern)
+    }
+
+    /// Convenience wrapper over [`analyze_graph_in`].
+    pub fn analyze_graph(&self, input: &GraphAnalyticsInput) -> Result<GraphAnalyticsReport> {
+        analyze_graph_in(self, input)
+    }
+}
+
+impl SpaceReader for SqliteSpaceStore {
+    fn get_space(&self, id: &Id) -> Result<Option<Space>> {
+        read::get_space(&self.conn, id)
+    }
+
+    fn get_cell(&self, id: &Id) -> Result<Option<Cell>> {
+        read::get_cell(&self.conn, id)
+    }
+
+    fn get_incidence(&self, id: &Id) -> Result<Option<Incidence>> {
+        read::get_incidence(&self.conn, id)
+    }
+
+    fn get_complex(&self, id: &Id) -> Result<Option<Complex>> {
+        read::get_complex(&self.conn, id)
+    }
+
+    fn list_spaces(&self) -> Result<Vec<Space>> {
+        read::list_spaces(&self.conn)
+    }
+
+    fn query_cells_view(&self, query: &CellQuery) -> Result<Vec<Cell>> {
+        read::query_cells(&self.conn, query)
+    }
+
+    fn query_incidences_view(&self, query: &IncidenceQuery) -> Result<Vec<Incidence>> {
+        read::query_incidences(&self.conn, query)
+    }
+
+    fn list_cells_in_space(&self, space_id: &Id) -> Result<Vec<Cell>> {
+        read::list_cells_in_space(&self.conn, space_id)
+    }
+
+    fn list_incidences_in_space(&self, space_id: &Id) -> Result<Vec<Incidence>> {
+        read::list_incidences_in_space(&self.conn, space_id)
+    }
+
+    fn list_complexes_in_space(&self, space_id: &Id) -> Result<Vec<Complex>> {
+        read::list_complexes_in_space(&self.conn, space_id)
+    }
+
+    fn incident_edges(
+        &self,
+        space_id: &Id,
+        cell_id: &Id,
+        direction: TraversalDirection,
+        relation_types: &[String],
+    ) -> Result<Vec<Incidence>> {
+        read::incident_edges(&self.conn, space_id, cell_id, direction, relation_types)
+    }
+
+    fn count_cells_in_space(&self, space_id: &Id) -> Result<usize> {
+        read::count_cells_in_space(&self.conn, space_id)
+    }
+
+    fn export_snapshot(&self) -> Result<SpaceSnapshot> {
+        read::export_snapshot(&self.conn)
+    }
+}
+
+impl SpaceWriter for SqliteSpaceStore {
+    fn create_space(&mut self, space: Space) -> Result<Space> {
+        self.with_transaction(|tx| tx.create_space(space))
+    }
+
+    fn apply_space_patch(&mut self, patch: SpacePatch) -> Result<SpacePatchReceipt> {
+        self.with_transaction(|tx| tx.apply_space_patch(patch))
+    }
+}

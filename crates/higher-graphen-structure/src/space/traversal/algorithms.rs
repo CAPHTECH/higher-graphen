@@ -3,40 +3,86 @@ use super::{
     NormalizedPathPattern, NormalizedPathPatternSegment, NormalizedTraversalOptions, PathPattern,
     PathPatternMatch, PathStep, ReachabilityQuery, ReachabilityResult, TraversalDirection,
 };
-use crate::space::{Cell, InMemorySpaceStore, Incidence, IncidenceOrientation};
+use crate::space::{Cell, InMemorySpaceStore, Incidence, IncidenceOrientation, SpaceReader};
 use crate::topology::SimpleCycleIndicator;
 use higher_graphen_core::{Id, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// Returns the shortest path witness for a reachability query over any [`SpaceReader`].
+pub fn reachable_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    query: &ReachabilityQuery,
+) -> Result<ReachabilityResult> {
+    require_cell_in_space(store, "from_cell_id", &query.from_cell_id, &query.space_id)?;
+    require_cell_in_space(store, "to_cell_id", &query.to_cell_id, &query.space_id)?;
+    let options = NormalizedTraversalOptions::try_from(&query.options)?;
+
+    if query.from_cell_id == query.to_cell_id {
+        return Ok(reachable_result(
+            query,
+            GraphPath::new(query.from_cell_id.clone()),
+        ));
+    }
+
+    let mut search = ReachabilitySearch::new(store, query, &options);
+    search.run()
+}
+
+/// Returns simple paths between query endpoints over any [`SpaceReader`].
+pub fn walk_paths_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    query: &ReachabilityQuery,
+) -> Result<Vec<GraphPath>> {
+    require_cell_in_space(store, "from_cell_id", &query.from_cell_id, &query.space_id)?;
+    require_cell_in_space(store, "to_cell_id", &query.to_cell_id, &query.space_id)?;
+    let options = NormalizedTraversalOptions::try_from(&query.options)?;
+    let max_depth = match options.max_depth {
+        Some(limit) => limit,
+        None => store
+            .count_cells_in_space(&query.space_id)?
+            .saturating_sub(1),
+    };
+
+    let mut walker = PathWalker::new(store, query, &options, max_depth);
+    walker.run()
+}
+
+/// Returns simple directed cycles over incidence `from_cell_id -> to_cell_id` edges.
+pub fn find_simple_cycles_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    space_id: &Id,
+    options: &CycleSearchOptions,
+) -> Result<Vec<SimpleCycleIndicator>> {
+    require_space(store, space_id)?;
+    let options = NormalizedCycleSearchOptions::try_from(options)?;
+    let mut search = SimpleCycleSearch::new(store, space_id, &options)?;
+    Ok(search.run())
+}
+
+/// Returns paths that satisfy a fixed layer-by-layer path pattern over any [`SpaceReader`].
+pub fn matches_path_pattern_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    pattern: &PathPattern,
+) -> Result<Vec<PathPatternMatch>> {
+    let pattern = NormalizedPathPattern::try_from(pattern)?;
+    require_space(store, &pattern.space_id)?;
+    if let Some(cell_id) = &pattern.start.cell_id {
+        require_cell_in_space(store, "start.cell_id", cell_id, &pattern.space_id)?;
+    }
+
+    let mut matcher = PathPatternMatcher::new(store, &pattern);
+    matcher.run()
+}
+
 impl InMemorySpaceStore {
     /// Returns the shortest path witness for a reachability query, if one exists.
     pub fn reachable(&self, query: &ReachabilityQuery) -> Result<ReachabilityResult> {
-        self.require_cell_in_space("from_cell_id", &query.from_cell_id, &query.space_id)?;
-        self.require_cell_in_space("to_cell_id", &query.to_cell_id, &query.space_id)?;
-        let options = NormalizedTraversalOptions::try_from(&query.options)?;
-
-        if query.from_cell_id == query.to_cell_id {
-            return Ok(reachable_result(
-                query,
-                GraphPath::new(query.from_cell_id.clone()),
-            ));
-        }
-
-        let mut search = ReachabilitySearch::new(self, query, &options);
-        Ok(search.run())
+        reachable_in(self, query)
     }
 
     /// Returns simple paths between the query endpoints.
     pub fn walk_paths(&self, query: &ReachabilityQuery) -> Result<Vec<GraphPath>> {
-        self.require_cell_in_space("from_cell_id", &query.from_cell_id, &query.space_id)?;
-        self.require_cell_in_space("to_cell_id", &query.to_cell_id, &query.space_id)?;
-        let options = NormalizedTraversalOptions::try_from(&query.options)?;
-        let max_depth = options
-            .max_depth
-            .unwrap_or_else(|| self.cell_count_in_space(&query.space_id).saturating_sub(1));
-
-        let mut walker = PathWalker::new(self, query, &options, max_depth);
-        Ok(walker.run())
+        walk_paths_in(self, query)
     }
 
     /// Returns simple directed cycles over incidence `from_cell_id -> to_cell_id` edges.
@@ -45,85 +91,76 @@ impl InMemorySpaceStore {
         space_id: &Id,
         options: &CycleSearchOptions,
     ) -> Result<Vec<SimpleCycleIndicator>> {
-        self.require_space(space_id)?;
-        let options = NormalizedCycleSearchOptions::try_from(options)?;
-        let mut search = SimpleCycleSearch::new(self, space_id, &options);
-        Ok(search.run())
+        find_simple_cycles_in(self, space_id, options)
     }
 
     /// Returns paths that satisfy a fixed layer-by-layer path pattern.
     pub fn matches_path_pattern(&self, pattern: &PathPattern) -> Result<Vec<PathPatternMatch>> {
-        let pattern = NormalizedPathPattern::try_from(pattern)?;
-        self.require_space(&pattern.space_id)?;
-        if let Some(cell_id) = &pattern.start.cell_id {
-            self.require_cell_in_space("start.cell_id", cell_id, &pattern.space_id)?;
-        }
-
-        let mut matcher = PathPatternMatcher::new(self, &pattern);
-        Ok(matcher.run())
+        matches_path_pattern_in(self, pattern)
     }
+}
 
-    fn require_space(&self, space_id: &Id) -> Result<()> {
-        if self.spaces.contains_key(space_id) {
-            Ok(())
-        } else {
-            Err(malformed(
-                "space_id",
-                format!("identifier {space_id} does not exist in the store"),
-            ))
-        }
+fn require_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) -> Result<()> {
+    if store.get_space(space_id)?.is_some() {
+        Ok(())
+    } else {
+        Err(malformed(
+            "space_id",
+            format!("identifier {space_id} does not exist in the store"),
+        ))
     }
+}
 
-    fn require_cell_in_space(&self, field: &str, cell_id: &Id, space_id: &Id) -> Result<&Cell> {
-        let cell = self
-            .cells
-            .get(cell_id)
-            .ok_or_else(|| malformed(field, format!("identifier {cell_id} does not exist")))?;
-        if &cell.space_id == space_id {
-            Ok(cell)
-        } else {
-            Err(malformed(
-                field,
-                format!("identifier {cell_id} belongs to space {}", cell.space_id),
-            ))
-        }
+fn require_cell_in_space<S: SpaceReader + ?Sized>(
+    store: &S,
+    field: &str,
+    cell_id: &Id,
+    space_id: &Id,
+) -> Result<Cell> {
+    let cell = store
+        .get_cell(cell_id)?
+        .ok_or_else(|| malformed(field, format!("identifier {cell_id} does not exist")))?;
+    if &cell.space_id == space_id {
+        Ok(cell)
+    } else {
+        Err(malformed(
+            field,
+            format!("identifier {cell_id} belongs to space {}", cell.space_id),
+        ))
     }
+}
 
-    fn cell_count_in_space(&self, space_id: &Id) -> usize {
-        self.spaces
-            .get(space_id)
-            .map_or(0, |space| space.cell_ids.len())
-    }
-
-    fn cells_matching<'a>(
-        &'a self,
-        space_id: &Id,
-        pattern: &NormalizedCellPattern,
-    ) -> Vec<&'a Cell> {
-        self.spaces
-            .get(space_id)
+fn cells_matching<S: SpaceReader + ?Sized>(
+    store: &S,
+    space_id: &Id,
+    pattern: &NormalizedCellPattern,
+) -> Result<Vec<Cell>> {
+    if let Some(cell_id) = &pattern.cell_id {
+        return Ok(store
+            .get_cell(cell_id)?
+            .filter(|cell| &cell.space_id == space_id && pattern.matches(cell))
             .into_iter()
-            .flat_map(|space| &space.cell_ids)
-            .filter_map(|cell_id| self.cells.get(cell_id))
-            .filter(|cell| pattern.matches(cell))
-            .collect()
+            .collect());
     }
+    Ok(store
+        .list_cells_in_space(space_id)?
+        .into_iter()
+        .filter(|cell| pattern.matches(cell))
+        .collect())
+}
 
-    fn neighbor_steps(
-        &self,
-        space_id: &Id,
-        current_cell_id: &Id,
-        options: &NormalizedTraversalOptions,
-    ) -> Vec<PathStep> {
-        self.spaces
-            .get(space_id)
-            .into_iter()
-            .flat_map(|space| &space.incidence_ids)
-            .filter_map(|incidence_id| self.incidences.get(incidence_id))
-            .filter(|incidence| options.allows_relation(&incidence.relation_type))
-            .filter_map(|incidence| step_from_incidence(current_cell_id, incidence, options))
-            .collect()
-    }
+fn neighbor_steps<S: SpaceReader + ?Sized>(
+    store: &S,
+    space_id: &Id,
+    current_cell_id: &Id,
+    options: &NormalizedTraversalOptions,
+) -> Result<Vec<PathStep>> {
+    let rels = options.relation_type_list();
+    let incidences = store.incident_edges(space_id, current_cell_id, options.direction, &rels)?;
+    Ok(incidences
+        .iter()
+        .filter_map(|incidence| step_from_incidence(current_cell_id, incidence, options))
+        .collect())
 }
 
 #[derive(Clone, Debug)]
@@ -133,32 +170,38 @@ struct CycleEdge {
 }
 
 struct SimpleCycleSearch<'a> {
-    store: &'a InMemorySpaceStore,
-    space_id: &'a Id,
     options: &'a NormalizedCycleSearchOptions,
+    cell_ids: Vec<Id>,
     adjacency: BTreeMap<Id, Vec<CycleEdge>>,
     cycles: Vec<SimpleCycleIndicator>,
     seen_cycles: BTreeSet<(Vec<Id>, Vec<Id>)>,
 }
 
 impl<'a> SimpleCycleSearch<'a> {
-    fn new(
-        store: &'a InMemorySpaceStore,
-        space_id: &'a Id,
+    fn new<S: SpaceReader + ?Sized>(
+        store: &S,
+        space_id: &Id,
         options: &'a NormalizedCycleSearchOptions,
-    ) -> Self {
-        Self {
-            store,
-            space_id,
+    ) -> Result<Self> {
+        let mut cell_ids: Vec<Id> = store
+            .list_cells_in_space(space_id)?
+            .into_iter()
+            .map(|cell| cell.id)
+            .collect();
+        cell_ids.sort();
+        let adjacency = directed_adjacency(store, space_id, &cell_ids, options)?;
+        Ok(Self {
             options,
-            adjacency: directed_adjacency(store, space_id, options),
+            cell_ids,
+            adjacency,
             cycles: Vec::new(),
             seen_cycles: BTreeSet::new(),
-        }
+        })
     }
 
     fn run(&mut self) -> Vec<SimpleCycleIndicator> {
-        for start_cell_id in self.cell_ids() {
+        let starts = self.cell_ids.clone();
+        for start_cell_id in starts {
             if self.has_enough_cycles() {
                 break;
             }
@@ -174,16 +217,6 @@ impl<'a> SimpleCycleSearch<'a> {
         self.cycles.clone()
     }
 
-    fn cell_ids(&self) -> Vec<Id> {
-        let mut cell_ids = self
-            .store
-            .spaces
-            .get(self.space_id)
-            .map_or_else(Vec::new, |space| space.cell_ids.clone());
-        cell_ids.sort();
-        cell_ids
-    }
-
     fn visit(
         &mut self,
         start_cell_id: &Id,
@@ -195,7 +228,6 @@ impl<'a> SimpleCycleSearch<'a> {
         if self.has_enough_cycles() {
             return;
         }
-
         let outgoing_edges = self
             .adjacency
             .get(current_cell_id)
@@ -205,33 +237,42 @@ impl<'a> SimpleCycleSearch<'a> {
             if self.has_enough_cycles() {
                 return;
             }
-            let next_cycle_length = edge_cell_ids.len() + 1;
-            if self.exceeds_max_path_length(next_cycle_length) {
-                continue;
-            }
-            if &edge.to_cell_id == start_cell_id {
-                self.record_cycle(vertex_cell_ids, edge_cell_ids, edge.incidence_id);
-                continue;
-            }
-            if &edge.to_cell_id < start_cell_id || visited.contains(&edge.to_cell_id) {
-                continue;
-            }
-
-            visited.insert(edge.to_cell_id.clone());
-            vertex_cell_ids.push(edge.to_cell_id.clone());
-            edge_cell_ids.push(edge.incidence_id);
-            let next_cell_id = vertex_cell_ids.last().expect("just pushed vertex").clone();
-            self.visit(
-                start_cell_id,
-                &next_cell_id,
-                vertex_cell_ids,
-                edge_cell_ids,
-                visited,
-            );
-            let removed_cell_id = vertex_cell_ids.pop().expect("visited vertex should exist");
-            visited.remove(&removed_cell_id);
-            edge_cell_ids.pop();
+            self.visit_edge(start_cell_id, edge, vertex_cell_ids, edge_cell_ids, visited);
         }
+    }
+
+    fn visit_edge(
+        &mut self,
+        start_cell_id: &Id,
+        edge: CycleEdge,
+        vertex_cell_ids: &mut Vec<Id>,
+        edge_cell_ids: &mut Vec<Id>,
+        visited: &mut BTreeSet<Id>,
+    ) {
+        if self.exceeds_max_path_length(edge_cell_ids.len() + 1) {
+            return;
+        }
+        if &edge.to_cell_id == start_cell_id {
+            self.record_cycle(vertex_cell_ids, edge_cell_ids, edge.incidence_id);
+            return;
+        }
+        if &edge.to_cell_id < start_cell_id || visited.contains(&edge.to_cell_id) {
+            return;
+        }
+        visited.insert(edge.to_cell_id.clone());
+        vertex_cell_ids.push(edge.to_cell_id.clone());
+        edge_cell_ids.push(edge.incidence_id);
+        let next_cell_id = vertex_cell_ids.last().expect("just pushed vertex").clone();
+        self.visit(
+            start_cell_id,
+            &next_cell_id,
+            vertex_cell_ids,
+            edge_cell_ids,
+            visited,
+        );
+        let removed_cell_id = vertex_cell_ids.pop().expect("visited vertex should exist");
+        visited.remove(&removed_cell_id);
+        edge_cell_ids.pop();
     }
 
     fn record_cycle(
@@ -266,8 +307,8 @@ impl<'a> SimpleCycleSearch<'a> {
     }
 }
 
-struct ReachabilitySearch<'a> {
-    store: &'a InMemorySpaceStore,
+struct ReachabilitySearch<'a, S: SpaceReader + ?Sized> {
+    store: &'a S,
     query: &'a ReachabilityQuery,
     options: &'a NormalizedTraversalOptions,
     queue: VecDeque<GraphPath>,
@@ -276,9 +317,9 @@ struct ReachabilitySearch<'a> {
     depth_by_cell: BTreeMap<Id, usize>,
 }
 
-impl<'a> ReachabilitySearch<'a> {
+impl<'a, S: SpaceReader + ?Sized> ReachabilitySearch<'a, S> {
     fn new(
-        store: &'a InMemorySpaceStore,
+        store: &'a S,
         query: &'a ReachabilityQuery,
         options: &'a NormalizedTraversalOptions,
     ) -> Self {
@@ -296,39 +337,41 @@ impl<'a> ReachabilitySearch<'a> {
         }
     }
 
-    fn run(&mut self) -> ReachabilityResult {
+    fn run(&mut self) -> Result<ReachabilityResult> {
         while let Some(path) = self.queue.pop_front() {
             if self.reached_depth_limit(&path) {
                 continue;
             }
-            if let Some(result) = self.expand(path) {
-                return result;
+            if let Some(result) = self.expand(path)? {
+                return Ok(result);
             }
         }
 
-        unreachable_result(
+        Ok(unreachable_result(
             self.query,
             self.visited_order.clone(),
             frontier_cell_ids(&self.depth_by_cell),
-        )
+        ))
     }
 
-    fn expand(&mut self, path: GraphPath) -> Option<ReachabilityResult> {
-        for step in self
-            .store
-            .neighbor_steps(&self.query.space_id, &path.end_cell_id, self.options)
-        {
+    fn expand(&mut self, path: GraphPath) -> Result<Option<ReachabilityResult>> {
+        for step in neighbor_steps(
+            self.store,
+            &self.query.space_id,
+            &path.end_cell_id,
+            self.options,
+        )? {
             if !self.visited.insert(step.to_cell_id.clone()) {
                 continue;
             }
             let next_path = path.append(step);
             self.record_visit(&next_path);
             if next_path.end_cell_id == self.query.to_cell_id {
-                return Some(reachable_result(self.query, next_path));
+                return Ok(Some(reachable_result(self.query, next_path)));
             }
             self.queue.push_back(next_path);
         }
-        None
+        Ok(None)
     }
 
     fn reached_depth_limit(&self, path: &GraphPath) -> bool {
@@ -344,8 +387,8 @@ impl<'a> ReachabilitySearch<'a> {
     }
 }
 
-struct PathWalker<'a> {
-    store: &'a InMemorySpaceStore,
+struct PathWalker<'a, S: SpaceReader + ?Sized> {
+    store: &'a S,
     query: &'a ReachabilityQuery,
     options: &'a NormalizedTraversalOptions,
     max_depth: usize,
@@ -353,9 +396,9 @@ struct PathWalker<'a> {
     paths: Vec<GraphPath>,
 }
 
-impl<'a> PathWalker<'a> {
+impl<'a, S: SpaceReader + ?Sized> PathWalker<'a, S> {
     fn new(
-        store: &'a InMemorySpaceStore,
+        store: &'a S,
         query: &'a ReachabilityQuery,
         options: &'a NormalizedTraversalOptions,
         max_depth: usize,
@@ -370,47 +413,50 @@ impl<'a> PathWalker<'a> {
         }
     }
 
-    fn run(&mut self) -> Vec<GraphPath> {
+    fn run(&mut self) -> Result<Vec<GraphPath>> {
         let path = GraphPath::new(self.query.from_cell_id.clone());
         let mut visited = BTreeSet::from([self.query.from_cell_id.clone()]);
-        self.visit(path, &mut visited);
-        self.paths.clone()
+        self.visit(path, &mut visited)?;
+        Ok(self.paths.clone())
     }
 
-    fn visit(&mut self, path: GraphPath, visited: &mut BTreeSet<Id>) {
+    fn visit(&mut self, path: GraphPath, visited: &mut BTreeSet<Id>) -> Result<()> {
         if self.paths.len() >= self.max_paths {
-            return;
+            return Ok(());
         }
         if path.end_cell_id == self.query.to_cell_id {
             self.paths.push(path);
-            return;
+            return Ok(());
         }
         if path.depth() >= self.max_depth {
-            return;
+            return Ok(());
         }
 
-        for step in self
-            .store
-            .neighbor_steps(&self.query.space_id, &path.end_cell_id, self.options)
-        {
+        for step in neighbor_steps(
+            self.store,
+            &self.query.space_id,
+            &path.end_cell_id,
+            self.options,
+        )? {
             if visited.contains(&step.to_cell_id) {
                 continue;
             }
             visited.insert(step.to_cell_id.clone());
-            self.visit(path.append(step.clone()), visited);
+            self.visit(path.append(step.clone()), visited)?;
             visited.remove(&step.to_cell_id);
         }
+        Ok(())
     }
 }
 
-struct PathPatternMatcher<'a> {
-    store: &'a InMemorySpaceStore,
+struct PathPatternMatcher<'a, S: SpaceReader + ?Sized> {
+    store: &'a S,
     pattern: &'a NormalizedPathPattern,
     matches: Vec<PathPatternMatch>,
 }
 
-impl<'a> PathPatternMatcher<'a> {
-    fn new(store: &'a InMemorySpaceStore, pattern: &'a NormalizedPathPattern) -> Self {
+impl<'a, S: SpaceReader + ?Sized> PathPatternMatcher<'a, S> {
+    fn new(store: &'a S, pattern: &'a NormalizedPathPattern) -> Self {
         Self {
             store,
             pattern,
@@ -418,56 +464,63 @@ impl<'a> PathPatternMatcher<'a> {
         }
     }
 
-    fn run(&mut self) -> Vec<PathPatternMatch> {
-        for start in self
-            .store
-            .cells_matching(&self.pattern.space_id, &self.pattern.start)
-        {
+    fn run(&mut self) -> Result<Vec<PathPatternMatch>> {
+        for start in cells_matching(self.store, &self.pattern.space_id, &self.pattern.start)? {
             let path = GraphPath::new(start.id.clone());
-            self.match_segment(0, path, vec![start.id.clone()]);
+            self.match_segment(0, path, vec![start.id.clone()])?;
             if self.has_enough_matches() {
                 break;
             }
         }
-        self.matches.clone()
+        Ok(self.matches.clone())
     }
 
-    fn match_segment(&mut self, index: usize, path: GraphPath, matched_cell_ids: Vec<Id>) {
+    fn match_segment(
+        &mut self,
+        index: usize,
+        path: GraphPath,
+        matched_cell_ids: Vec<Id>,
+    ) -> Result<()> {
         if self.has_enough_matches() {
-            return;
+            return Ok(());
         }
         let Some(segment) = self.pattern.segments.get(index) else {
             self.matches.push(PathPatternMatch {
                 path,
                 matched_cell_ids,
             });
-            return;
+            return Ok(());
         };
 
-        for step in self.neighbor_steps_for_segment(&path.end_cell_id, segment) {
-            let Some(target) = self.store.cells.get(&step.to_cell_id) else {
+        for step in self.neighbor_steps_for_segment(&path.end_cell_id, segment)? {
+            let Some(target) = self.store.get_cell(&step.to_cell_id)? else {
                 continue;
             };
-            if !segment.target.matches(target) {
+            if !segment.target.matches(&target) {
                 continue;
             }
             let mut next_cell_ids = matched_cell_ids.clone();
             next_cell_ids.push(step.to_cell_id.clone());
-            self.match_segment(index + 1, path.append(step), next_cell_ids);
+            self.match_segment(index + 1, path.append(step), next_cell_ids)?;
         }
+        Ok(())
     }
 
     fn neighbor_steps_for_segment(
         &self,
         current_cell_id: &Id,
         segment: &NormalizedPathPatternSegment,
-    ) -> Vec<PathStep> {
+    ) -> Result<Vec<PathStep>> {
         let options = NormalizedTraversalOptions::for_single_relation(
             self.pattern.direction,
             &segment.relation_type,
         );
-        self.store
-            .neighbor_steps(&self.pattern.space_id, current_cell_id, &options)
+        neighbor_steps(
+            self.store,
+            &self.pattern.space_id,
+            current_cell_id,
+            &options,
+        )
     }
 
     fn has_enough_matches(&self) -> bool {
@@ -531,33 +584,26 @@ fn undirected_next_cell_id(current_cell_id: &Id, incidence: &Incidence) -> Optio
     }
 }
 
-fn directed_adjacency(
-    store: &InMemorySpaceStore,
+fn directed_adjacency<S: SpaceReader + ?Sized>(
+    store: &S,
     space_id: &Id,
+    cell_ids: &[Id],
     options: &NormalizedCycleSearchOptions,
-) -> BTreeMap<Id, Vec<CycleEdge>> {
-    let Some(space) = store.spaces.get(space_id) else {
-        return BTreeMap::new();
-    };
-
-    let mut adjacency: BTreeMap<Id, Vec<CycleEdge>> = space
-        .cell_ids
+) -> Result<BTreeMap<Id, Vec<CycleEdge>>> {
+    let mut adjacency: BTreeMap<Id, Vec<CycleEdge>> = cell_ids
         .iter()
         .map(|cell_id| (cell_id.clone(), Vec::new()))
         .collect();
-    for incidence_id in &space.incidence_ids {
-        let Some(incidence) = store.incidences.get(incidence_id) else {
-            continue;
-        };
+    for incidence in store.list_incidences_in_space(space_id)? {
         if !options.allows_relation(&incidence.relation_type) {
             continue;
         }
         adjacency
-            .entry(incidence.from_cell_id.clone())
+            .entry(incidence.from_cell_id)
             .or_default()
             .push(CycleEdge {
-                incidence_id: incidence.id.clone(),
-                to_cell_id: incidence.to_cell_id.clone(),
+                incidence_id: incidence.id,
+                to_cell_id: incidence.to_cell_id,
             });
     }
     for edges in adjacency.values_mut() {
@@ -567,7 +613,7 @@ fn directed_adjacency(
                 .then_with(|| left.incidence_id.cmp(&right.incidence_id))
         });
     }
-    adjacency
+    Ok(adjacency)
 }
 
 fn reachable_result(query: &ReachabilityQuery, path: GraphPath) -> ReachabilityResult {

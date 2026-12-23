@@ -1,6 +1,6 @@
 //! Finite graph analytics over selected HigherGraphen incidence views.
 
-use super::{malformed, InMemorySpaceStore, IncidenceOrientation};
+use super::{malformed, InMemorySpaceStore, Incidence, IncidenceOrientation, SpaceReader};
 use crate::space::traversal::TraversalDirection;
 use higher_graphen_core::{Id, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -177,59 +177,90 @@ pub struct GraphAnalyticsReport {
     pub min_cut_cell_sets: Vec<Vec<Id>>,
 }
 
+/// Runs finite graph analytics over one selected incidence view on any [`SpaceReader`].
+pub fn analyze_graph_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &GraphAnalyticsInput,
+) -> Result<GraphAnalyticsReport> {
+    let mut input = input.clone();
+    input.validate()?;
+    require_analytics_space(store, &input.space_id)?;
+    for seed_cell_id in &input.seed_cell_ids {
+        require_analytics_seed(store, seed_cell_id, &input.space_id)?;
+    }
+    let cell_ids: Vec<Id> = store
+        .list_cells_in_space(&input.space_id)?
+        .into_iter()
+        .map(|cell| cell.id)
+        .collect();
+    let view = GraphView::from_reader(store, &input, &cell_ids)?;
+    Ok(build_analytics_report(&view, input))
+}
+
+fn require_analytics_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) -> Result<()> {
+    if store.get_space(space_id)?.is_some() {
+        Ok(())
+    } else {
+        Err(malformed(
+            "space_id",
+            format!("identifier {space_id} does not exist in the store"),
+        ))
+    }
+}
+
+fn require_analytics_seed<S: SpaceReader + ?Sized>(
+    store: &S,
+    seed_cell_id: &Id,
+    space_id: &Id,
+) -> Result<()> {
+    let cell = store.get_cell(seed_cell_id)?.ok_or_else(|| {
+        malformed(
+            "seed_cell_ids",
+            format!("identifier {seed_cell_id} does not exist"),
+        )
+    })?;
+    if &cell.space_id == space_id {
+        Ok(())
+    } else {
+        Err(malformed(
+            "seed_cell_ids",
+            format!(
+                "identifier {seed_cell_id} belongs to space {}, expected {space_id}",
+                cell.space_id
+            ),
+        ))
+    }
+}
+
+fn build_analytics_report(view: &GraphView, input: GraphAnalyticsInput) -> GraphAnalyticsReport {
+    let impact_cone_cell_ids = impact_cone(view, &input);
+    let connected_components = connected_components(view);
+    let strongly_connected_components = strongly_connected_components(view);
+    let articulation_cell_ids = articulation_cells(view);
+    let bridge_incidence_ids = bridge_incidences(view);
+    let centrality_scores = centrality_scores(view);
+    let cut_cell_candidate_ids = articulation_cell_ids.clone();
+    let dominator_candidates = dominator_candidates(view, &input.seed_cell_ids);
+    let min_cut_cell_sets = min_cut_cell_sets(view, &input.seed_cell_ids);
+    GraphAnalyticsReport {
+        space_id: input.space_id,
+        seed_cell_ids: input.seed_cell_ids,
+        impact_cone_cell_ids,
+        articulation_cell_ids,
+        bridge_incidence_ids,
+        connected_components,
+        strongly_connected_components,
+        centrality_scores,
+        cut_cell_candidate_ids,
+        dominator_candidates,
+        min_cut_cell_sets,
+    }
+}
+
 impl InMemorySpaceStore {
     /// Runs finite graph analytics over one selected incidence view.
     pub fn analyze_graph(&self, input: &GraphAnalyticsInput) -> Result<GraphAnalyticsReport> {
-        let mut input = input.clone();
-        input.validate()?;
-        let space = self.spaces.get(&input.space_id).ok_or_else(|| {
-            malformed(
-                "space_id",
-                format!("identifier {} does not exist in the store", input.space_id),
-            )
-        })?;
-        for seed_cell_id in &input.seed_cell_ids {
-            let cell = self.cells.get(seed_cell_id).ok_or_else(|| {
-                malformed(
-                    "seed_cell_ids",
-                    format!("identifier {seed_cell_id} does not exist"),
-                )
-            })?;
-            if cell.space_id != input.space_id {
-                return Err(malformed(
-                    "seed_cell_ids",
-                    format!(
-                        "identifier {seed_cell_id} belongs to space {}, expected {}",
-                        cell.space_id, input.space_id
-                    ),
-                ));
-            }
-        }
-
-        let view = GraphView::from_store(self, &input, &space.cell_ids);
-        let impact_cone_cell_ids = impact_cone(&view, &input);
-        let connected_components = connected_components(&view);
-        let strongly_connected_components = strongly_connected_components(&view);
-        let articulation_cell_ids = articulation_cells(&view);
-        let bridge_incidence_ids = bridge_incidences(&view);
-        let centrality_scores = centrality_scores(&view);
-        let cut_cell_candidate_ids = articulation_cell_ids.clone();
-        let dominator_candidates = dominator_candidates(&view, &input.seed_cell_ids);
-        let min_cut_cell_sets = min_cut_cell_sets(&view, &input.seed_cell_ids);
-
-        Ok(GraphAnalyticsReport {
-            space_id: input.space_id,
-            seed_cell_ids: input.seed_cell_ids,
-            impact_cone_cell_ids,
-            articulation_cell_ids,
-            bridge_incidence_ids,
-            connected_components,
-            strongly_connected_components,
-            centrality_scores,
-            cut_cell_candidate_ids,
-            dominator_candidates,
-            min_cut_cell_sets,
-        })
+        analyze_graph_in(self, input)
     }
 }
 
@@ -239,61 +270,25 @@ struct GraphView {
 }
 
 impl GraphView {
-    fn from_store(
-        store: &InMemorySpaceStore,
+    fn from_reader<S: SpaceReader + ?Sized>(
+        store: &S,
         input: &GraphAnalyticsInput,
         cell_ids: &[Id],
-    ) -> Self {
-        let allowed_relation_types = input
-            .relation_types
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let mut adjacency = cell_ids
+    ) -> Result<Self> {
+        let allowed_relation_types: BTreeSet<&str> =
+            input.relation_types.iter().map(String::as_str).collect();
+        let mut adjacency: BTreeMap<Id, Vec<GraphEdge>> = cell_ids
             .iter()
             .map(|cell_id| (cell_id.clone(), Vec::new()))
-            .collect::<BTreeMap<_, _>>();
-        let Some(space) = store.spaces.get(&input.space_id) else {
-            return Self { adjacency };
-        };
-
-        for incidence_id in &space.incidence_ids {
-            let Some(incidence) = store.incidences.get(incidence_id) else {
-                continue;
-            };
-            if !allowed_relation_types.is_empty()
-                && !allowed_relation_types.contains(&incidence.relation_type)
-            {
-                continue;
-            }
-            if matches!(
+            .collect();
+        for incidence in store.list_incidences_in_space(&input.space_id)? {
+            insert_view_edge(
+                &mut adjacency,
+                &incidence,
                 input.direction,
-                TraversalDirection::Outgoing | TraversalDirection::Both
-            ) || incidence.orientation == IncidenceOrientation::Undirected
-            {
-                adjacency
-                    .entry(incidence.from_cell_id.clone())
-                    .or_default()
-                    .push(GraphEdge {
-                        incidence_id: incidence.id.clone(),
-                        to_cell_id: incidence.to_cell_id.clone(),
-                    });
-            }
-            if matches!(
-                input.direction,
-                TraversalDirection::Incoming | TraversalDirection::Both
-            ) || incidence.orientation == IncidenceOrientation::Undirected
-            {
-                adjacency
-                    .entry(incidence.to_cell_id.clone())
-                    .or_default()
-                    .push(GraphEdge {
-                        incidence_id: incidence.id.clone(),
-                        to_cell_id: incidence.from_cell_id.clone(),
-                    });
-            }
+                &allowed_relation_types,
+            );
         }
-
         for edges in adjacency.values_mut() {
             edges.sort_by(|left, right| {
                 left.to_cell_id
@@ -301,12 +296,51 @@ impl GraphView {
                     .then_with(|| left.incidence_id.cmp(&right.incidence_id))
             });
         }
-
-        Self { adjacency }
+        Ok(Self { adjacency })
     }
 
     fn neighbors(&self, cell_id: &Id) -> Vec<GraphEdge> {
         self.adjacency.get(cell_id).cloned().unwrap_or_default()
+    }
+}
+
+fn insert_view_edge(
+    adjacency: &mut BTreeMap<Id, Vec<GraphEdge>>,
+    incidence: &Incidence,
+    direction: TraversalDirection,
+    allowed_relation_types: &BTreeSet<&str>,
+) {
+    if !allowed_relation_types.is_empty()
+        && !allowed_relation_types.contains(incidence.relation_type.as_str())
+    {
+        return;
+    }
+    let undirected = incidence.orientation == IncidenceOrientation::Undirected;
+    if matches!(
+        direction,
+        TraversalDirection::Outgoing | TraversalDirection::Both
+    ) || undirected
+    {
+        adjacency
+            .entry(incidence.from_cell_id.clone())
+            .or_default()
+            .push(GraphEdge {
+                incidence_id: incidence.id.clone(),
+                to_cell_id: incidence.to_cell_id.clone(),
+            });
+    }
+    if matches!(
+        direction,
+        TraversalDirection::Incoming | TraversalDirection::Both
+    ) || undirected
+    {
+        adjacency
+            .entry(incidence.to_cell_id.clone())
+            .or_default()
+            .push(GraphEdge {
+                incidence_id: incidence.id.clone(),
+                to_cell_id: incidence.from_cell_id.clone(),
+            });
     }
 }
 
@@ -609,182 +643,5 @@ fn unique_texts(values: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::space::{Cell, Incidence, Space};
-
-    fn id(value: &str) -> Id {
-        Id::new(value).expect("valid id")
-    }
-
-    fn analytics_store() -> InMemorySpaceStore {
-        let mut store = InMemorySpaceStore::new();
-        store
-            .insert_space(Space::new(id("space-a"), "Graph analytics"))
-            .expect("insert space");
-        for cell_id in ["a", "b", "c", "d"] {
-            store
-                .insert_cell(Cell::new(id(cell_id), id("space-a"), 0, "node"))
-                .expect("insert cell");
-        }
-        for (incidence_id, from, to) in [
-            ("edge-ab", "a", "b"),
-            ("edge-bc", "b", "c"),
-            ("edge-cd", "c", "d"),
-        ] {
-            store
-                .insert_incidence(Incidence::new(
-                    id(incidence_id),
-                    id("space-a"),
-                    id(from),
-                    id(to),
-                    "depends_on",
-                    IncidenceOrientation::Undirected,
-                ))
-                .expect("insert incidence");
-        }
-        store
-    }
-
-    #[test]
-    fn impact_cone_respects_seed_depth_and_reports_connectors() {
-        let store = analytics_store();
-        let input = GraphAnalyticsInput::new(id("space-a"))
-            .with_seed_cell_ids([id("a")])
-            .with_max_depth(2);
-
-        let report = store.analyze_graph(&input).expect("analyze graph");
-
-        assert_eq!(report.impact_cone_cell_ids, vec![id("a"), id("b"), id("c")]);
-        assert_eq!(report.articulation_cell_ids, vec![id("b"), id("c")]);
-        assert_eq!(
-            report.bridge_incidence_ids,
-            vec![id("edge-ab"), id("edge-bc"), id("edge-cd")]
-        );
-        assert_eq!(report.connected_components.len(), 1);
-        assert_eq!(report.cut_cell_candidate_ids, vec![id("b"), id("c")]);
-        assert_eq!(report.centrality_scores[0].cell_id, id("b"));
-        assert_eq!(
-            report.dominator_candidates,
-            vec![
-                GraphDominatorCandidate {
-                    dominator_cell_id: id("b"),
-                    dominated_cell_ids: vec![id("c"), id("d")],
-                },
-                GraphDominatorCandidate {
-                    dominator_cell_id: id("c"),
-                    dominated_cell_ids: vec![id("d")],
-                },
-            ]
-        );
-
-        let json = serde_json::to_string(&report).expect("serialize");
-        let roundtrip: GraphAnalyticsReport = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(roundtrip, report);
-    }
-
-    #[test]
-    fn relation_filter_limits_the_selected_graph_view() {
-        let store = analytics_store();
-        let input = GraphAnalyticsInput::new(id("space-a"))
-            .with_seed_cell_ids([id("a")])
-            .with_relation_type("other")
-            .expect("valid relation type");
-
-        let report = store.analyze_graph(&input).expect("analyze graph");
-
-        assert_eq!(report.impact_cone_cell_ids, vec![id("a")]);
-        assert_eq!(report.connected_components.len(), 4);
-        assert!(report.articulation_cell_ids.is_empty());
-        assert!(report.bridge_incidence_ids.is_empty());
-    }
-
-    #[test]
-    fn strongly_connected_components_group_mutually_reachable_directed_cells() {
-        let mut store = InMemorySpaceStore::new();
-        store
-            .insert_space(Space::new(id("space-a"), "Directed graph analytics"))
-            .expect("insert space");
-        for cell_id in ["a", "b", "c"] {
-            store
-                .insert_cell(Cell::new(id(cell_id), id("space-a"), 0, "node"))
-                .expect("insert cell");
-        }
-        for (incidence_id, from, to) in [
-            ("edge-ab", "a", "b"),
-            ("edge-ba", "b", "a"),
-            ("edge-bc", "b", "c"),
-        ] {
-            store
-                .insert_incidence(Incidence::new(
-                    id(incidence_id),
-                    id("space-a"),
-                    id(from),
-                    id(to),
-                    "flows_to",
-                    IncidenceOrientation::Directed,
-                ))
-                .expect("insert incidence");
-        }
-        let input = GraphAnalyticsInput::new(id("space-a"))
-            .with_relation_type("flows_to")
-            .expect("relation type")
-            .in_direction(TraversalDirection::Outgoing);
-
-        let report = store.analyze_graph(&input).expect("analyze graph");
-
-        assert_eq!(
-            report.strongly_connected_components,
-            vec![
-                GraphAnalyticsComponent {
-                    representative_cell_id: id("a"),
-                    cell_ids: vec![id("a"), id("b")],
-                },
-                GraphAnalyticsComponent {
-                    representative_cell_id: id("c"),
-                    cell_ids: vec![id("c")],
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn min_cut_cell_sets_are_reported_for_two_seed_cells() {
-        let store = analytics_store();
-        let input = GraphAnalyticsInput::new(id("space-a")).with_seed_cell_ids([id("a"), id("d")]);
-
-        let report = store.analyze_graph(&input).expect("analyze graph");
-
-        assert_eq!(report.min_cut_cell_sets, vec![vec![id("b")], vec![id("c")]]);
-    }
-
-    #[test]
-    fn graph_analytics_rejects_seed_cells_outside_the_space() {
-        let mut store = analytics_store();
-        store
-            .insert_space(Space::new(id("space-b"), "Other"))
-            .expect("insert second space");
-        store
-            .insert_cell(Cell::new(id("outside"), id("space-b"), 0, "node"))
-            .expect("insert outside cell");
-        let input = GraphAnalyticsInput::new(id("space-a")).with_seed_cell_ids([id("outside")]);
-
-        let error = store
-            .analyze_graph(&input)
-            .expect_err("outside seed should fail");
-
-        assert_eq!(error.code(), "malformed_field");
-    }
-
-    #[test]
-    fn graph_analytics_deserialization_rejects_empty_relation_type() {
-        let value = serde_json::json!({
-            "space_id": "space-a",
-            "seed_cell_ids": ["a"],
-            "relation_types": ["  "],
-            "direction": "both"
-        });
-
-        assert!(serde_json::from_value::<GraphAnalyticsInput>(value).is_err());
-    }
-}
+#[path = "graph_analytics_tests.rs"]
+mod tests;

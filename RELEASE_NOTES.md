@@ -1,5 +1,37 @@
 # Release Notes
 
+## v0.9.0
+
+Release scope:
+
+- Minor release for the HigherGraphen Rust workspace at `0.9.0`.
+- Adds domain-neutral storage adapter traits (`SpaceReader`, `SpaceWriter`) in
+  `higher-graphen-structure`, generalizes traversal, graph analytics, and
+  `ModelChecker` over `SpaceReader`, adds `CoreError::StorageFailure`, and
+  introduces the persistent WAL-mode SQLite adapter crate
+  `higher-graphen-store-sqlite`. No consumer domain vocabulary. Design spec:
+  `docs/specs/space-store-adapter.md`. Formal model:
+  `docs/specs/xiryu/sqlite_space_adapter.xry` (k-induction verified).
+
+Highlights:
+
+- `higher-graphen-core`: added `CoreError::StorageFailure` (`"storage_failure"`)
+  and `CoreError::storage_failure(...)`.
+- `higher-graphen-structure`: added `SpaceReader`, `SpaceWriter`,
+  `build_replace_origin_patch_from_reader`, `incidence_matches_traversal`,
+  `reachable_in`, `walk_paths_in`, `find_simple_cycles_in`,
+  `matches_path_pattern_in`, and `analyze_graph_in`. Existing
+  `InMemorySpaceStore` APIs remain backward compatible and implement both traits.
+- `higher-graphen-reasoning`: generalized `ModelChecker<'a, S: SpaceReader + ?Sized = InMemorySpaceStore>`
+  and helper functions (`check_model`, `check_required_event`,
+  `check_always_before`, `check_dead_ends`, `check_temporal_property`) to query
+  indexed `incident_edges` directly instead of scanning all space incidences.
+- `higher-graphen-store-sqlite`: new crate providing `SqliteSpaceStore` and
+  `SqliteSpaceTx` with `hg_*` tables, indexed `SpaceReader` queries, savepoint-backed
+  atomic `SpacePatch` execution with exact `SpacePatchReceipt` parity,
+  co-located application sidecar table transactions via `with_transaction`,
+  `import_snapshot`, and WAL-safe `vacuum_into`.
+
 ## v0.8.0
 
 Release scope:

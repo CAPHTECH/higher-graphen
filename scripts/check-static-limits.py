@@ -28,6 +28,7 @@ PACKAGE_ORDER = [
     "higher-graphen-projection",
     "higher-graphen-evidence",
     "higher-graphen-reasoning",
+    "higher-graphen-store-sqlite",
     "higher-graphen-interpretation",
     "higher-graphen-runtime",
 ]

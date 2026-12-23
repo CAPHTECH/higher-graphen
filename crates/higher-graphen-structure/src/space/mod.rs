@@ -1,5 +1,6 @@
 //! Space, cell, incidence, complex, boundary, and storage abstractions for HigherGraphen.
 
+pub mod adapter;
 pub mod coverage;
 pub mod graph_analytics;
 pub mod order;
@@ -12,6 +13,7 @@ use higher_graphen_core::{CoreError, Id, Provenance, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+pub use adapter::*;
 pub use coverage::*;
 pub use graph_analytics::*;
 pub use order::*;

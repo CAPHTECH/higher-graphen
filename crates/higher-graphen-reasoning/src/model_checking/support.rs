@@ -48,8 +48,8 @@ pub(super) fn undirected_next_cell_id(current_cell_id: &Id, incidence: &Incidenc
     }
 }
 
-pub(super) fn require_space(store: &InMemorySpaceStore, space_id: &Id) -> Result<()> {
-    if store.space(space_id).is_some() {
+pub(super) fn require_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) -> Result<()> {
+    if store.get_space(space_id)?.is_some() {
         Ok(())
     } else {
         Err(malformed(
@@ -59,14 +59,14 @@ pub(super) fn require_space(store: &InMemorySpaceStore, space_id: &Id) -> Result
     }
 }
 
-pub(super) fn require_cell_in_space(
-    store: &InMemorySpaceStore,
+pub(super) fn require_cell_in_space<S: SpaceReader + ?Sized>(
+    store: &S,
     field: &str,
     cell_id: &Id,
     space_id: &Id,
 ) -> Result<()> {
     let cell = store
-        .cell(cell_id)
+        .get_cell(cell_id)?
         .ok_or_else(|| malformed(field, format!("identifier {cell_id} does not exist")))?;
     if &cell.space_id == space_id {
         Ok(())

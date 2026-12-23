@@ -52,6 +52,13 @@ pub enum CoreError {
         /// The version or version range supported by this crate.
         supported: String,
     },
+    /// A storage backend operation failed at an adapter boundary.
+    StorageFailure {
+        /// The storage operation that failed.
+        operation: String,
+        /// A diagnostic explanation for humans.
+        reason: String,
+    },
 }
 
 impl CoreError {
@@ -64,6 +71,16 @@ impl CoreError {
             Self::MalformedField { .. } => "malformed_field",
             Self::ParseFailure { .. } => "parse_failure",
             Self::UnsupportedVersion { .. } => "unsupported_version",
+            Self::StorageFailure { .. } => "storage_failure",
+        }
+    }
+
+    /// Creates a structured storage backend error.
+    #[must_use]
+    pub fn storage_failure(operation: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::StorageFailure {
+            operation: operation.into(),
+            reason: reason.into(),
         }
     }
 
@@ -143,6 +160,11 @@ impl fmt::Display for CoreError {
             Self::UnsupportedVersion { version, supported } => write!(
                 formatter,
                 "{}: unsupported version {version:?}; supported {supported}",
+                self.code()
+            ),
+            Self::StorageFailure { operation, reason } => write!(
+                formatter,
+                "{}: storage operation {operation:?} failed: {reason}",
                 self.code()
             ),
         }

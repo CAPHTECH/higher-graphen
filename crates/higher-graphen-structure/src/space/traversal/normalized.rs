@@ -15,8 +15,8 @@ pub(crate) struct NormalizedTraversalOptions {
 }
 
 impl NormalizedTraversalOptions {
-    pub(crate) fn allows_relation(&self, relation_type: &str) -> bool {
-        self.relation_types.is_empty() || self.relation_types.contains(relation_type)
+    pub(crate) fn relation_type_list(&self) -> Vec<String> {
+        self.relation_types.iter().cloned().collect()
     }
 
     pub(crate) fn for_single_relation(
