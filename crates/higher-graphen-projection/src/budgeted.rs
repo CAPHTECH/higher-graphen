@@ -1,0 +1,759 @@
+//! Budgeted hierarchical projections over any [`SpaceReader`].
+
+use crate::{
+    malformed_field, measure_projection_loss, normalized_text, InformationLoss, OutputSchema,
+    ProjectionAmbiguityReport, ProjectionAudience, ProjectionEntry, ProjectionLossMetric,
+    ProjectionLossMetricKind, ProjectionLossReport, ProjectionOutput, ProjectionPurpose,
+    ProjectionResult, ProjectionSourceCardinalityBasis, RendererKind,
+};
+use higher_graphen_core::{Id, Result, Severity};
+use higher_graphen_structure::space::{
+    Cell, Dimension, Incidence, IncidenceOrientation, SpaceReader, TraversalDirection,
+};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Input parameters for a budgeted hierarchical projection over a space.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetedProjectionInput {
+    /// Owning space identifier.
+    pub space_id: Id,
+    /// Optional projection identifier recorded in the structured loss report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection_id: Option<Id>,
+    /// Optional complex identifier restricting the projected scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complex_id: Option<Id>,
+    /// Optional seed cells anchoring bounded neighborhood scope and priority ordering.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_cell_ids: Vec<Id>,
+    /// Optional allowed relation types for expansion and connectivity scoring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relation_types: Vec<String>,
+    /// Traversal direction for expansion and connectivity scoring.
+    pub direction: TraversalDirection,
+    /// Optional maximum BFS depth when expanding from `seed_cell_ids`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    /// Maximum number of cells included in the projected view.
+    pub item_budget: usize,
+}
+
+impl BudgetedProjectionInput {
+    /// Creates a budgeted projection input for `space_id` with an explicit item budget.
+    #[must_use]
+    pub fn new(space_id: Id, item_budget: usize) -> Self {
+        Self {
+            space_id,
+            projection_id: None,
+            complex_id: None,
+            seed_cell_ids: Vec::new(),
+            relation_types: Vec::new(),
+            direction: TraversalDirection::Both,
+            max_depth: None,
+            item_budget,
+        }
+    }
+
+    /// Returns this input with an explicit projection identifier.
+    #[must_use]
+    pub fn with_projection_id(mut self, projection_id: Id) -> Self {
+        self.projection_id = Some(projection_id);
+        self
+    }
+
+    /// Returns this input scoped to one complex.
+    #[must_use]
+    pub fn in_complex(mut self, complex_id: Id) -> Self {
+        self.complex_id = Some(complex_id);
+        self
+    }
+
+    /// Returns this input with normalized seed cells.
+    #[must_use]
+    pub fn with_seed_cell_ids(mut self, seed_cell_ids: impl IntoIterator<Item = Id>) -> Self {
+        self.seed_cell_ids = unique_ids(seed_cell_ids);
+        self
+    }
+
+    /// Returns this input with an allowed relation type appended.
+    pub fn with_relation_type(mut self, relation_type: impl Into<String>) -> Result<Self> {
+        self.relation_types
+            .push(normalized_text(relation_type, "relation_types")?);
+        self.relation_types = unique_texts(std::mem::take(&mut self.relation_types));
+        Ok(self)
+    }
+
+    /// Returns this input with a traversal direction.
+    #[must_use]
+    pub fn in_direction(mut self, direction: TraversalDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    /// Returns this input with a maximum neighborhood depth.
+    #[must_use]
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = Some(max_depth);
+        self
+    }
+
+    /// Returns this input with an updated item budget.
+    #[must_use]
+    pub fn with_item_budget(mut self, item_budget: usize) -> Self {
+        self.item_budget = item_budget;
+        self
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        self.seed_cell_ids = unique_ids(std::mem::take(&mut self.seed_cell_ids));
+        self.relation_types = self
+            .relation_types
+            .drain(..)
+            .map(|value| normalized_text(value, "relation_types"))
+            .collect::<Result<Vec<_>>>()?;
+        self.relation_types = unique_texts(std::mem::take(&mut self.relation_types));
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for BudgetedProjectionInput {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            space_id: Id,
+            #[serde(default)]
+            projection_id: Option<Id>,
+            #[serde(default)]
+            complex_id: Option<Id>,
+            #[serde(default)]
+            seed_cell_ids: Vec<Id>,
+            #[serde(default)]
+            relation_types: Vec<String>,
+            direction: TraversalDirection,
+            #[serde(default)]
+            max_depth: Option<usize>,
+            item_budget: usize,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        let mut input = Self {
+            space_id: wire.space_id,
+            projection_id: wire.projection_id,
+            complex_id: wire.complex_id,
+            seed_cell_ids: wire.seed_cell_ids,
+            relation_types: wire.relation_types,
+            direction: wire.direction,
+            max_depth: wire.max_depth,
+            item_budget: wire.item_budget,
+        };
+        input.validate().map_err(serde::de::Error::custom)?;
+        Ok(input)
+    }
+}
+
+/// One prioritized cell entry retained by a budgeted hierarchical projection.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetedProjectionEntry {
+    /// Stable cell identifier.
+    pub cell_id: Id,
+    /// Cell dimension in the hierarchical space.
+    pub dimension: Dimension,
+    /// Abstract or downstream-owned cell type.
+    pub cell_type: String,
+    /// Optional cell display label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Zero-based priority rank within the projected output.
+    pub priority_rank: usize,
+    /// True when this cell was supplied as a seed.
+    pub is_seed: bool,
+    /// True when this cell sits on the scope or depth boundary.
+    pub is_boundary: bool,
+    /// Connectivity score combining selected incidences and structural boundary links.
+    pub connectivity: usize,
+    /// Optional BFS depth from seed cells when seed-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<usize>,
+    /// Lower-dimensional boundary cell identifiers carried by this cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boundary_cell_ids: Vec<Id>,
+    /// Higher-dimensional coboundary cell identifiers carried by this cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coboundary_cell_ids: Vec<Id>,
+}
+
+/// Deterministic report produced by a budgeted hierarchical projection.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetedProjectionReport {
+    /// Owning space identifier.
+    pub space_id: Id,
+    /// Optional complex identifier used to scope the projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complex_id: Option<Id>,
+    /// Normalized seed cells supplied to the projection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_cell_ids: Vec<Id>,
+    /// Maximum number of cells permitted in the projected view.
+    pub item_budget: usize,
+    /// Total eligible cells in the scoped universe before budgeting.
+    pub eligible_cell_count: usize,
+    /// Prioritized cell entries retained within `item_budget`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<BudgetedProjectionEntry>,
+    /// Cell identifiers retained in deterministic priority order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub included_cell_ids: Vec<Id>,
+    /// Scoped cell identifiers omitted under `item_budget`, sorted deterministically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_cell_ids: Vec<Id>,
+    /// Number of scoped cells omitted under `item_budget`.
+    pub omitted_count: usize,
+    /// Fraction of scoped cells retained (`included / eligible`, or `1.0` when empty).
+    pub coverage_ratio: f64,
+    /// True when at least one scoped cell was omitted under `item_budget`.
+    pub truncated: bool,
+    /// Explicit information-loss declarations for this budgeted projection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub information_loss: Vec<InformationLoss>,
+    /// Structured loss summary consistent with [`crate::measure_projection_loss`].
+    pub loss_report: ProjectionLossReport,
+}
+
+/// Computes a budgeted hierarchical projection over any [`SpaceReader`].
+pub fn project_budgeted_in<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+) -> Result<BudgetedProjectionReport> {
+    let mut input = input.clone();
+    input.validate()?;
+    require_space(store, &input.space_id)?;
+    let complex_members = resolve_complex_scope(store, &input)?;
+    validate_seeds(store, &input, complex_members.as_ref())?;
+    let scope = collect_scope(store, &input, complex_members.as_ref())?;
+    build_report(input, scope)
+}
+
+struct ResolvedScope {
+    cells: BTreeMap<Id, Cell>,
+    incidences: BTreeMap<Id, Vec<Incidence>>,
+    depths: BTreeMap<Id, usize>,
+}
+
+fn require_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) -> Result<()> {
+    if store.get_space(space_id)?.is_some() {
+        Ok(())
+    } else {
+        Err(malformed_field(
+            "space_id",
+            format!("identifier {space_id} does not exist in the store"),
+        ))
+    }
+}
+
+fn resolve_complex_scope<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+) -> Result<Option<BTreeSet<Id>>> {
+    let Some(complex_id) = &input.complex_id else {
+        return Ok(None);
+    };
+    let complex = store.get_complex(complex_id)?.ok_or_else(|| {
+        malformed_field(
+            "complex_id",
+            format!("identifier {complex_id} does not exist in the store"),
+        )
+    })?;
+    if complex.space_id != input.space_id {
+        return Err(malformed_field(
+            "complex_id",
+            format!(
+                "identifier {complex_id} belongs to space {}, expected {}",
+                complex.space_id, input.space_id
+            ),
+        ));
+    }
+    Ok(Some(complex.cell_ids.into_iter().collect()))
+}
+
+fn validate_seeds<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+    complex_members: Option<&BTreeSet<Id>>,
+) -> Result<()> {
+    for seed_id in &input.seed_cell_ids {
+        let cell = store.get_cell(seed_id)?.ok_or_else(|| {
+            malformed_field(
+                "seed_cell_ids",
+                format!("identifier {seed_id} does not exist"),
+            )
+        })?;
+        if cell.space_id != input.space_id {
+            return Err(malformed_field(
+                "seed_cell_ids",
+                format!(
+                    "identifier {seed_id} belongs to space {}, expected {}",
+                    cell.space_id, input.space_id
+                ),
+            ));
+        }
+        if complex_members.is_some_and(|members| !members.contains(seed_id)) {
+            return Err(malformed_field(
+                "seed_cell_ids",
+                format!("identifier {seed_id} does not belong to the requested complex"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_scope<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+    complex_members: Option<&BTreeSet<Id>>,
+) -> Result<ResolvedScope> {
+    if !input.seed_cell_ids.is_empty() {
+        return collect_seeded_scope(store, input, complex_members);
+    }
+    if let Some(members) = complex_members {
+        return collect_complex_scope(store, input, members);
+    }
+    collect_space_scope(store, input)
+}
+
+fn collect_seeded_scope<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+    complex_members: Option<&BTreeSet<Id>>,
+) -> Result<ResolvedScope> {
+    let mut visited = BTreeSet::new();
+    let mut depths = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    for seed_id in &input.seed_cell_ids {
+        if visited.insert(seed_id.clone()) {
+            depths.insert(seed_id.clone(), 0);
+            queue.push_back((seed_id.clone(), 0usize));
+        }
+    }
+    let mut incidences = BTreeMap::new();
+    while let Some((cell_id, depth)) = queue.pop_front() {
+        let edges = store.incident_edges(
+            &input.space_id,
+            &cell_id,
+            input.direction,
+            &input.relation_types,
+        )?;
+        enqueue_neighbors(
+            &cell_id,
+            depth,
+            &edges,
+            input,
+            complex_members,
+            &mut visited,
+            &mut depths,
+            &mut queue,
+        );
+        incidences.insert(cell_id, edges);
+    }
+    let cells = load_cells_by_id(store, &visited)?;
+    Ok(ResolvedScope {
+        cells,
+        incidences,
+        depths,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_neighbors(
+    cell_id: &Id,
+    depth: usize,
+    edges: &[Incidence],
+    input: &BudgetedProjectionInput,
+    complex_members: Option<&BTreeSet<Id>>,
+    visited: &mut BTreeSet<Id>,
+    depths: &mut BTreeMap<Id, usize>,
+    queue: &mut VecDeque<(Id, usize)>,
+) {
+    if input.max_depth.is_some_and(|max| depth >= max) {
+        return;
+    }
+    let mut targets: Vec<Id> = edges
+        .iter()
+        .filter_map(|inc| target_for_incidence(cell_id, inc, input.direction))
+        .collect();
+    targets.sort();
+    for target_id in targets {
+        if complex_members.is_some_and(|members| !members.contains(&target_id)) {
+            continue;
+        }
+        if visited.insert(target_id.clone()) {
+            depths.insert(target_id.clone(), depth + 1);
+            queue.push_back((target_id, depth + 1));
+        }
+    }
+}
+
+fn collect_complex_scope<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+    members: &BTreeSet<Id>,
+) -> Result<ResolvedScope> {
+    let cells = load_cells_by_id(store, members)?;
+    let incidences = load_incidences_for_cells(store, input, cells.keys())?;
+    Ok(ResolvedScope {
+        cells,
+        incidences,
+        depths: BTreeMap::new(),
+    })
+}
+
+fn collect_space_scope<S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+) -> Result<ResolvedScope> {
+    let cells: BTreeMap<Id, Cell> = store
+        .list_cells_in_space(&input.space_id)?
+        .into_iter()
+        .map(|cell| (cell.id.clone(), cell))
+        .collect();
+    let incidences = load_incidences_for_cells(store, input, cells.keys())?;
+    Ok(ResolvedScope {
+        cells,
+        incidences,
+        depths: BTreeMap::new(),
+    })
+}
+
+fn load_cells_by_id<S: SpaceReader + ?Sized>(
+    store: &S,
+    ids: &BTreeSet<Id>,
+) -> Result<BTreeMap<Id, Cell>> {
+    let mut cells = BTreeMap::new();
+    for cell_id in ids {
+        if let Some(cell) = store.get_cell(cell_id)? {
+            cells.insert(cell.id.clone(), cell);
+        }
+    }
+    Ok(cells)
+}
+
+fn load_incidences_for_cells<'a, S: SpaceReader + ?Sized>(
+    store: &S,
+    input: &BudgetedProjectionInput,
+    cell_ids: impl IntoIterator<Item = &'a Id>,
+) -> Result<BTreeMap<Id, Vec<Incidence>>> {
+    let mut incidences = BTreeMap::new();
+    for cell_id in cell_ids {
+        let edges = store.incident_edges(
+            &input.space_id,
+            cell_id,
+            input.direction,
+            &input.relation_types,
+        )?;
+        incidences.insert(cell_id.clone(), edges);
+    }
+    Ok(incidences)
+}
+
+fn build_report(
+    input: BudgetedProjectionInput,
+    scope: ResolvedScope,
+) -> Result<BudgetedProjectionReport> {
+    let eligible_ids: Vec<Id> = scope.cells.keys().cloned().collect();
+    let scope_set: BTreeSet<Id> = eligible_ids.iter().cloned().collect();
+    let seed_set: BTreeSet<Id> = input.seed_cell_ids.iter().cloned().collect();
+
+    let mut ranked = rank_candidates(&scope, &scope_set, &seed_set, input.direction);
+    let take_count = input.item_budget.min(ranked.len());
+    let omitted_tail = ranked.split_off(take_count);
+
+    let entries: Vec<BudgetedProjectionEntry> = ranked
+        .into_iter()
+        .enumerate()
+        .map(|(rank, mut entry)| {
+            entry.priority_rank = rank;
+            entry
+        })
+        .collect();
+    let included_cell_ids: Vec<Id> = entries.iter().map(|entry| entry.cell_id.clone()).collect();
+    let omitted_cell_ids = unique_ids(omitted_tail.into_iter().map(|entry| entry.cell_id));
+    let eligible_cell_count = eligible_ids.len();
+    let omitted_count = omitted_cell_ids.len();
+    let coverage_ratio = coverage_ratio(included_cell_ids.len(), eligible_cell_count);
+    let projection_id = resolve_projection_id(&input)?;
+    let information_loss =
+        build_information_loss(input.item_budget, &included_cell_ids, &omitted_cell_ids)?;
+    let loss_report = build_loss_report(
+        &projection_id,
+        &entries,
+        &included_cell_ids,
+        &eligible_ids,
+        &omitted_cell_ids,
+        &information_loss,
+    )?;
+
+    Ok(BudgetedProjectionReport {
+        space_id: input.space_id,
+        complex_id: input.complex_id,
+        seed_cell_ids: input.seed_cell_ids,
+        item_budget: input.item_budget,
+        eligible_cell_count,
+        entries,
+        included_cell_ids,
+        omitted_cell_ids,
+        omitted_count,
+        coverage_ratio,
+        truncated: omitted_count > 0,
+        information_loss,
+        loss_report,
+    })
+}
+
+fn rank_candidates(
+    scope: &ResolvedScope,
+    scope_set: &BTreeSet<Id>,
+    seed_set: &BTreeSet<Id>,
+    direction: TraversalDirection,
+) -> Vec<BudgetedProjectionEntry> {
+    let mut entries: Vec<BudgetedProjectionEntry> = scope
+        .cells
+        .values()
+        .map(|cell| build_entry(cell, scope, scope_set, seed_set, direction))
+        .collect();
+    entries.sort_by(compare_entry_priority);
+    entries
+}
+
+fn build_entry(
+    cell: &Cell,
+    scope: &ResolvedScope,
+    scope_set: &BTreeSet<Id>,
+    seed_set: &BTreeSet<Id>,
+    direction: TraversalDirection,
+) -> BudgetedProjectionEntry {
+    let edges = scope
+        .incidences
+        .get(&cell.id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let is_boundary = has_external_link(cell, edges, scope_set, direction);
+    let connectivity = edges.len() + cell.boundary.len() + cell.coboundary.len();
+    BudgetedProjectionEntry {
+        cell_id: cell.id.clone(),
+        dimension: cell.dimension,
+        cell_type: cell.cell_type.clone(),
+        label: cell.label.clone(),
+        priority_rank: 0,
+        is_seed: seed_set.contains(&cell.id),
+        is_boundary,
+        connectivity,
+        depth: scope.depths.get(&cell.id).copied(),
+        boundary_cell_ids: cell.boundary.clone(),
+        coboundary_cell_ids: cell.coboundary.clone(),
+    }
+}
+
+fn has_external_link(
+    cell: &Cell,
+    edges: &[Incidence],
+    scope_set: &BTreeSet<Id>,
+    direction: TraversalDirection,
+) -> bool {
+    let external_edge = edges.iter().any(|inc| {
+        target_for_incidence(&cell.id, inc, direction)
+            .is_some_and(|target| !scope_set.contains(&target))
+    });
+    let external_boundary = cell
+        .boundary
+        .iter()
+        .chain(cell.coboundary.iter())
+        .any(|id| !scope_set.contains(id));
+    external_edge || external_boundary
+}
+
+fn compare_entry_priority(
+    left: &BudgetedProjectionEntry,
+    right: &BudgetedProjectionEntry,
+) -> std::cmp::Ordering {
+    right
+        .is_seed
+        .cmp(&left.is_seed)
+        .then_with(|| right.dimension.cmp(&left.dimension))
+        .then_with(|| right.is_boundary.cmp(&left.is_boundary))
+        .then_with(|| right.connectivity.cmp(&left.connectivity))
+        .then_with(|| {
+            left.depth
+                .unwrap_or(usize::MAX)
+                .cmp(&right.depth.unwrap_or(usize::MAX))
+        })
+        .then_with(|| left.cell_id.cmp(&right.cell_id))
+}
+
+fn resolve_projection_id(input: &BudgetedProjectionInput) -> Result<Id> {
+    match &input.projection_id {
+        Some(id) => Ok(id.clone()),
+        None => Id::new(format!("budgeted:{}", input.space_id.as_str())),
+    }
+}
+
+fn build_information_loss(
+    item_budget: usize,
+    included_cell_ids: &[Id],
+    omitted_cell_ids: &[Id],
+) -> Result<Vec<InformationLoss>> {
+    if !omitted_cell_ids.is_empty() {
+        let description = format!(
+            "omitted {} scoped cell(s) under item_budget {item_budget}",
+            omitted_cell_ids.len()
+        );
+        return Ok(vec![InformationLoss::declared(
+            description,
+            omitted_cell_ids.iter().cloned(),
+        )?]);
+    }
+    if !included_cell_ids.is_empty() {
+        return Ok(vec![InformationLoss::declared(
+            "projected cell entries summarize cell metadata without full incidence payloads",
+            included_cell_ids.iter().cloned(),
+        )?]);
+    }
+    Ok(Vec::new())
+}
+
+fn build_loss_report(
+    projection_id: &Id,
+    entries: &[BudgetedProjectionEntry],
+    included_cell_ids: &[Id],
+    eligible_ids: &[Id],
+    omitted_cell_ids: &[Id],
+    information_loss: &[InformationLoss],
+) -> Result<ProjectionLossReport> {
+    if entries.is_empty() {
+        return Ok(empty_entries_loss_report(
+            projection_id,
+            eligible_ids,
+            omitted_cell_ids,
+        ));
+    }
+    let output_keys: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.cell_id.as_str().to_owned())
+        .collect();
+    let kv_entries = entries
+        .iter()
+        .map(|entry| {
+            ProjectionEntry::new(
+                entry.cell_id.as_str(),
+                format!(
+                    "dimension={};cell_type={};rank={}",
+                    entry.dimension, entry.cell_type, entry.priority_rank
+                ),
+                [entry.cell_id.clone()],
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let result = ProjectionResult::new(
+        projection_id.clone(),
+        ProjectionAudience::AiAgent,
+        ProjectionPurpose::QueryResult,
+        OutputSchema::key_value(output_keys)?,
+        RendererKind::Structured,
+        ProjectionOutput::key_value(kv_entries)?,
+        included_cell_ids.iter().cloned(),
+        information_loss.iter().cloned(),
+    )?;
+    Ok(measure_projection_loss(&result, eligible_ids))
+}
+
+fn empty_entries_loss_report(
+    projection_id: &Id,
+    eligible_ids: &[Id],
+    omitted_cell_ids: &[Id],
+) -> ProjectionLossReport {
+    let source_cardinality_basis = if eligible_ids.is_empty() {
+        ProjectionSourceCardinalityBasis::RepresentedSourceUnion
+    } else {
+        ProjectionSourceCardinalityBasis::EligibleSourceUniverse
+    };
+    ProjectionLossReport {
+        metric: ProjectionLossMetric {
+            projection_id: projection_id.clone(),
+            metric_kind: ProjectionLossMetricKind::FiniteStructural,
+            source_cardinality_basis,
+            source_cardinality: eligible_ids.len(),
+            projected_cardinality: 0,
+            collapsed_pair_count: 0,
+            distinguished_pair_count: 0,
+            omitted_source_ids: omitted_cell_ids.to_vec(),
+            ambiguity_score: 0.0,
+            declared_loss_source_ids: omitted_cell_ids.to_vec(),
+        },
+        ambiguity: ProjectionAmbiguityReport {
+            projection_id: projection_id.clone(),
+            ambiguous_output_ids: Vec::new(),
+            collapsed_source_groups: Vec::new(),
+            missing_loss_declarations: Vec::new(),
+            risk_severity: Severity::Low,
+            obstructions: Vec::new(),
+        },
+    }
+}
+
+fn coverage_ratio(included: usize, eligible: usize) -> f64 {
+    if eligible == 0 {
+        1.0
+    } else {
+        included as f64 / eligible as f64
+    }
+}
+
+fn target_for_incidence(
+    cell_id: &Id,
+    incidence: &Incidence,
+    direction: TraversalDirection,
+) -> Option<Id> {
+    let undirected = incidence.orientation == IncidenceOrientation::Undirected;
+    let allow_outgoing = undirected
+        || matches!(
+            direction,
+            TraversalDirection::Outgoing | TraversalDirection::Both
+        );
+    let allow_incoming = undirected
+        || matches!(
+            direction,
+            TraversalDirection::Incoming | TraversalDirection::Both
+        );
+    if allow_outgoing && &incidence.from_cell_id == cell_id {
+        Some(incidence.to_cell_id.clone())
+    } else if allow_incoming && &incidence.to_cell_id == cell_id {
+        Some(incidence.from_cell_id.clone())
+    } else {
+        None
+    }
+}
+
+fn unique_ids(ids: impl IntoIterator<Item = Id>) -> Vec<Id> {
+    ids.into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn unique_texts(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    values
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "budgeted_tests.rs"]
+mod tests;

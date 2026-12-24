@@ -7,6 +7,7 @@ pub mod order;
 pub mod patch;
 pub mod query;
 pub mod structural;
+pub mod subgraph;
 pub mod traversal;
 
 use higher_graphen_core::{CoreError, Id, Provenance, Result};
@@ -20,6 +21,7 @@ pub use order::*;
 pub use patch::*;
 pub use query::*;
 pub use structural::*;
+pub use subgraph::*;
 pub use traversal::*;
 
 /// Non-negative cell dimension.

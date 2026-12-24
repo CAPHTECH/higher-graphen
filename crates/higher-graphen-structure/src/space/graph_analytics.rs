@@ -197,7 +197,10 @@ pub fn analyze_graph_in<S: SpaceReader + ?Sized>(
     Ok(build_analytics_report(&view, input))
 }
 
-fn require_analytics_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) -> Result<()> {
+pub(super) fn require_analytics_space<S: SpaceReader + ?Sized>(
+    store: &S,
+    space_id: &Id,
+) -> Result<()> {
     if store.get_space(space_id)?.is_some() {
         Ok(())
     } else {
@@ -208,7 +211,7 @@ fn require_analytics_space<S: SpaceReader + ?Sized>(store: &S, space_id: &Id) ->
     }
 }
 
-fn require_analytics_seed<S: SpaceReader + ?Sized>(
+pub(super) fn require_analytics_seed<S: SpaceReader + ?Sized>(
     store: &S,
     seed_cell_id: &Id,
     space_id: &Id,
@@ -265,11 +268,15 @@ impl InMemorySpaceStore {
 }
 
 #[derive(Clone, Debug)]
-struct GraphView {
+pub(super) struct GraphView {
     adjacency: BTreeMap<Id, Vec<GraphEdge>>,
 }
 
 impl GraphView {
+    pub(super) fn from_adjacency(adjacency: BTreeMap<Id, Vec<GraphEdge>>) -> Self {
+        Self { adjacency }
+    }
+
     fn from_reader<S: SpaceReader + ?Sized>(
         store: &S,
         input: &GraphAnalyticsInput,
@@ -345,9 +352,9 @@ fn insert_view_edge(
 }
 
 #[derive(Clone, Debug)]
-struct GraphEdge {
-    incidence_id: Id,
-    to_cell_id: Id,
+pub(super) struct GraphEdge {
+    pub(super) incidence_id: Id,
+    pub(super) to_cell_id: Id,
 }
 
 fn impact_cone(view: &GraphView, input: &GraphAnalyticsInput) -> Vec<Id> {
@@ -493,7 +500,10 @@ fn centrality_scores(view: &GraphView) -> Vec<GraphCentralityScore> {
     scores
 }
 
-fn dominator_candidates(view: &GraphView, seed_cell_ids: &[Id]) -> Vec<GraphDominatorCandidate> {
+pub(super) fn dominator_candidates(
+    view: &GraphView,
+    seed_cell_ids: &[Id],
+) -> Vec<GraphDominatorCandidate> {
     let [seed_cell_id] = seed_cell_ids else {
         return Vec::new();
     };
@@ -618,7 +628,7 @@ fn remove_incidence(view: &GraphView, removed_incidence_id: &Id) -> GraphView {
     GraphView { adjacency }
 }
 
-fn required_text(field: &'static str, value: impl Into<String>) -> Result<String> {
+pub(super) fn required_text(field: &'static str, value: impl Into<String>) -> Result<String> {
     let normalized = value.into().trim().to_owned();
     if normalized.is_empty() {
         Err(malformed(field, "value must not be empty after trimming"))
@@ -627,14 +637,14 @@ fn required_text(field: &'static str, value: impl Into<String>) -> Result<String
     }
 }
 
-fn unique_ids(ids: impl IntoIterator<Item = Id>) -> Vec<Id> {
+pub(super) fn unique_ids(ids: impl IntoIterator<Item = Id>) -> Vec<Id> {
     ids.into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-fn unique_texts(values: impl IntoIterator<Item = String>) -> Vec<String> {
+pub(super) fn unique_texts(values: impl IntoIterator<Item = String>) -> Vec<String> {
     values
         .into_iter()
         .collect::<BTreeSet<_>>()

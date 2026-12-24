@@ -179,6 +179,7 @@ name = "higher-graphen-projection"
 version = "0.9.0"
 dependencies = [
  "higher-graphen-core 0.9.0",
+ "higher-graphen-structure 0.9.0",
  "serde",
  "serde_json",
 ]

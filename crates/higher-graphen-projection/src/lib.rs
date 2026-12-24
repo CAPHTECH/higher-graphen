@@ -1,7 +1,10 @@
 //! Projection definitions, selectors, results, and renderers for HigherGraphen.
 
+pub mod budgeted;
 mod correspondence;
 mod loss_metrics;
+
+pub use budgeted::*;
 
 pub use correspondence::{
     explain_correspondence, project_correspondence, render_correspondence_projection_markdown,
