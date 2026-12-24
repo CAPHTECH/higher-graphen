@@ -53,10 +53,18 @@ signatures.
   - `hg_accepted_resolutions` provides a domain-neutral persistent ledger
     keyed by `(space_id, resolution_key)` exposed via `AcceptedResolution` CRUD
     methods on `SqliteSpaceStore` and `SqliteSpaceTx`.
-- `SqliteSpaceStore::with_transaction` exposes `SqliteSpaceTx::connection()` so
-  graph patches, accepted resolutions, and downstream sidecar rows commit
-  atomically in one ACID transaction; individual `apply_space_patch` calls use
-  SQLite savepoints.
+- `SqliteSpaceStore::with_transaction` uses `TransactionBehavior::Immediate`
+  (`BEGIN IMMEDIATE`) with `PRAGMA busy_timeout = 15000` and exposes
+  `SqliteSpaceTx::connection()` so graph patches, accepted resolutions, and
+  downstream sidecar rows commit atomically in one ACID transaction without
+  read-then-write `SQLITE_BUSY` upgrade races; individual `apply_space_patch`
+  calls use SQLite savepoints.
+- `SqliteSpaceStore::open` takes a zero-write read-only fast path whenever
+  `hg_meta.hg_sqlite_schema_version` already matches the current schema version
+  (no DDL, no `PRAGMA journal_mode` write, no write lock); initialization and
+  legacy migration run only when needed inside an `IMMEDIATE` transaction with
+  a double-checked schema version guard (after switching to WAL outside the
+  transaction if not already in `wal` or `memory` mode).
 - `incident_edges` and `incident_edges_batch` use indexed queries over
   `idx_hg_inc_from (space_id, from_cell_id, relation_type, inc_id)` and
   `idx_hg_inc_to (space_id, to_cell_id, relation_type, inc_id)` (with `UNION`

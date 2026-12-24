@@ -23,7 +23,7 @@ use higher_graphen_structure::space::{
     SpaceSnapshot, SpaceWriter, TraversalDirection,
 };
 use higher_graphen_structure::topology::SimpleCycleIndicator;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -48,15 +48,16 @@ impl SqliteSpaceStore {
                     .map_err(|err| CoreError::storage_failure("create_dir_all", err.to_string()))?;
             }
         }
-        let conn = Connection::open(path).map_err(|err| sql_err("open", err))?;
-        schema::initialize_schema(&conn)?;
+        let mut conn = Connection::open(path).map_err(|err| sql_err("open", err))?;
+        schema::initialize_schema(&mut conn)?;
         Ok(Self { conn })
     }
 
     /// Creates an ephemeral in-memory SQLite space store (useful for tests).
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(|err| sql_err("open_in_memory", err))?;
-        schema::initialize_schema(&conn)?;
+        let mut conn =
+            Connection::open_in_memory().map_err(|err| sql_err("open_in_memory", err))?;
+        schema::initialize_schema(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -119,7 +120,7 @@ impl SqliteSpaceStore {
     ) -> Result<T> {
         let tx = self
             .conn
-            .transaction()
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|err| sql_err("begin_transaction", err))?;
         let mut space_tx = SqliteSpaceTx::new(tx);
         let value = f(&mut space_tx)?;

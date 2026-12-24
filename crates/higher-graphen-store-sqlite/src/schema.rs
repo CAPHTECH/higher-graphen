@@ -2,17 +2,18 @@
 
 use crate::codec::sql_err;
 use higher_graphen_core::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
 pub const SQLITE_SCHEMA_VERSION: &str = "2";
 
-const SCHEMA_SQL: &str = "
-PRAGMA busy_timeout = 5000;
-PRAGMA journal_mode = WAL;
+const CONNECTION_PRAGMAS_SQL: &str = "
+PRAGMA busy_timeout = 15000;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+";
 
+const DDL_SQL: &str = "
 CREATE TABLE IF NOT EXISTS hg_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -128,17 +129,68 @@ CREATE INDEX IF NOT EXISTS idx_hg_res_space_rel
     ON hg_accepted_resolutions(space_id, relation_type, resolution_key);
 ";
 
-pub(crate) fn initialize_schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch(SCHEMA_SQL)
+pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
+    conn.execute_batch(CONNECTION_PRAGMAS_SQL)
+        .map_err(|err| sql_err("connection_pragmas", err))?;
+    if current_schema_version(conn)?.as_deref() == Some(SQLITE_SCHEMA_VERSION) {
+        return Ok(());
+    }
+    ensure_wal_mode(conn)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|err| sql_err("initialize_schema.begin", err))?;
+    if current_schema_version(&tx)?.as_deref() == Some(SQLITE_SCHEMA_VERSION) {
+        tx.commit()
+            .map_err(|err| sql_err("initialize_schema.commit", err))?;
+        return Ok(());
+    }
+    tx.execute_batch(DDL_SQL)
         .map_err(|err| sql_err("initialize_schema", err))?;
-    migrate_legacy_columns(conn)?;
-    conn.execute(
+    migrate_legacy_columns(&tx)?;
+    tx.execute(
         "INSERT INTO hg_meta (key, value) VALUES ('hg_sqlite_schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![SQLITE_SCHEMA_VERSION],
     )
     .map_err(|err| sql_err("set_schema_version", err))?;
+    tx.commit()
+        .map_err(|err| sql_err("initialize_schema.commit", err))?;
     Ok(())
+}
+
+fn ensure_wal_mode(conn: &Connection) -> Result<()> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .map_err(|err| sql_err("query_journal_mode", err))?;
+    let lower = mode.to_ascii_lowercase();
+    if lower != "wal" && lower != "memory" {
+        conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|err| sql_err("set_journal_mode_wal", err))?;
+    }
+    Ok(())
+}
+
+fn current_schema_version(conn: &Connection) -> Result<Option<String>> {
+    let has_meta: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hg_meta'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|err| sql_err("check_hg_meta", err))?;
+    if has_meta.is_none() {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT value FROM hg_meta WHERE key = 'hg_sqlite_schema_version'",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|err| sql_err("query_schema_version", err))
 }
 
 fn migrate_legacy_columns(conn: &Connection) -> Result<()> {

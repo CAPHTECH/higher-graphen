@@ -1,5 +1,31 @@
 # Release Notes
 
+## v0.10.1 (`higher-graphen-store-sqlite`)
+
+Release scope:
+
+- Patch release for `higher-graphen-store-sqlite` (`0.10.1`) hardening
+  multi-process / multi-connection SQLite concurrency. Other workspace crates
+  remain at `0.10.0`. No consumer domain vocabulary.
+
+Highlights:
+
+- `higher-graphen-store-sqlite`:
+  - `SqliteSpaceStore::with_transaction` now begins SQLite transactions with
+    `TransactionBehavior::Immediate` (`BEGIN IMMEDIATE`) so read-then-write
+    upgrades honor `busy_timeout` instead of failing immediately with
+    `SQLITE_BUSY` under contention.
+  - Raised default `PRAGMA busy_timeout` from `5000` to `15000` ms.
+  - `SqliteSpaceStore::open` now takes a read-only fast path when
+    `hg_meta.hg_sqlite_schema_version` already matches schema v2 — performing
+    zero DDL and acquiring zero SQLite write locks on initialized databases.
+    New or legacy databases double-check the schema version inside an
+    `IMMEDIATE` transaction (only running `PRAGMA journal_mode = WAL` when not
+    already in `wal` or `memory` mode).
+  - Added integration tests (`tests/sqlite_concurrency.rs`) covering 8-thread
+    concurrent read-then-write transactions and zero-write `open()` while an
+    external writer holds an `IMMEDIATE` lock.
+
 ## v0.10.0
 
 Release scope:
