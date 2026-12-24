@@ -1,25 +1,69 @@
 # Formal safety model for HigherGraphen v0.14.0 deep math kernels:
 # 1. E-Graph congruence closure preserves symmetry and transitive equivalence.
-# 2. DBSP incremental transitive closure agrees with rebuild after insert/delete.
+# 2. DBSP incremental transitive closure preserves reachability under alternate paths.
 # 3. Dowker boundary composition satisfies d1(d2(sigma)) = 0 (mod 2).
+# 4. Co-change hyperedges are emitted strictly as unreviewed candidates.
 
 mode induction
-steps 1
+steps 3
 
-var egraph_congruent
-var dbsp_parity
-var dowker_chain_ok
-var cochange_unreviewed
+var eq_ab
+var eq_bc
+var eq_ac
+var path_direct
+var path_alt
+var reach_inc
+var reach_ref
+var has_triangle
+var bnd_parity_ok
+var cochange_emitted
+var cochange_accepted
 
-init egraph_congruent and dbsp_parity and dowker_chain_ok and cochange_unreviewed
+init not eq_ab and not eq_bc and not eq_ac
+init not path_direct and not path_alt and not reach_inc and not reach_ref
+init not has_triangle and bnd_parity_ok
+init not cochange_emitted and not cochange_accepted
 
-action egraph_union_rebuild: egraph_congruent => next.egraph_congruent and next.dbsp_parity and next.dowker_chain_ok and next.cochange_unreviewed
-action dbsp_insert_edge: dbsp_parity => next.dbsp_parity and next.egraph_congruent and next.dowker_chain_ok and next.cochange_unreviewed
-action dbsp_delete_edge: dbsp_parity => next.dbsp_parity and next.egraph_congruent and next.dowker_chain_ok and next.cochange_unreviewed
-action dowker_boundary_check: dowker_chain_ok => next.dowker_chain_ok and next.egraph_congruent and next.dbsp_parity and next.cochange_unreviewed
-action cochange_emit_candidate: cochange_unreviewed => next.cochange_unreviewed and next.egraph_congruent and next.dbsp_parity and next.dowker_chain_ok
+# E-Graph: union(a,b) when b~c is absent leaves a~c untouched.
+action egraph_union_ab_alone: not eq_ab and not eq_bc => next.eq_ab
 
-invariant egraph_congruent
-invariant dbsp_parity
-invariant dowker_chain_ok
-invariant cochange_unreviewed
+# E-Graph: union(a,b) when b~c already holds must also close transitivity a~c.
+action egraph_union_ab_with_bc: not eq_ab and eq_bc => next.eq_ab and next.eq_ac
+
+# E-Graph: union(b,c) when a~b is absent leaves a~c untouched.
+action egraph_union_bc_alone: not eq_bc and not eq_ab => next.eq_bc
+
+# E-Graph: union(b,c) when a~b already holds must also close transitivity a~c.
+action egraph_union_bc_with_ab: not eq_bc and eq_ab => next.eq_bc and next.eq_ac
+
+# DBSP: adding a direct or alternate path updates both incremental and reference reachability.
+action dbsp_add_direct: not path_direct => next.path_direct and next.reach_inc and next.reach_ref
+action dbsp_add_alt: not path_alt => next.path_alt and next.reach_inc and next.reach_ref
+
+# DBSP: deleting the last remaining path clears both incremental and reference reachability.
+action dbsp_del_direct_last: path_direct and not path_alt => not next.path_direct and not next.reach_inc and not next.reach_ref
+action dbsp_del_alt_last: path_alt and not path_direct => not next.path_alt and not next.reach_inc and not next.reach_ref
+
+# DBSP: deleting one path when the alternate still exists preserves reachability.
+action dbsp_del_direct_keep_alt: path_direct and path_alt => not next.path_direct
+action dbsp_del_alt_keep_direct: path_alt and path_direct => not next.path_alt
+
+# Dowker: creating a 2-simplex requires boundary composition parity d1(d2) = 0 mod 2.
+action dowker_add_triangle: not has_triangle and bnd_parity_ok => next.has_triangle
+action dowker_clear_triangle: has_triangle => not next.has_triangle
+
+# Co-change: emit candidate only in Unreviewed status (never Accepted).
+action cochange_emit_unreviewed: not cochange_emitted and not cochange_accepted => next.cochange_emitted
+
+# Invariant 1: E-Graph transitivity closure.
+invariant (eq_ab and eq_bc) -> eq_ac
+
+# Invariant 2: DBSP incremental reachability agrees with reference and Z-set support.
+invariant (path_direct or path_alt) <-> reach_inc
+invariant reach_inc <-> reach_ref
+
+# Invariant 3: Dowker 2-simplex preserves d1(d2(sigma)) = 0 (mod 2).
+invariant has_triangle -> bnd_parity_ok
+
+# Invariant 4: Co-change hyperedges are never auto-accepted.
+invariant cochange_emitted -> not cochange_accepted

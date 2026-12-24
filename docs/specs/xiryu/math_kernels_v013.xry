@@ -4,37 +4,52 @@
 # 3. Pareto frontier excludes every dominated candidate.
 
 mode induction
-steps 1
+steps 3
 
 var cell_target
 var incident_edge
-var dpo_safe
-var zset_balanced
-var pareto_clean
+var zset_applied
+var zset_zero_sum
 var cand_b_dominated
 var cand_b_in_frontier
 
-init cell_target and incident_edge and dpo_safe and zset_balanced and pareto_clean and not cand_b_dominated and not cand_b_in_frontier
+init not cell_target and not incident_edge and not zset_applied and zset_zero_sum and not cand_b_dominated and not cand_b_in_frontier
 
-# DPO delete with gluing condition satisfied: removes both edge and cell atomically.
-action dpo_delete_with_edge: cell_target and incident_edge => not next.cell_target and not next.incident_edge and next.dpo_safe and next.zset_balanced and next.pareto_clean and not next.cand_b_in_frontier
+# DPO add edge: requires target cell to exist (gluing condition).
+action dpo_add_edge: cell_target and not incident_edge => next.incident_edge
 
-# DPO delete attempted without removing incident edge: rejected, state unchanged.
-action dpo_delete_blocked: cell_target and incident_edge => next.cell_target and next.incident_edge and next.dpo_safe and next.zset_balanced and next.pareto_clean and not next.cand_b_in_frontier
+# DPO delete cell without cascade: only allowed when no incident edge exists.
+action dpo_delete_cell_clean: cell_target and not incident_edge => not next.cell_target
 
-# Z-set apply delta followed by inverse delta preserves net balance invariant.
-action zset_apply_and_invert: zset_balanced => next.zset_balanced and next.dpo_safe and next.pareto_clean and not next.cand_b_in_frontier
+# DPO delete cell with cascade: removes both cell and incident edge atomically.
+action dpo_delete_with_edge: true => not next.cell_target and not next.incident_edge
 
-# Pareto solver marks dominated candidate b and excludes it from frontier.
-action pareto_filter_b: pareto_clean => next.cand_b_dominated and not next.cand_b_in_frontier and next.pareto_clean and next.dpo_safe and next.zset_balanced
+# DPO re-insert target cell.
+action dpo_add_cell: not cell_target => next.cell_target
+
+# Z-set apply delta: marks pending delta and leaves zero-sum balance false until inverted.
+action zset_apply_delta: not zset_applied => next.zset_applied and not next.zset_zero_sum
+
+# Z-set invert delta: cancels pending delta and restores exact zero-sum balance.
+action zset_invert_delta: zset_applied => not next.zset_applied and next.zset_zero_sum
+
+# Pareto solver: mark candidate b dominated only while it is excluded from the frontier.
+action pareto_mark_b_dominated: not cand_b_dominated and not cand_b_in_frontier => next.cand_b_dominated
+
+# Pareto solver: admit candidate b to frontier only when it is not dominated.
+action pareto_admit_b: not cand_b_dominated and not cand_b_in_frontier => next.cand_b_in_frontier
+
+# Pareto solver: evict candidate b from frontier (allows subsequent domination marking).
+action pareto_evict_b: cand_b_in_frontier => not next.cand_b_in_frontier
+
+# Pareto solver: unmark candidate b domination.
+action pareto_unmark_b: cand_b_dominated => not next.cand_b_dominated
 
 # Invariant 1: No dangling incidence can exist without its target cell.
 invariant incident_edge -> cell_target
-invariant dpo_safe
 
-# Invariant 2: Z-set delta and inverse delta preserve exact zero-sum balance.
-invariant zset_balanced
+# Invariant 2: When no Z-set delta is pending, net balance is exactly zero.
+invariant not zset_applied -> zset_zero_sum
 
 # Invariant 3: No dominated candidate appears in the Pareto frontier.
 invariant cand_b_dominated -> not cand_b_in_frontier
-invariant pareto_clean

@@ -101,6 +101,33 @@ fn hitting_set_and_submodular_knapsack_find_optimal_covers() {
 }
 
 #[test]
+fn submodular_knapsack_singleton_fallback_respects_zero_limits() {
+    let cand = SubmodularCandidate {
+        id: id("t1"),
+        covers: BTreeMap::from([(id("u1"), 5.0)]),
+        cost: 1.0,
+        group: Some("g0".into()),
+    };
+    let zero_items = solve_submodular_knapsack(&SubmodularProblem {
+        candidates: vec![cand.clone()],
+        budget: 10.0,
+        max_items: Some(0),
+        group_caps: BTreeMap::new(),
+    })
+    .unwrap();
+    assert!(zero_items.selected_ids.is_empty());
+
+    let zero_group = solve_submodular_knapsack(&SubmodularProblem {
+        candidates: vec![cand],
+        budget: 10.0,
+        max_items: Some(1),
+        group_caps: BTreeMap::from([("g0".into(), 0)]),
+    })
+    .unwrap();
+    assert!(zero_group.selected_ids.is_empty());
+}
+
+#[test]
 fn batch_voi_picks_non_redundant_observations() {
     let states = vec![
         UncertaintyState::new(

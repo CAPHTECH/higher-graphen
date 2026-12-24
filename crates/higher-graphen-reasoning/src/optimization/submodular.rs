@@ -168,8 +168,13 @@ pub fn solve_submodular_knapsack(problem: &SubmodularProblem) -> Result<Submodul
     }
     let density = run_greedy_pass(problem, true);
     let mut best = density;
+    let max_items = problem.max_items.unwrap_or(usize::MAX);
+    let empty_counts = BTreeMap::new();
     // Compare against best single feasible element for the 0.5*(1-1/e) knapsack bound.
     for cand in &problem.candidates {
+        if max_items == 0 || !group_allowed(cand, &empty_counts, &problem.group_caps) {
+            continue;
+        }
         let cost = cand.cost.max(1e-9);
         let gain: f64 = cand.covers.values().copied().filter(|&v| v > 0.0).sum();
         if cost <= problem.budget + 1e-12 && gain > best.1 + 1e-12 {
