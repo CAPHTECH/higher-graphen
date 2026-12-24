@@ -5,10 +5,12 @@
 //! sidecar tables inside the same database file and commit them in the same ACID
 //! transaction via [`SqliteSpaceStore::with_transaction`].
 
+mod batch_read;
 mod codec;
 mod patch;
 mod patch_ops;
 mod read;
+mod resolution;
 mod schema;
 
 use codec::sql_err;
@@ -22,11 +24,13 @@ use higher_graphen_structure::space::{
 };
 use higher_graphen_structure::topology::SimpleCycleIndicator;
 use rusqlite::{params, Connection};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use patch::SqliteSpaceTx;
+pub use resolution::AcceptedResolution;
 pub use schema::SQLITE_SCHEMA_VERSION;
 
 /// Persistent SQLite-backed store implementing [`SpaceReader`] and [`SpaceWriter`].
@@ -70,6 +74,40 @@ impl SqliteSpaceStore {
     /// Writes a metadata key-value pair to `hg_meta`.
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         patch::set_meta_conn(&self.conn, key, value)
+    }
+
+    /// Inserts or updates a persistent accepted resolution entry in `hg_accepted_resolutions`.
+    pub fn upsert_accepted_resolution(&mut self, resolution: &AcceptedResolution) -> Result<()> {
+        self.with_transaction(|tx| tx.upsert_accepted_resolution(resolution))
+    }
+
+    /// Removes a persistent accepted resolution entry from `hg_accepted_resolutions`.
+    pub fn remove_accepted_resolution(
+        &mut self,
+        space_id: &Id,
+        resolution_key: &str,
+    ) -> Result<bool> {
+        self.with_transaction(|tx| tx.remove_accepted_resolution(space_id, resolution_key))
+    }
+
+    /// Reads a persistent accepted resolution entry from `hg_accepted_resolutions`.
+    pub fn get_accepted_resolution(
+        &self,
+        space_id: &Id,
+        resolution_key: &str,
+    ) -> Result<Option<AcceptedResolution>> {
+        resolution::get_accepted_resolution(&self.conn, space_id, resolution_key)
+    }
+
+    /// Lists persistent accepted resolutions for `space_id`, optionally filtered by
+    /// `from_cell_id` and/or `relation_type`.
+    pub fn list_accepted_resolutions(
+        &self,
+        space_id: &Id,
+        from_cell_id: Option<&Id>,
+        relation_type: Option<&str>,
+    ) -> Result<Vec<AcceptedResolution>> {
+        resolution::list_accepted_resolutions(&self.conn, space_id, from_cell_id, relation_type)
     }
 
     /// Executes `f` inside a single ACID SQLite transaction.
@@ -238,6 +276,16 @@ impl SpaceReader for SqliteSpaceStore {
         relation_types: &[String],
     ) -> Result<Vec<Incidence>> {
         read::incident_edges(&self.conn, space_id, cell_id, direction, relation_types)
+    }
+
+    fn incident_edges_batch(
+        &self,
+        space_id: &Id,
+        cell_ids: &[Id],
+        direction: TraversalDirection,
+        relation_types: &[String],
+    ) -> Result<BTreeMap<Id, Vec<Incidence>>> {
+        batch_read::incident_edges_batch(&self.conn, space_id, cell_ids, direction, relation_types)
     }
 
     fn count_cells_in_space(&self, space_id: &Id) -> Result<usize> {

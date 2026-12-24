@@ -64,6 +64,8 @@ pub(crate) struct PatchTracker {
     incidences: EntityTracker<Incidence>,
     complexes: EntityTracker<Complex>,
     cell_spaces: BTreeMap<Id, Id>,
+    undirected_added: bool,
+    undirected_recheck: bool,
 }
 
 impl PatchTracker {
@@ -79,7 +81,21 @@ impl PatchTracker {
                 "SELECT 1 FROM hg_complexes LIMIT 1",
             )?),
             cell_spaces: BTreeMap::new(),
+            undirected_added: false,
+            undirected_recheck: false,
         })
+    }
+
+    pub(crate) fn mark_undirected_added(&mut self) {
+        self.undirected_added = true;
+    }
+
+    pub(crate) fn mark_undirected_recheck(&mut self) {
+        self.undirected_recheck = true;
+    }
+
+    pub(crate) fn undirected_flags(&self) -> (bool, bool) {
+        (self.undirected_added, self.undirected_recheck)
     }
 
     pub(crate) fn touch_cell(&mut self, conn: &Connection, id: &Id) -> Result<Option<Cell>> {
@@ -188,19 +204,20 @@ fn lookup_cell_space(conn: &Connection, field: &str, cell_id: &Id) -> Result<Id>
 }
 
 pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result<()> {
-    let (uri, local_id, conf, prov_json) = encode_provenance(cell.provenance.as_ref())?;
+    let (kind, uri, local_id, conf, prov_json) = encode_provenance(cell.provenance.as_ref())?;
     let bnd_json = to_json("encode_cell.boundary", &cell.boundary)?;
     let cob_json = to_json("encode_cell.coboundary", &cell.coboundary)?;
     let ctx_json = to_json("encode_cell.contexts", &cell.context_ids)?;
     conn.prepare_cached(
         "INSERT INTO hg_cells
-            (cell_id, space_id, dimension, cell_type, label, source_uri, source_local_id, confidence, provenance_json, boundary_json, coboundary_json, contexts_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            (cell_id, space_id, dimension, cell_type, label, source_kind, source_uri, source_local_id, confidence, provenance_json, boundary_json, coboundary_json, contexts_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(cell_id) DO UPDATE SET
             space_id = excluded.space_id,
             dimension = excluded.dimension,
             cell_type = excluded.cell_type,
             label = excluded.label,
+            source_kind = excluded.source_kind,
             source_uri = excluded.source_uri,
             source_local_id = excluded.source_local_id,
             confidence = excluded.confidence,
@@ -216,6 +233,7 @@ pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result
         cell.dimension,
         cell.cell_type,
         cell.label,
+        kind,
         uri,
         local_id,
         conf,
@@ -293,11 +311,11 @@ pub(crate) fn delete_cell(conn: &Connection, cell_id: &Id) -> Result<()> {
 }
 
 pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> {
-    let (uri, local_id, conf, prov_json) = encode_provenance(inc.provenance.as_ref())?;
+    let (kind, uri, local_id, conf, prov_json) = encode_provenance(inc.provenance.as_ref())?;
     conn.prepare_cached(
         "INSERT INTO hg_incidences
-            (inc_id, space_id, from_cell_id, to_cell_id, relation_type, orientation, weight, source_uri, source_local_id, confidence, provenance_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            (inc_id, space_id, from_cell_id, to_cell_id, relation_type, orientation, weight, source_kind, source_uri, source_local_id, confidence, provenance_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(inc_id) DO UPDATE SET
             space_id = excluded.space_id,
             from_cell_id = excluded.from_cell_id,
@@ -305,6 +323,7 @@ pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> 
             relation_type = excluded.relation_type,
             orientation = excluded.orientation,
             weight = excluded.weight,
+            source_kind = excluded.source_kind,
             source_uri = excluded.source_uri,
             source_local_id = excluded.source_local_id,
             confidence = excluded.confidence,
@@ -319,6 +338,7 @@ pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> 
         inc.relation_type,
         encode_orientation(inc.orientation),
         inc.weight,
+        kind,
         uri,
         local_id,
         conf,
@@ -561,6 +581,35 @@ pub(crate) fn ensure_same_space(field: &str, id: &Id, actual: &Id, expected: &Id
     }
 }
 
+pub(crate) fn sync_space_has_undirected(
+    conn: &Connection,
+    space_id: &Id,
+    undirected_added: bool,
+    undirected_recheck: bool,
+) -> Result<()> {
+    if undirected_recheck {
+        conn.prepare_cached(
+            "UPDATE hg_spaces
+             SET has_undirected = CASE
+                 WHEN EXISTS (
+                     SELECT 1 FROM hg_incidences
+                     WHERE space_id = ?1 AND orientation = 'undirected'
+                 ) THEN 1 ELSE 0
+             END
+             WHERE space_id = ?1",
+        )
+        .map_err(|err| sql_err("sync_has_undirected.recheck.prepare", err))?
+        .execute(params![space_id.as_str()])
+        .map_err(|err| sql_err("sync_has_undirected.recheck.exec", err))?;
+    } else if undirected_added {
+        conn.prepare_cached("UPDATE hg_spaces SET has_undirected = 1 WHERE space_id = ?1")
+            .map_err(|err| sql_err("sync_has_undirected.set.prepare", err))?
+            .execute(params![space_id.as_str()])
+            .map_err(|err| sql_err("sync_has_undirected.set.exec", err))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn clear_space_elements(conn: &Connection, space_id: &Id) -> Result<()> {
     for sql in [
         "DELETE FROM hg_complex_incidences WHERE space_id = ?1",
@@ -570,6 +619,7 @@ pub(crate) fn clear_space_elements(conn: &Connection, space_id: &Id) -> Result<(
         "DELETE FROM hg_cell_boundaries WHERE space_id = ?1",
         "DELETE FROM hg_cell_contexts WHERE space_id = ?1",
         "DELETE FROM hg_cells WHERE space_id = ?1",
+        "UPDATE hg_spaces SET has_undirected = 0 WHERE space_id = ?1",
     ] {
         conn.execute(sql, params![space_id.as_str()])
             .map_err(|err| sql_err("clear_space_elements", err))?;

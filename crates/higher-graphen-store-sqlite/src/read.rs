@@ -9,10 +9,10 @@ use rusqlite::{params, types::Value, Connection, OptionalExtension};
 use std::collections::BTreeSet;
 
 pub(crate) const CELL_SELECT: &str =
-    "SELECT cell_id, space_id, dimension, cell_type, label, provenance_json, boundary_json, coboundary_json, contexts_json FROM hg_cells";
+    "SELECT cell_id, space_id, dimension, cell_type, label, source_kind, source_uri, source_local_id, confidence, provenance_json, boundary_json, coboundary_json, contexts_json FROM hg_cells";
 
 pub(crate) const INC_SELECT: &str =
-    "SELECT inc_id, space_id, from_cell_id, to_cell_id, relation_type, orientation, weight, provenance_json FROM hg_incidences";
+    "SELECT inc_id, space_id, from_cell_id, to_cell_id, relation_type, orientation, weight, source_kind, source_uri, source_local_id, confidence, provenance_json FROM hg_incidences";
 
 pub(crate) const CX_SELECT: &str =
     "SELECT complex_id, space_id, name, complex_type_json, max_dimension, cell_ids_json, incidence_ids_json FROM hg_complexes";
@@ -248,6 +248,16 @@ pub(crate) fn list_complexes_in_space(conn: &Connection, space_id: &Id) -> Resul
     collect_complexes(conn, &sql, vec![Value::Text(space_id.as_str().to_owned())])
 }
 
+pub(crate) fn space_has_undirected(conn: &Connection, space_id: &Id) -> Result<bool> {
+    let flag: Option<i64> = conn
+        .prepare_cached("SELECT has_undirected FROM hg_spaces WHERE space_id = ?1")
+        .map_err(|err| sql_err("space_has_undirected.prepare", err))?
+        .query_row(params![space_id.as_str()], |row| row.get(0))
+        .optional()
+        .map_err(|err| sql_err("space_has_undirected.query", err))?;
+    Ok(flag.unwrap_or(0) != 0)
+}
+
 pub(crate) fn incident_edges(
     conn: &Connection,
     space_id: &Id,
@@ -255,25 +265,34 @@ pub(crate) fn incident_edges(
     direction: TraversalDirection,
     relation_types: &[String],
 ) -> Result<Vec<Incidence>> {
+    let has_undirected = space_has_undirected(conn, space_id)?;
     let mut args = vec![
         Value::Text(space_id.as_str().to_owned()),
         Value::Text(cell_id.as_str().to_owned()),
     ];
     let rel_clause = build_rel_clause(relation_types, &mut args);
-    let sql = match direction {
-        TraversalDirection::Outgoing => format!(
+    let sql = match (direction, has_undirected) {
+        (TraversalDirection::Outgoing, false) => format!(
+            "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id = ?2{rel_clause}
+             ORDER BY inc_id"
+        ),
+        (TraversalDirection::Incoming, false) => format!(
+            "{INC_SELECT} WHERE space_id = ?1 AND to_cell_id = ?2{rel_clause}
+             ORDER BY inc_id"
+        ),
+        (TraversalDirection::Outgoing, true) => format!(
             "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id = ?2{rel_clause}
              UNION
              {INC_SELECT} WHERE space_id = ?1 AND to_cell_id = ?2 AND orientation = 'undirected'{rel_clause}
              ORDER BY inc_id"
         ),
-        TraversalDirection::Incoming => format!(
+        (TraversalDirection::Incoming, true) => format!(
             "{INC_SELECT} WHERE space_id = ?1 AND to_cell_id = ?2{rel_clause}
              UNION
              {INC_SELECT} WHERE space_id = ?1 AND from_cell_id = ?2 AND orientation = 'undirected'{rel_clause}
              ORDER BY inc_id"
         ),
-        TraversalDirection::Both => format!(
+        (TraversalDirection::Both, _) => format!(
             "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id = ?2{rel_clause}
              UNION
              {INC_SELECT} WHERE space_id = ?1 AND to_cell_id = ?2{rel_clause}
@@ -371,7 +390,7 @@ fn build_where_sql(base: &str, clauses: &[String], order_by: &str) -> String {
     }
 }
 
-fn build_rel_clause(relation_types: &[String], args: &mut Vec<Value>) -> String {
+pub(crate) fn build_rel_clause(relation_types: &[String], args: &mut Vec<Value>) -> String {
     if relation_types.is_empty() {
         return String::new();
     }
@@ -404,7 +423,11 @@ fn collect_cells(conn: &Connection, sql: &str, args: Vec<Value>) -> Result<Vec<C
     Ok(out)
 }
 
-fn collect_incidences(conn: &Connection, sql: &str, args: Vec<Value>) -> Result<Vec<Incidence>> {
+pub(crate) fn collect_incidences(
+    conn: &Connection,
+    sql: &str,
+    args: Vec<Value>,
+) -> Result<Vec<Incidence>> {
     let mut stmt = conn
         .prepare_cached(sql)
         .map_err(|err| sql_err("collect_incidences.prepare", err))?;

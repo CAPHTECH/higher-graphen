@@ -1,13 +1,22 @@
 //! Lossless row <-> HigherGraphen value encoding and error mapping helpers.
 
-use higher_graphen_core::{CoreError, Id, Provenance, Result};
+use higher_graphen_core::{
+    Confidence, CoreError, Id, Provenance, Result, ReviewStatus, SourceKind, SourceRef,
+};
 use higher_graphen_structure::space::{
     Cell, Complex, ComplexType, Incidence, IncidenceOrientation,
 };
 use rusqlite::Row;
 use serde::{de::DeserializeOwned, Serialize};
+use std::str::FromStr;
 
-pub(crate) type ProvenanceColumns = (Option<String>, Option<String>, Option<f64>, Option<String>);
+pub(crate) type ProvenanceColumns = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<f64>,
+    Option<String>,
+);
 
 pub(crate) fn sql_err(operation: &str, err: rusqlite::Error) -> CoreError {
     CoreError::storage_failure(operation, err.to_string())
@@ -32,24 +41,81 @@ pub(crate) fn from_json<T: DeserializeOwned>(operation: &str, raw: &str) -> Resu
     serde_json::from_str(raw).map_err(|err| json_err(operation, err))
 }
 
+fn is_standard_provenance(prov: &Provenance) -> bool {
+    prov.review_status == ReviewStatus::Unreviewed
+        && prov.extraction_method.is_none()
+        && prov.extractor_id.is_none()
+        && prov.reviewer_id.is_none()
+        && prov.reviewed_at.is_none()
+        && prov.notes.is_none()
+        && prov.source.title.is_none()
+        && prov.source.captured_at.is_none()
+}
+
 pub(crate) fn encode_provenance(provenance: Option<&Provenance>) -> Result<ProvenanceColumns> {
     let Some(prov) = provenance else {
-        return Ok((None, None, None, None));
+        return Ok((None, None, None, None, None));
     };
-    let json = to_json("encode_provenance", prov)?;
+    prov.validate()?;
+    let source_kind = prov.source.kind.try_serialized_value()?;
+    let source_uri = prov.source.uri.as_deref().map(|s| s.trim().to_owned());
+    let source_local_id = prov
+        .source
+        .source_local_id
+        .as_deref()
+        .map(|s| s.trim().to_owned());
+    let confidence = Some(prov.confidence.value());
+    let json = if is_standard_provenance(prov) {
+        None
+    } else {
+        Some(to_json("encode_provenance", prov)?)
+    };
     Ok((
-        prov.source.uri.clone(),
-        prov.source.source_local_id.clone(),
-        Some(prov.confidence.value()),
-        Some(json),
+        Some(source_kind),
+        source_uri,
+        source_local_id,
+        confidence,
+        json,
     ))
 }
 
-pub(crate) fn decode_provenance(raw: Option<String>) -> Result<Option<Provenance>> {
-    match raw {
-        Some(json) => Ok(Some(from_json("decode_provenance", &json)?)),
-        None => Ok(None),
+pub(crate) fn decode_provenance(
+    source_kind: Option<String>,
+    source_uri: Option<String>,
+    source_local_id: Option<String>,
+    confidence: Option<f64>,
+    provenance_json: Option<String>,
+) -> Result<Option<Provenance>> {
+    if let Some(json) = provenance_json {
+        return Ok(Some(from_json("decode_provenance", &json)?));
     }
+    if source_kind.is_none()
+        && source_uri.is_none()
+        && source_local_id.is_none()
+        && confidence.is_none()
+    {
+        return Ok(None);
+    }
+    let kind_raw = source_kind.ok_or_else(|| {
+        CoreError::storage_failure(
+            "decode_provenance",
+            "missing source_kind column when provenance_json is NULL",
+        )
+    })?;
+    let conf_raw = confidence.ok_or_else(|| {
+        CoreError::storage_failure(
+            "decode_provenance",
+            "missing confidence column when provenance_json is NULL",
+        )
+    })?;
+    let source = SourceRef {
+        kind: SourceKind::from_str(&kind_raw)?,
+        uri: source_uri,
+        title: None,
+        captured_at: None,
+        source_local_id,
+    };
+    Ok(Some(Provenance::new(source, Confidence::new(conf_raw)?)))
 }
 
 pub(crate) fn encode_orientation(orientation: IncidenceOrientation) -> &'static str {
@@ -76,10 +142,14 @@ pub(crate) fn row_to_cell(row: &Row<'_>) -> Result<Cell> {
     let dimension: u32 = row.get(2).map_err(|err| sql_err("read_cell.dim", err))?;
     let cell_type: String = row.get(3).map_err(|err| sql_err("read_cell.type", err))?;
     let label: Option<String> = row.get(4).map_err(|err| sql_err("read_cell.label", err))?;
-    let prov_raw: Option<String> = row.get(5).map_err(|err| sql_err("read_cell.prov", err))?;
-    let bnd_raw: String = row.get(6).map_err(|err| sql_err("read_cell.bnd", err))?;
-    let cob_raw: String = row.get(7).map_err(|err| sql_err("read_cell.cob", err))?;
-    let ctx_raw: String = row.get(8).map_err(|err| sql_err("read_cell.ctx", err))?;
+    let src_kind: Option<String> = row.get(5).map_err(|err| sql_err("read_cell.kind", err))?;
+    let src_uri: Option<String> = row.get(6).map_err(|err| sql_err("read_cell.uri", err))?;
+    let src_local: Option<String> = row.get(7).map_err(|err| sql_err("read_cell.local", err))?;
+    let conf: Option<f64> = row.get(8).map_err(|err| sql_err("read_cell.conf", err))?;
+    let prov_raw: Option<String> = row.get(9).map_err(|err| sql_err("read_cell.prov", err))?;
+    let bnd_raw: String = row.get(10).map_err(|err| sql_err("read_cell.bnd", err))?;
+    let cob_raw: String = row.get(11).map_err(|err| sql_err("read_cell.cob", err))?;
+    let ctx_raw: String = row.get(12).map_err(|err| sql_err("read_cell.ctx", err))?;
     Ok(Cell {
         id: Id::new(cell_id)?,
         space_id: Id::new(space_id)?,
@@ -89,7 +159,7 @@ pub(crate) fn row_to_cell(row: &Row<'_>) -> Result<Cell> {
         boundary: from_json("read_cell.boundary", &bnd_raw)?,
         coboundary: from_json("read_cell.coboundary", &cob_raw)?,
         context_ids: from_json("read_cell.contexts", &ctx_raw)?,
-        provenance: decode_provenance(prov_raw)?,
+        provenance: decode_provenance(src_kind, src_uri, src_local, conf, prov_raw)?,
     })
 }
 
@@ -101,7 +171,11 @@ pub(crate) fn row_to_incidence(row: &Row<'_>) -> Result<Incidence> {
     let relation_type: String = row.get(4).map_err(|err| sql_err("read_inc.rel", err))?;
     let orient_raw: String = row.get(5).map_err(|err| sql_err("read_inc.orient", err))?;
     let weight: Option<f64> = row.get(6).map_err(|err| sql_err("read_inc.weight", err))?;
-    let prov_raw: Option<String> = row.get(7).map_err(|err| sql_err("read_inc.prov", err))?;
+    let src_kind: Option<String> = row.get(7).map_err(|err| sql_err("read_inc.kind", err))?;
+    let src_uri: Option<String> = row.get(8).map_err(|err| sql_err("read_inc.uri", err))?;
+    let src_local: Option<String> = row.get(9).map_err(|err| sql_err("read_inc.local", err))?;
+    let conf: Option<f64> = row.get(10).map_err(|err| sql_err("read_inc.conf", err))?;
+    let prov_raw: Option<String> = row.get(11).map_err(|err| sql_err("read_inc.prov", err))?;
     Ok(Incidence {
         id: Id::new(inc_id)?,
         space_id: Id::new(space_id)?,
@@ -110,7 +184,7 @@ pub(crate) fn row_to_incidence(row: &Row<'_>) -> Result<Incidence> {
         relation_type,
         orientation: decode_orientation(&orient_raw)?,
         weight,
-        provenance: decode_provenance(prov_raw)?,
+        provenance: decode_provenance(src_kind, src_uri, src_local, conf, prov_raw)?,
     })
 }
 

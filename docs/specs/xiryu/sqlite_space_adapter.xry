@@ -1,6 +1,8 @@
 # Formal model of SqliteSpaceStore transactional SpacePatch execution,
 # savepoint rollback, boundary/coboundary inverse symmetry, incidence endpoint
-# integrity, and co-located sidecar table atomicity.
+# integrity, space has_undirected fast-path synchronization, lossless
+# provenance_json omission/reconstruction, co-located sidecar table atomicity,
+# and persistent accepted-resolution ledger consistency.
 
 mode induction
 steps 1
@@ -8,38 +10,62 @@ steps 1
 var cell_v0
 var cell_e1
 var bnd_symmetry
-var inc_live
+var inc_dir_live
+var inc_undir_live
+var has_undirected
 var inc_endpoints_ok
+var prov_lossless
 var sidecar_synced
 var space_only_ctx_kept
+var res_live
+var res_tx_consistent
 var snapshot_consistent
 
 init not cell_v0 and not cell_e1 and bnd_symmetry
-init not inc_live and inc_endpoints_ok
-init sidecar_synced and space_only_ctx_kept and snapshot_consistent
+init not inc_dir_live and not inc_undir_live and not has_undirected and inc_endpoints_ok
+init prov_lossless and sidecar_synced and space_only_ctx_kept
+init not res_live and res_tx_consistent and snapshot_consistent
 
-# Valid upsert of 0-cell v0 together with co-located sidecar row.
-action tx_upsert_v0_and_sidecar: not cell_v0 => next.cell_v0 and next.sidecar_synced and next.bnd_symmetry and next.inc_endpoints_ok and next.space_only_ctx_kept and next.snapshot_consistent
+# Valid upsert of 0-cell v0 (standard or extended provenance) with co-located sidecar row.
+action tx_upsert_v0_and_sidecar: not cell_v0 => next.cell_v0 and next.prov_lossless and next.sidecar_synced and next.bnd_symmetry and next.inc_endpoints_ok and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
 # Valid upsert of 1-cell e1 whose boundary is v0: updates both forward and inverse links.
-action tx_upsert_e1_on_v0: cell_v0 and not cell_e1 => next.cell_e1 and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+action tx_upsert_e1_on_v0: cell_v0 and not cell_e1 => next.cell_e1 and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
-# Valid incidence between live cells (self-loop on v0 when e1 absent, or v0->e1).
-action tx_upsert_inc: cell_v0 and not inc_live => next.inc_live and next.inc_endpoints_ok and next.bnd_symmetry and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+# Valid directed incidence between live cells: preserves has_undirected fast-path flag.
+action tx_upsert_dir_inc: cell_v0 and not inc_dir_live => next.inc_dir_live and next.inc_endpoints_ok and next.bnd_symmetry and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
-# Reject removal of v0 when referenced by e1 or an incidence: savepoint rolls back cleanly.
-action tx_remove_v0_reject: cell_v0 and (cell_e1 or inc_live) => true
+# Valid undirected incidence between live cells: sets hg_spaces.has_undirected = 1.
+action tx_upsert_undir_inc: cell_v0 and not inc_undir_live => next.inc_undir_live and next.has_undirected and next.inc_endpoints_ok and next.bnd_symmetry and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
-# Cascade removal of v0 removes transitive coface e1 and incident edges atomically.
-action tx_remove_v0_cascade: cell_v0 => not next.cell_v0 and not next.cell_e1 and not next.inc_live and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+# Updating the sole undirected incidence to directed rechecks and clears has_undirected.
+action tx_flip_undir_to_dir: inc_undir_live => not next.inc_undir_live and next.inc_dir_live and not next.has_undirected and next.inc_endpoints_ok and next.bnd_symmetry and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
+
+# Reject removal of v0 when referenced by e1 or any incidence: savepoint rolls back cleanly.
+action tx_remove_v0_reject: cell_v0 and (cell_e1 or inc_dir_live or inc_undir_live) => true
+
+# Cascade removal of v0 removes coface e1, all incident edges, and clears has_undirected atomically.
+action tx_remove_v0_cascade: cell_v0 => not next.cell_v0 and not next.cell_e1 and not next.inc_dir_live and not next.inc_undir_live and not next.has_undirected and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
 # Removing unreferenced v0 clears cell and sidecar atomically.
-action tx_remove_v0_clean: cell_v0 and not cell_e1 and not inc_live => not next.cell_v0 and next.bnd_symmetry and next.inc_endpoints_ok and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+action tx_remove_v0_clean: cell_v0 and not cell_e1 and not inc_dir_live and not inc_undir_live => not next.cell_v0 and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
-# Removing incidence only drops the incidence and keeps cells/sidecar intact.
-action tx_remove_inc: inc_live => not next.inc_live and next.inc_endpoints_ok and next.bnd_symmetry and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+# Removing directed incidence leaves cells, sidecar, and has_undirected intact.
+action tx_remove_dir_inc: inc_dir_live => not next.inc_dir_live and next.inc_endpoints_ok and next.bnd_symmetry and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
 
-# Failing sidecar write inside with_transaction rolls back both graph and sidecar changes.
+# Removing the sole undirected incidence rechecks and clears has_undirected.
+action tx_remove_undir_inc: inc_undir_live => not next.inc_undir_live and not next.has_undirected and next.inc_endpoints_ok and next.bnd_symmetry and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
+
+# Clearing space elements resets cells, incidences, and has_undirected while keeping accepted resolutions.
+action tx_clear_space: cell_v0 => not next.cell_v0 and not next.cell_e1 and not next.inc_dir_live and not next.inc_undir_live and not next.has_undirected and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
+
+# Upserting a persistent accepted resolution entry commits atomically.
+action tx_upsert_resolution: not res_live => next.res_live and next.res_tx_consistent and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Removing an accepted resolution entry commits atomically.
+action tx_remove_resolution: res_live => not next.res_live and next.res_tx_consistent and next.bnd_symmetry and next.inc_endpoints_ok and next.prov_lossless and next.sidecar_synced and next.space_only_ctx_kept and next.snapshot_consistent
+
+# Failing transaction inside with_transaction rolls back graph, has_undirected, sidecar, and ledger changes.
 action tx_sidecar_failure_rollback: true => true
 
 # Invariant 1: 1-cell e1 cannot exist without its boundary 0-cell v0.
@@ -48,13 +74,22 @@ invariant cell_e1 -> cell_v0
 # Invariant 2: Boundary/coboundary inverse tables never drift out of sync.
 invariant bnd_symmetry
 
-# Invariant 3: Live incidences always reference existing cells.
-invariant inc_live -> cell_v0
+# Invariant 3: Live directed and undirected incidences always reference existing cells.
+invariant inc_dir_live -> cell_v0
+invariant inc_undir_live -> cell_v0
 invariant inc_endpoints_ok
 
-# Invariant 4: Co-located sidecar rows and space-only contexts never diverge on commit.
+# Invariant 4: hg_spaces.has_undirected is synchronized iff an undirected incidence exists.
+invariant has_undirected -> inc_undir_live
+invariant inc_undir_live -> has_undirected
+
+# Invariant 5: Lossless provenance encoding (standard NULL json & extended json) never drops metadata.
+invariant prov_lossless
+
+# Invariant 6: Co-located sidecar rows, space-only contexts, and accepted resolutions never diverge on commit.
 invariant sidecar_synced
 invariant space_only_ctx_kept
+invariant res_tx_consistent
 
-# Invariant 5: Snapshot export always matches committed store state.
+# Invariant 7: Snapshot export always matches committed store state.
 invariant snapshot_consistent

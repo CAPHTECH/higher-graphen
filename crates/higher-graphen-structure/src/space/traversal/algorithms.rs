@@ -6,7 +6,7 @@ use super::{
 use crate::space::{Cell, InMemorySpaceStore, Incidence, IncidenceOrientation, SpaceReader};
 use crate::topology::SimpleCycleIndicator;
 use higher_graphen_core::{Id, Result};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Returns the shortest path witness for a reachability query over any [`SpaceReader`].
 pub fn reachable_in<S: SpaceReader + ?Sized>(
@@ -311,7 +311,7 @@ struct ReachabilitySearch<'a, S: SpaceReader + ?Sized> {
     store: &'a S,
     query: &'a ReachabilityQuery,
     options: &'a NormalizedTraversalOptions,
-    queue: VecDeque<GraphPath>,
+    frontier: Vec<GraphPath>,
     visited: BTreeSet<Id>,
     visited_order: Vec<Id>,
     depth_by_cell: BTreeMap<Id, usize>,
@@ -330,7 +330,7 @@ impl<'a, S: SpaceReader + ?Sized> ReachabilitySearch<'a, S> {
             store,
             query,
             options,
-            queue: VecDeque::from([start_path]),
+            frontier: vec![start_path],
             visited,
             visited_order: vec![query.from_cell_id.clone()],
             depth_by_cell: BTreeMap::from([(query.from_cell_id.clone(), 0)]),
@@ -338,11 +338,13 @@ impl<'a, S: SpaceReader + ?Sized> ReachabilitySearch<'a, S> {
     }
 
     fn run(&mut self) -> Result<ReachabilityResult> {
-        while let Some(path) = self.queue.pop_front() {
-            if self.reached_depth_limit(&path) {
-                continue;
+        let rels = self.options.relation_type_list();
+        while !self.frontier.is_empty() {
+            if self.reached_depth_limit(&self.frontier[0]) {
+                break;
             }
-            if let Some(result) = self.expand(path)? {
+            let layer = std::mem::take(&mut self.frontier);
+            if let Some(result) = self.expand_layer(layer, &rels)? {
                 return Ok(result);
             }
         }
@@ -354,24 +356,50 @@ impl<'a, S: SpaceReader + ?Sized> ReachabilitySearch<'a, S> {
         ))
     }
 
-    fn expand(&mut self, path: GraphPath) -> Result<Option<ReachabilityResult>> {
-        for step in neighbor_steps(
-            self.store,
+    fn expand_layer(
+        &mut self,
+        layer: Vec<GraphPath>,
+        rels: &[String],
+    ) -> Result<Option<ReachabilityResult>> {
+        let cell_ids: Vec<Id> = layer.iter().map(|path| path.end_cell_id.clone()).collect();
+        let batch = self.store.incident_edges_batch(
             &self.query.space_id,
-            &path.end_cell_id,
-            self.options,
-        )? {
+            &cell_ids,
+            self.options.direction,
+            rels,
+        )?;
+        for path in layer {
+            let incidences = batch
+                .get(&path.end_cell_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Some(result) = self.expand_path(path, incidences) {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
+    }
+
+    fn expand_path(
+        &mut self,
+        path: GraphPath,
+        incidences: &[Incidence],
+    ) -> Option<ReachabilityResult> {
+        for incidence in incidences {
+            let Some(step) = step_from_incidence(&path.end_cell_id, incidence, self.options) else {
+                continue;
+            };
             if !self.visited.insert(step.to_cell_id.clone()) {
                 continue;
             }
             let next_path = path.append(step);
             self.record_visit(&next_path);
             if next_path.end_cell_id == self.query.to_cell_id {
-                return Ok(Some(reachable_result(self.query, next_path)));
+                return Some(reachable_result(self.query, next_path));
             }
-            self.queue.push_back(next_path);
+            self.frontier.push(next_path);
         }
-        Ok(None)
+        None
     }
 
     fn reached_depth_limit(&self, path: &GraphPath) -> bool {

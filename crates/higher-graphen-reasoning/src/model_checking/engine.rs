@@ -1,6 +1,6 @@
 use super::*;
 use higher_graphen_structure::space::{Incidence, PathStep, SpaceReader};
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 
 impl<'a, S: SpaceReader + ?Sized> ModelChecker<'a, S> {
     /// Creates a checker over the supplied finite space store.
@@ -268,7 +268,7 @@ impl NormalizedTemporalQuery {
 struct Search<'a, S: SpaceReader + ?Sized> {
     store: &'a S,
     query: NormalizedQuery,
-    queue: VecDeque<GraphPath>,
+    frontier: Vec<GraphPath>,
     visited: BTreeSet<Id>,
     visited_cell_ids: Vec<Id>,
     frontier_cell_ids: BTreeSet<Id>,
@@ -279,7 +279,7 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
         Self {
             store,
             query,
-            queue: VecDeque::new(),
+            frontier: Vec::new(),
             visited: BTreeSet::new(),
             visited_cell_ids: Vec::new(),
             frontier_cell_ids: BTreeSet::new(),
@@ -293,12 +293,13 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
             }
         }
         self.seed_initial_states();
-        while let Some(path) = self.queue.pop_front() {
-            if self.reached_depth_bound(&path) {
-                self.frontier_cell_ids.insert(path.end_cell_id.clone());
-                continue;
+        while !self.frontier.is_empty() {
+            let layer = std::mem::take(&mut self.frontier);
+            if self.reached_depth_bound(&layer[0]) {
+                self.record_frontier_layer(&layer);
+                break;
             }
-            if let Some(report) = self.expand(&path)? {
+            if let Some(report) = self.expand_layer(&layer)? {
                 return Ok(report);
             }
         }
@@ -308,22 +309,41 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
         Ok(self.safe_report())
     }
 
-    fn expand(&mut self, path: &GraphPath) -> Result<Option<ModelCheckingReport>> {
-        for step in self.neighbor_steps(&path.end_cell_id)? {
+    fn expand_layer(&mut self, layer: &[GraphPath]) -> Result<Option<ModelCheckingReport>> {
+        let batch = self.batch_incidences(layer)?;
+        for path in layer {
+            let steps = sorted_steps(
+                &path.end_cell_id,
+                incidences_for(&batch, &path.end_cell_id),
+                self.query.direction,
+            );
+            if let Some(report) = self.expand_steps(path, steps) {
+                return Ok(Some(report));
+            }
+        }
+        Ok(None)
+    }
+
+    fn expand_steps(
+        &mut self,
+        path: &GraphPath,
+        steps: Vec<PathStep>,
+    ) -> Option<ModelCheckingReport> {
+        for step in steps {
             if !self.visited.insert(step.to_cell_id.clone()) {
                 continue;
             }
             let next_path = append_path(path, step);
             self.visited_cell_ids.push(next_path.end_cell_id.clone());
             if self.is_forbidden(&next_path.end_cell_id) {
-                return Ok(Some(self.unsafe_report(ForbiddenWitness {
+                return Some(self.unsafe_report(ForbiddenWitness {
                     forbidden_cell_id: next_path.end_cell_id.clone(),
                     path: next_path,
-                })));
+                }));
             }
-            self.queue.push_back(next_path);
+            self.frontier.push(next_path);
         }
-        Ok(None)
+        None
     }
 
     fn initial_forbidden_witness(&self) -> Option<ForbiddenWitness> {
@@ -341,8 +361,14 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
         for cell_id in &self.query.initial_cell_ids {
             if self.visited.insert(cell_id.clone()) {
                 self.visited_cell_ids.push(cell_id.clone());
-                self.queue.push_back(GraphPath::new(cell_id.clone()));
+                self.frontier.push(GraphPath::new(cell_id.clone()));
             }
+        }
+    }
+
+    fn record_frontier_layer(&mut self, layer: &[GraphPath]) {
+        for path in layer {
+            self.frontier_cell_ids.insert(path.end_cell_id.clone());
         }
     }
 
@@ -352,18 +378,14 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
             .is_some_and(|max_depth| path.depth() >= max_depth)
     }
 
-    fn neighbor_steps(&self, current_cell_id: &Id) -> Result<Vec<PathStep>> {
-        let incidences = self.store.incident_edges(
+    fn batch_incidences(&self, layer: &[GraphPath]) -> Result<BTreeMap<Id, Vec<Incidence>>> {
+        let cell_ids: Vec<Id> = layer.iter().map(|path| path.end_cell_id.clone()).collect();
+        self.store.incident_edges_batch(
             &self.query.space_id,
-            current_cell_id,
+            &cell_ids,
             self.query.direction,
             &self.query.relation_types,
-        )?;
-        Ok(sorted_steps(
-            current_cell_id,
-            &incidences,
-            self.query.direction,
-        ))
+        )
     }
 
     fn is_forbidden(&self, cell_id: &Id) -> bool {
@@ -429,7 +451,7 @@ impl<'a, S: SpaceReader + ?Sized> Search<'a, S> {
 struct TemporalSearch<'a, S: SpaceReader + ?Sized> {
     store: &'a S,
     query: NormalizedTemporalQuery,
-    queue: VecDeque<GraphPath>,
+    frontier: Vec<GraphPath>,
     visited: BTreeSet<Id>,
     visited_cell_ids: Vec<Id>,
     frontier_cell_ids: BTreeSet<Id>,
@@ -440,7 +462,7 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
         Self {
             store,
             query,
-            queue: VecDeque::new(),
+            frontier: Vec::new(),
             visited: BTreeSet::new(),
             visited_cell_ids: Vec::new(),
             frontier_cell_ids: BTreeSet::new(),
@@ -449,13 +471,18 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
 
     fn run_required_event(mut self) -> Result<TemporalCheckReport> {
         self.seed_initial_states();
-        while let Some(path) = self.queue.pop_front() {
-            if self.reached_depth_bound(&path) {
-                self.frontier_cell_ids.insert(path.end_cell_id.clone());
-                continue;
+        while !self.frontier.is_empty() {
+            let layer = std::mem::take(&mut self.frontier);
+            if self.reached_depth_bound(&layer[0]) {
+                self.record_frontier_layer(&layer);
+                break;
             }
-            if let Some(report) = self.expand_required_event(&path)? {
-                return Ok(report);
+            let batch = self.batch_incidences(&layer)?;
+            for path in &layer {
+                let steps = self.steps_from_batch(&batch, &path.end_cell_id);
+                if let Some(report) = self.expand_required_steps(path, steps) {
+                    return Ok(report);
+                }
             }
         }
         Ok(self.missing_or_unknown(
@@ -465,8 +492,12 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
         ))
     }
 
-    fn expand_required_event(&mut self, path: &GraphPath) -> Result<Option<TemporalCheckReport>> {
-        for step in self.neighbor_steps(&path.end_cell_id)? {
+    fn expand_required_steps(
+        &mut self,
+        path: &GraphPath,
+        steps: Vec<PathStep>,
+    ) -> Option<TemporalCheckReport> {
+        for step in steps {
             let next_path = append_path(path, step.clone());
             if self
                 .query
@@ -474,38 +505,38 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
                 .contains(&step.relation_type)
             {
                 self.visited_cell_ids.push(next_path.end_cell_id.clone());
-                return Ok(Some(self.report(
+                return Some(self.report(
                     TemporalCheckStatus::Satisfied,
                     Some(next_path),
                     Vec::new(),
-                )));
+                ));
             }
             if self.visited.insert(step.to_cell_id.clone()) {
                 self.visited_cell_ids.push(step.to_cell_id.clone());
-                self.queue.push_back(next_path);
+                self.frontier.push(next_path);
             }
         }
-        Ok(None)
+        None
     }
 
     fn run_always_before(mut self) -> Result<TemporalCheckReport> {
         self.seed_initial_states();
-        while let Some(path) = self.queue.pop_front() {
-            if self.path_violates_always_before(&path) {
-                return Ok(self.report(
-                    TemporalCheckStatus::Violated,
-                    Some(path),
-                    vec![TemporalObstruction {
-                        obstruction_type: TemporalObstructionType::OrderingViolation,
-                        reason: "an after-state was reached before any before-state".to_owned(),
-                    }],
-                ));
+        while !self.frontier.is_empty() {
+            let layer = std::mem::take(&mut self.frontier);
+            if self.reached_depth_bound(&layer[0]) {
+                if let Some(report) = self.check_bounded_always_before(layer) {
+                    return Ok(report);
+                }
+                break;
             }
-            if self.reached_depth_bound(&path) {
-                self.frontier_cell_ids.insert(path.end_cell_id.clone());
-                continue;
+            let batch = self.batch_incidences(&layer)?;
+            for path in layer {
+                if self.path_violates_always_before(&path) {
+                    return Ok(self.always_before_violation(path));
+                }
+                let steps = self.steps_from_batch(&batch, &path.end_cell_id);
+                self.enqueue_steps(&path, steps);
             }
-            self.enqueue_neighbors(&path)?;
         }
         Ok(
             self.satisfied_or_unknown(
@@ -514,34 +545,59 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
         )
     }
 
+    fn check_bounded_always_before(
+        &mut self,
+        layer: Vec<GraphPath>,
+    ) -> Option<TemporalCheckReport> {
+        for path in layer {
+            if self.path_violates_always_before(&path) {
+                return Some(self.always_before_violation(path));
+            }
+            self.frontier_cell_ids.insert(path.end_cell_id);
+        }
+        None
+    }
+
+    fn always_before_violation(&self, path: GraphPath) -> TemporalCheckReport {
+        self.report(
+            TemporalCheckStatus::Violated,
+            Some(path),
+            vec![TemporalObstruction {
+                obstruction_type: TemporalObstructionType::OrderingViolation,
+                reason: "an after-state was reached before any before-state".to_owned(),
+            }],
+        )
+    }
+
     fn run_dead_ends(mut self) -> Result<TemporalCheckReport> {
         self.seed_initial_states();
-        while let Some(path) = self.queue.pop_front() {
-            if self.reached_depth_bound(&path) {
-                self.frontier_cell_ids.insert(path.end_cell_id.clone());
-                continue;
+        while !self.frontier.is_empty() {
+            let layer = std::mem::take(&mut self.frontier);
+            if self.reached_depth_bound(&layer[0]) {
+                self.record_frontier_layer(&layer);
+                break;
             }
-            let steps = self.neighbor_steps(&path.end_cell_id)?;
-            if steps.is_empty() && !self.query.terminal_cell_ids.contains(&path.end_cell_id) {
-                return Ok(self.report(
-                    TemporalCheckStatus::Violated,
-                    Some(path),
-                    vec![TemporalObstruction {
-                        obstruction_type: TemporalObstructionType::DeadEndState,
-                        reason: "a reachable non-terminal state has no outgoing transition"
-                            .to_owned(),
-                    }],
-                ));
+            let batch = self.batch_incidences(&layer)?;
+            for path in layer {
+                let steps = self.steps_from_batch(&batch, &path.end_cell_id);
+                if steps.is_empty() && !self.query.terminal_cell_ids.contains(&path.end_cell_id) {
+                    return Ok(self.dead_end_violation(path));
+                }
+                self.enqueue_steps(&path, steps);
             }
-            self.enqueue_steps(&path, steps);
         }
         Ok(self.satisfied_or_unknown("depth bound exhausted before proving absence of dead ends"))
     }
 
-    fn enqueue_neighbors(&mut self, path: &GraphPath) -> Result<()> {
-        let steps = self.neighbor_steps(&path.end_cell_id)?;
-        self.enqueue_steps(path, steps);
-        Ok(())
+    fn dead_end_violation(&self, path: GraphPath) -> TemporalCheckReport {
+        self.report(
+            TemporalCheckStatus::Violated,
+            Some(path),
+            vec![TemporalObstruction {
+                obstruction_type: TemporalObstructionType::DeadEndState,
+                reason: "a reachable non-terminal state has no outgoing transition".to_owned(),
+            }],
+        )
     }
 
     fn enqueue_steps(&mut self, path: &GraphPath, steps: Vec<PathStep>) {
@@ -549,8 +605,14 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
             if self.visited.insert(step.to_cell_id.clone()) {
                 let next_path = append_path(path, step);
                 self.visited_cell_ids.push(next_path.end_cell_id.clone());
-                self.queue.push_back(next_path);
+                self.frontier.push(next_path);
             }
+        }
+    }
+
+    fn record_frontier_layer(&mut self, layer: &[GraphPath]) {
+        for path in layer {
+            self.frontier_cell_ids.insert(path.end_cell_id.clone());
         }
     }
 
@@ -595,7 +657,7 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
         for cell_id in &self.query.initial_cell_ids {
             if self.visited.insert(cell_id.clone()) {
                 self.visited_cell_ids.push(cell_id.clone());
-                self.queue.push_back(GraphPath::new(cell_id.clone()));
+                self.frontier.push(GraphPath::new(cell_id.clone()));
             }
         }
     }
@@ -606,18 +668,26 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
             .is_some_and(|max_depth| path.depth() >= max_depth)
     }
 
-    fn neighbor_steps(&self, current_cell_id: &Id) -> Result<Vec<PathStep>> {
-        let incidences = self.store.incident_edges(
+    fn batch_incidences(&self, layer: &[GraphPath]) -> Result<BTreeMap<Id, Vec<Incidence>>> {
+        let cell_ids: Vec<Id> = layer.iter().map(|path| path.end_cell_id.clone()).collect();
+        self.store.incident_edges_batch(
             &self.query.space_id,
-            current_cell_id,
+            &cell_ids,
             self.query.direction,
             &self.query.relation_types,
-        )?;
-        Ok(sorted_steps(
-            current_cell_id,
-            &incidences,
+        )
+    }
+
+    fn steps_from_batch(
+        &self,
+        batch: &BTreeMap<Id, Vec<Incidence>>,
+        cell_id: &Id,
+    ) -> Vec<PathStep> {
+        sorted_steps(
+            cell_id,
+            incidences_for(batch, cell_id),
             self.query.direction,
-        ))
+        )
     }
 
     fn path_violates_always_before(&self, path: &GraphPath) -> bool {
@@ -652,6 +722,10 @@ impl<'a, S: SpaceReader + ?Sized> TemporalSearch<'a, S> {
             obstructions,
         }
     }
+}
+
+fn incidences_for<'a>(batch: &'a BTreeMap<Id, Vec<Incidence>>, cell_id: &Id) -> &'a [Incidence] {
+    batch.get(cell_id).map(Vec::as_slice).unwrap_or(&[])
 }
 
 fn sorted_steps(

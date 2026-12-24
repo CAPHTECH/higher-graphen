@@ -5,13 +5,15 @@ use crate::patch_ops::{
     clear_space_elements, collect_cell_incidences, collect_complexes_for_cell,
     collect_complexes_for_incidence, collect_incoming_coboundary, delete_cell, delete_complex,
     delete_incidence, ensure_same_space, preserve_space_only_contexts, recompute_complex_max_dim,
-    require_cell_in_space, write_cell, write_complex, write_incidence, PatchTracker,
+    require_cell_in_space, sync_space_has_undirected, write_cell, write_complex, write_incidence,
+    PatchTracker,
 };
 use crate::read::{get_cell, get_meta, get_space_row, require_space_exists};
+use crate::resolution::{self, AcceptedResolution};
 use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{
-    Cell, Complex, ComplexType, DanglingPolicy, Dimension, Incidence, Space, SpacePatch,
-    SpacePatchOp, SpacePatchReceipt,
+    Cell, Complex, ComplexType, DanglingPolicy, Dimension, Incidence, IncidenceOrientation, Space,
+    SpacePatch, SpacePatchOp, SpacePatchReceipt,
 };
 use rusqlite::{params, Connection, Transaction};
 use std::collections::BTreeSet;
@@ -64,6 +66,40 @@ impl<'a> SqliteSpaceTx<'a> {
     /// Reads a metadata value from `hg_meta` inside this transaction.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         get_meta(&self.tx, key)
+    }
+
+    /// Inserts or updates a persistent accepted resolution entry inside this transaction.
+    pub fn upsert_accepted_resolution(&mut self, resolution: &AcceptedResolution) -> Result<()> {
+        resolution::upsert_accepted_resolution(&self.tx, resolution)
+    }
+
+    /// Removes a persistent accepted resolution entry inside this transaction.
+    pub fn remove_accepted_resolution(
+        &mut self,
+        space_id: &Id,
+        resolution_key: &str,
+    ) -> Result<bool> {
+        resolution::remove_accepted_resolution(&self.tx, space_id, resolution_key)
+    }
+
+    /// Reads a persistent accepted resolution entry inside this transaction.
+    pub fn get_accepted_resolution(
+        &self,
+        space_id: &Id,
+        resolution_key: &str,
+    ) -> Result<Option<AcceptedResolution>> {
+        resolution::get_accepted_resolution(&self.tx, space_id, resolution_key)
+    }
+
+    /// Lists persistent accepted resolutions for `space_id` inside this transaction,
+    /// optionally filtered by `from_cell_id` and/or `relation_type`.
+    pub fn list_accepted_resolutions(
+        &self,
+        space_id: &Id,
+        from_cell_id: Option<&Id>,
+        relation_type: Option<&str>,
+    ) -> Result<Vec<AcceptedResolution>> {
+        resolution::list_accepted_resolutions(&self.tx, space_id, from_cell_id, relation_type)
     }
 
     pub(crate) fn commit(self) -> Result<()> {
@@ -134,6 +170,8 @@ fn apply_patch_conn(conn: &Connection, patch: SpacePatch) -> Result<SpacePatchRe
         params![patch.space_id.as_str(), space_only_json],
     )
     .map_err(|err| sql_err("update_space_only_contexts", err))?;
+    let (undirected_added, undirected_recheck) = tracker.undirected_flags();
+    sync_space_has_undirected(conn, &patch.space_id, undirected_added, undirected_recheck)?;
     verify_touched_cells(conn, &patch.space_id, &touched_cells)?;
     Ok(tracker.into_receipt(&patch.space_id))
 }
@@ -371,7 +409,11 @@ fn cascade_remove_cell(
     }
     for inc_id in &doomed_incs {
         affected_cxs.extend(collect_complexes_for_incidence(conn, space_id, inc_id)?);
-        tracker.touch_incidence(conn, inc_id)?;
+        if let Some(existing_inc) = tracker.touch_incidence(conn, inc_id)? {
+            if existing_inc.orientation == IncidenceOrientation::Undirected {
+                tracker.mark_undirected_recheck();
+            }
+        }
         delete_incidence(conn, inc_id)?;
         tracker.record_incidence_removed(inc_id);
     }
@@ -434,6 +476,11 @@ fn apply_upsert_incidence(
     inc.relation_type = normalize_required("relation_type", inc.relation_type)?;
     if let Some(prev) = tracker.touch_incidence(conn, &inc.id)? {
         ensure_same_space("incidence_id", &inc.id, &prev.space_id, space_id)?;
+        if prev.orientation == IncidenceOrientation::Undirected
+            && inc.orientation == IncidenceOrientation::Directed
+        {
+            tracker.mark_undirected_recheck();
+        }
     }
     tracker.require_cell_space(conn, "from_cell_id", &inc.from_cell_id, space_id)?;
     tracker.require_cell_space(conn, "to_cell_id", &inc.to_cell_id, space_id)?;
@@ -441,6 +488,9 @@ fn apply_upsert_incidence(
         if !weight.is_finite() {
             return Err(malformed("weight", "incidence weight must be finite"));
         }
+    }
+    if inc.orientation == IncidenceOrientation::Undirected {
+        tracker.mark_undirected_added();
     }
     write_incidence(conn, &inc)?;
     tracker.record_incidence_written(inc);
@@ -476,6 +526,9 @@ fn apply_remove_incidence(
             write_complex(conn, &cx)?;
             tracker.record_complex_written(cx);
         }
+    }
+    if existing.orientation == IncidenceOrientation::Undirected {
+        tracker.mark_undirected_recheck();
     }
     delete_incidence(conn, incidence_id)?;
     tracker.record_incidence_removed(incidence_id);

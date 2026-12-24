@@ -7,7 +7,7 @@ use super::{
 };
 use higher_graphen_core::{Id, Result};
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Read-only storage adapter interface for spaces, cells, incidences, and complexes.
 ///
@@ -58,6 +58,29 @@ pub trait SpaceReader {
         direction: TraversalDirection,
         relation_types: &[String],
     ) -> Result<Vec<Incidence>>;
+
+    /// Returns incidences in `space_id` traversable from each cell in `cell_ids` under
+    /// `direction`, keyed by cell identifier.
+    ///
+    /// For every unique identifier in `cell_ids`, the returned map contains an entry
+    /// matching [`Self::incident_edges`] (possibly empty), sorted deterministically by
+    /// incidence identifier.
+    fn incident_edges_batch(
+        &self,
+        space_id: &Id,
+        cell_ids: &[Id],
+        direction: TraversalDirection,
+        relation_types: &[String],
+    ) -> Result<BTreeMap<Id, Vec<Incidence>>> {
+        let mut out = BTreeMap::new();
+        for cell_id in cell_ids {
+            if !out.contains_key(cell_id) {
+                let edges = self.incident_edges(space_id, cell_id, direction, relation_types)?;
+                out.insert(cell_id.clone(), edges);
+            }
+        }
+        Ok(out)
+    }
 
     /// Returns the number of cells stored in `space_id`.
     fn count_cells_in_space(&self, space_id: &Id) -> Result<usize> {
