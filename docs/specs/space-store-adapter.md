@@ -35,12 +35,19 @@ signatures.
 
 ## SQLite Adapter (`higher-graphen-store-sqlite`)
 
-- All HigherGraphen tables are prefixed `hg_` (`hg_meta`, `hg_spaces`,
+- All HigherGraphen tables are prefixed `hg_` (`hg_meta`, `hg_spaces`, `hg_uris`,
   `hg_cells`, `hg_cell_contexts`, `hg_cell_boundaries`, `hg_incidences`,
   `hg_complexes`, `hg_complex_cells`, `hg_complex_incidences`,
   `hg_accepted_resolutions`) so downstream applications can co-locate sidecar
   tables in the same database file.
-- Schema version `2` adds idempotent migrations from v1 databases:
+- Schema version `3` uses internal integer surrogate keys (`space_pk`,
+  `cell_pk`, `uri_pk`, `from_pk`, `to_pk`) with partial indexes on optional
+  `uri_pk`/`label`/`undirected` columns, eliminating repeated text-ID storage
+  in `hg_incidences` and its covering indexes while keeping all public `Id`
+  APIs unchanged. Schema v1/v2 databases migrate automatically inside the
+  initialization `IMMEDIATE` transaction (`schema_migrate.rs`), and cold-open
+  WAL setup retries bounded `SQLITE_BUSY`/`SQLITE_LOCKED` contention.
+- Legacy schema version `2` introduced:
   - `hg_cells.source_kind` and `hg_incidences.source_kind` allow standard
     `Provenance` records to store `provenance_json = NULL` and reconstruct
     losslessly, while extended `Provenance` and legacy v1 rows decode from

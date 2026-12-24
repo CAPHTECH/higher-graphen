@@ -1,7 +1,11 @@
-//! Low-level SQLite write primitives and in-memory touch-tracked diffing for `SpacePatch`.
+//! Low-level SQLite write primitives and in-memory touch-tracked diffing for `SpacePatch` (Schema v3).
 
 use crate::codec::{encode_orientation, encode_provenance, malformed, sql_err, to_json};
-use crate::read::{get_cell, get_complex, get_incidence, load_ids};
+use crate::read::{get_cell, get_complex, get_incidence, load_ids_i64};
+use crate::surrogate::{
+    cell_pk_and_space_id, cell_pk_opt, intern_uri_opt, require_cell_pk, require_space_pk,
+    space_pk_opt,
+};
 use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{Cell, Complex, Dimension, Incidence, SpacePatchReceipt};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -151,9 +155,9 @@ impl PatchTracker {
         let actual = if let Some(cached) = self.cell_spaces.get(cell_id) {
             cached.clone()
         } else {
-            let loaded = lookup_cell_space(conn, field, cell_id)?;
-            self.cell_spaces.insert(cell_id.clone(), loaded.clone());
-            loaded
+            let (_, sp_id) = cell_pk_and_space_id(conn, field, cell_id)?;
+            self.cell_spaces.insert(cell_id.clone(), sp_id.clone());
+            sp_id
         };
         ensure_same_space(field, cell_id, &actual, expected_space_id)
     }
@@ -187,38 +191,24 @@ fn table_is_empty(conn: &Connection, sql: &str) -> Result<bool> {
     Ok(row.is_none())
 }
 
-fn lookup_cell_space(conn: &Connection, field: &str, cell_id: &Id) -> Result<Id> {
-    let raw: Option<String> = conn
-        .prepare_cached("SELECT space_id FROM hg_cells WHERE cell_id = ?1")
-        .map_err(|err| sql_err("lookup_cell_space.prepare", err))?
-        .query_row(params![cell_id.as_str()], |row| row.get(0))
-        .optional()
-        .map_err(|err| sql_err("lookup_cell_space.query", err))?;
-    let Some(space_id) = raw else {
-        return Err(malformed(
-            field,
-            format!("identifier {cell_id} does not exist in the store"),
-        ));
-    };
-    Id::new(space_id)
-}
-
 pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result<()> {
+    let sp_pk = require_space_pk(conn, &cell.space_id)?;
     let (kind, uri, local_id, conf, prov_json) = encode_provenance(cell.provenance.as_ref())?;
+    let uri_pk = intern_uri_opt(conn, uri.as_deref())?;
     let bnd_json = to_json("encode_cell.boundary", &cell.boundary)?;
     let cob_json = to_json("encode_cell.coboundary", &cell.coboundary)?;
     let ctx_json = to_json("encode_cell.contexts", &cell.context_ids)?;
     conn.prepare_cached(
         "INSERT INTO hg_cells
-            (cell_id, space_id, dimension, cell_type, label, source_kind, source_uri, source_local_id, confidence, provenance_json, boundary_json, coboundary_json, contexts_json)
+            (cell_id, space_pk, dimension, cell_type, label, source_kind, uri_pk, source_local_id, confidence, provenance_json, boundary_json, coboundary_json, contexts_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(cell_id) DO UPDATE SET
-            space_id = excluded.space_id,
+            space_pk = excluded.space_pk,
             dimension = excluded.dimension,
             cell_type = excluded.cell_type,
             label = excluded.label,
             source_kind = excluded.source_kind,
-            source_uri = excluded.source_uri,
+            uri_pk = excluded.uri_pk,
             source_local_id = excluded.source_local_id,
             confidence = excluded.confidence,
             provenance_json = excluded.provenance_json,
@@ -229,12 +219,12 @@ pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result
     .map_err(|err| sql_err("write_cell.prepare", err))?
     .execute(params![
         cell.id.as_str(),
-        cell.space_id.as_str(),
+        sp_pk,
         cell.dimension,
         cell.cell_type,
         cell.label,
         kind,
-        uri,
+        uri_pk,
         local_id,
         conf,
         prov_json,
@@ -243,51 +233,50 @@ pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result
         ctx_json,
     ])
     .map_err(|err| sql_err("write_cell.exec", err))?;
-    sync_cell_aux_tables(conn, cell, is_new)
+    let c_pk = require_cell_pk(conn, "cell_id", &cell.id)?;
+    sync_cell_aux_tables(conn, sp_pk, c_pk, cell, is_new)
 }
 
-fn sync_cell_aux_tables(conn: &Connection, cell: &Cell, is_new: bool) -> Result<()> {
+fn sync_cell_aux_tables(
+    conn: &Connection,
+    sp_pk: i64,
+    c_pk: i64,
+    cell: &Cell,
+    is_new: bool,
+) -> Result<()> {
     if !is_new {
-        conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_id = ?1")
+        conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_pk = ?1")
             .map_err(|err| sql_err("clear_cell_ctx.prepare", err))?
-            .execute(params![cell.id.as_str()])
+            .execute(params![c_pk])
             .map_err(|err| sql_err("clear_cell_ctx.exec", err))?;
     }
     if !cell.context_ids.is_empty() {
         let mut ins_ctx = conn
             .prepare_cached(
-                "INSERT INTO hg_cell_contexts (space_id, cell_id, context_id) VALUES (?1, ?2, ?3)",
+                "INSERT INTO hg_cell_contexts (space_pk, cell_pk, context_id) VALUES (?1, ?2, ?3)",
             )
             .map_err(|err| sql_err("ins_cell_ctx.prepare", err))?;
         for ctx_id in &cell.context_ids {
             ins_ctx
-                .execute(params![
-                    cell.space_id.as_str(),
-                    cell.id.as_str(),
-                    ctx_id.as_str()
-                ])
+                .execute(params![sp_pk, c_pk, ctx_id.as_str()])
                 .map_err(|err| sql_err("ins_cell_ctx.exec", err))?;
         }
     }
     if !is_new {
-        conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_id = ?1")
+        conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_pk = ?1")
             .map_err(|err| sql_err("clear_cell_bnd.prepare", err))?
-            .execute(params![cell.id.as_str()])
+            .execute(params![c_pk])
             .map_err(|err| sql_err("clear_cell_bnd.exec", err))?;
     }
     if !cell.boundary.is_empty() {
         let mut ins_bnd = conn
             .prepare_cached(
-                "INSERT INTO hg_cell_boundaries (space_id, cell_id, boundary_cell_id) VALUES (?1, ?2, ?3)",
+                "INSERT INTO hg_cell_boundaries (space_pk, cell_pk, boundary_cell_id) VALUES (?1, ?2, ?3)",
             )
             .map_err(|err| sql_err("ins_cell_bnd.prepare", err))?;
         for bnd_id in &cell.boundary {
             ins_bnd
-                .execute(params![
-                    cell.space_id.as_str(),
-                    cell.id.as_str(),
-                    bnd_id.as_str()
-                ])
+                .execute(params![sp_pk, c_pk, bnd_id.as_str()])
                 .map_err(|err| sql_err("ins_cell_bnd.exec", err))?;
         }
     }
@@ -295,36 +284,42 @@ fn sync_cell_aux_tables(conn: &Connection, cell: &Cell, is_new: bool) -> Result<
 }
 
 pub(crate) fn delete_cell(conn: &Connection, cell_id: &Id) -> Result<()> {
-    conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_id = ?1")
-        .map_err(|err| sql_err("del_cell_ctx.prepare", err))?
-        .execute(params![cell_id.as_str()])
-        .map_err(|err| sql_err("del_cell_ctx.exec", err))?;
-    conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_id = ?1")
-        .map_err(|err| sql_err("del_cell_bnd.prepare", err))?
-        .execute(params![cell_id.as_str()])
-        .map_err(|err| sql_err("del_cell_bnd.exec", err))?;
-    conn.prepare_cached("DELETE FROM hg_cells WHERE cell_id = ?1")
-        .map_err(|err| sql_err("del_cell.prepare", err))?
-        .execute(params![cell_id.as_str()])
-        .map_err(|err| sql_err("del_cell.exec", err))?;
+    if let Some(c_pk) = cell_pk_opt(conn, cell_id)? {
+        conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_pk = ?1")
+            .map_err(|err| sql_err("del_cell_ctx.prepare", err))?
+            .execute(params![c_pk])
+            .map_err(|err| sql_err("del_cell_ctx.exec", err))?;
+        conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_pk = ?1")
+            .map_err(|err| sql_err("del_cell_bnd.prepare", err))?
+            .execute(params![c_pk])
+            .map_err(|err| sql_err("del_cell_bnd.exec", err))?;
+        conn.prepare_cached("DELETE FROM hg_cells WHERE cell_pk = ?1")
+            .map_err(|err| sql_err("del_cell.prepare", err))?
+            .execute(params![c_pk])
+            .map_err(|err| sql_err("del_cell.exec", err))?;
+    }
     Ok(())
 }
 
 pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> {
+    let sp_pk = require_space_pk(conn, &inc.space_id)?;
+    let from_pk = require_cell_pk(conn, "from_cell_id", &inc.from_cell_id)?;
+    let to_pk = require_cell_pk(conn, "to_cell_id", &inc.to_cell_id)?;
     let (kind, uri, local_id, conf, prov_json) = encode_provenance(inc.provenance.as_ref())?;
+    let uri_pk = intern_uri_opt(conn, uri.as_deref())?;
     conn.prepare_cached(
         "INSERT INTO hg_incidences
-            (inc_id, space_id, from_cell_id, to_cell_id, relation_type, orientation, weight, source_kind, source_uri, source_local_id, confidence, provenance_json)
+            (inc_id, space_pk, from_pk, to_pk, relation_type, orientation, weight, source_kind, uri_pk, source_local_id, confidence, provenance_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(inc_id) DO UPDATE SET
-            space_id = excluded.space_id,
-            from_cell_id = excluded.from_cell_id,
-            to_cell_id = excluded.to_cell_id,
+            space_pk = excluded.space_pk,
+            from_pk = excluded.from_pk,
+            to_pk = excluded.to_pk,
             relation_type = excluded.relation_type,
             orientation = excluded.orientation,
             weight = excluded.weight,
             source_kind = excluded.source_kind,
-            source_uri = excluded.source_uri,
+            uri_pk = excluded.uri_pk,
             source_local_id = excluded.source_local_id,
             confidence = excluded.confidence,
             provenance_json = excluded.provenance_json",
@@ -332,14 +327,14 @@ pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> 
     .map_err(|err| sql_err("write_inc.prepare", err))?
     .execute(params![
         inc.id.as_str(),
-        inc.space_id.as_str(),
-        inc.from_cell_id.as_str(),
-        inc.to_cell_id.as_str(),
+        sp_pk,
+        from_pk,
+        to_pk,
         inc.relation_type,
         encode_orientation(inc.orientation),
         inc.weight,
         kind,
-        uri,
+        uri_pk,
         local_id,
         conf,
         prov_json,
@@ -448,13 +443,20 @@ pub(crate) fn collect_incoming_coboundary(
     space_id: &Id,
     cell_id: &Id,
 ) -> Result<Vec<Id>> {
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(Vec::new());
+    };
     let mut stmt = conn
         .prepare_cached(
-            "SELECT cell_id FROM hg_cell_boundaries WHERE space_id = ?1 AND boundary_cell_id = ?2 ORDER BY cell_id",
+            "SELECT c.cell_id
+             FROM hg_cell_boundaries b
+             JOIN hg_cells c ON c.cell_pk = b.cell_pk
+             WHERE b.space_pk = ?1 AND b.boundary_cell_id = ?2
+             ORDER BY c.cell_id",
         )
         .map_err(|err| sql_err("incoming_cob.prepare", err))?;
     let rows = stmt
-        .query_map(params![space_id.as_str(), cell_id.as_str()], |row| {
+        .query_map(params![sp_pk, cell_id.as_str()], |row| {
             row.get::<_, String>(0)
         })
         .map_err(|err| sql_err("incoming_cob.query", err))?;
@@ -472,18 +474,22 @@ pub(crate) fn collect_cell_incidences(
     space_id: &Id,
     cell_id: &Id,
 ) -> Result<Vec<Id>> {
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(Vec::new());
+    };
+    let Some(c_pk) = cell_pk_opt(conn, cell_id)? else {
+        return Ok(Vec::new());
+    };
     let mut stmt = conn
         .prepare_cached(
-            "SELECT inc_id FROM hg_incidences WHERE space_id = ?1 AND from_cell_id = ?2
+            "SELECT inc_id FROM hg_incidences WHERE space_pk = ?1 AND from_pk = ?2
              UNION
-             SELECT inc_id FROM hg_incidences WHERE space_id = ?1 AND to_cell_id = ?2
-             ORDER BY inc_id",
+             SELECT inc_id FROM hg_incidences WHERE space_pk = ?1 AND to_pk = ?2
+             ORDER BY 1",
         )
         .map_err(|err| sql_err("cell_incs.prepare", err))?;
     let rows = stmt
-        .query_map(params![space_id.as_str(), cell_id.as_str()], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(params![sp_pk, c_pk], |row| row.get::<_, String>(0))
         .map_err(|err| sql_err("cell_incs.query", err))?;
     let mut out = Vec::new();
     for item in rows {
@@ -588,18 +594,21 @@ pub(crate) fn sync_space_has_undirected(
     undirected_recheck: bool,
 ) -> Result<()> {
     if undirected_recheck {
+        let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+            return Ok(());
+        };
         conn.prepare_cached(
             "UPDATE hg_spaces
              SET has_undirected = CASE
                  WHEN EXISTS (
                      SELECT 1 FROM hg_incidences
-                     WHERE space_id = ?1 AND orientation = 'undirected'
+                     WHERE space_pk = ?1 AND orientation = 'undirected'
                  ) THEN 1 ELSE 0
              END
-             WHERE space_id = ?1",
+             WHERE space_pk = ?1",
         )
         .map_err(|err| sql_err("sync_has_undirected.recheck.prepare", err))?
-        .execute(params![space_id.as_str()])
+        .execute(params![sp_pk])
         .map_err(|err| sql_err("sync_has_undirected.recheck.exec", err))?;
     } else if undirected_added {
         conn.prepare_cached("UPDATE hg_spaces SET has_undirected = 1 WHERE space_id = ?1")
@@ -611,17 +620,25 @@ pub(crate) fn sync_space_has_undirected(
 }
 
 pub(crate) fn clear_space_elements(conn: &Connection, space_id: &Id) -> Result<()> {
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(());
+    };
     for sql in [
         "DELETE FROM hg_complex_incidences WHERE space_id = ?1",
         "DELETE FROM hg_complex_cells WHERE space_id = ?1",
         "DELETE FROM hg_complexes WHERE space_id = ?1",
-        "DELETE FROM hg_incidences WHERE space_id = ?1",
-        "DELETE FROM hg_cell_boundaries WHERE space_id = ?1",
-        "DELETE FROM hg_cell_contexts WHERE space_id = ?1",
-        "DELETE FROM hg_cells WHERE space_id = ?1",
-        "UPDATE hg_spaces SET has_undirected = 0 WHERE space_id = ?1",
     ] {
         conn.execute(sql, params![space_id.as_str()])
+            .map_err(|err| sql_err("clear_space_elements", err))?;
+    }
+    for sql in [
+        "DELETE FROM hg_incidences WHERE space_pk = ?1",
+        "DELETE FROM hg_cell_boundaries WHERE space_pk = ?1",
+        "DELETE FROM hg_cell_contexts WHERE space_pk = ?1",
+        "DELETE FROM hg_cells WHERE space_pk = ?1",
+        "UPDATE hg_spaces SET has_undirected = 0 WHERE space_pk = ?1",
+    ] {
+        conn.execute(sql, params![sp_pk])
             .map_err(|err| sql_err("clear_space_elements", err))?;
     }
     Ok(())
@@ -634,10 +651,13 @@ pub(crate) fn preserve_space_only_contexts(
     let Some(row) = crate::read::get_space_row(conn, space_id)? else {
         return Ok(BTreeSet::new());
     };
-    let cell_ctxs: BTreeSet<Id> = load_ids(
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(row.space_only_contexts.into_iter().collect());
+    };
+    let cell_ctxs: BTreeSet<Id> = load_ids_i64(
         conn,
-        "SELECT DISTINCT context_id FROM hg_cell_contexts WHERE space_id = ?1",
-        space_id,
+        "SELECT DISTINCT context_id FROM hg_cell_contexts WHERE space_pk = ?1",
+        sp_pk,
     )?
     .into_iter()
     .collect();

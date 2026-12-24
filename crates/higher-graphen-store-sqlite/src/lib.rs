@@ -12,6 +12,8 @@ mod patch_ops;
 mod read;
 mod resolution;
 mod schema;
+mod schema_migrate;
+mod surrogate;
 
 use codec::sql_err;
 use higher_graphen_core::{CoreError, Id, Result};

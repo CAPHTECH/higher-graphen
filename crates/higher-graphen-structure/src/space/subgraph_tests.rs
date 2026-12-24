@@ -489,3 +489,100 @@ fn reports_articulation_bridges_and_bounded_two_seed_min_cut() {
     let rev_report = rev_store.analyze_subgraph(&rev_pair).expect("rev report");
     assert_eq!(rev_report.min_cut_cell_sets, vec![vec![id("mid")]]);
 }
+
+#[test]
+fn between_seeds_only_ignores_irrelevant_fanout_and_finds_exact_min_cut() {
+    let mut store = InMemorySpaceStore::new();
+    store
+        .insert_space(Space::new(id("space-st"), "ST Intersection"))
+        .expect("space");
+    for cid in ["z_src", "gate", "a_dst"] {
+        store
+            .insert_cell(Cell::new(id(cid), id("space-st"), 0, "node"))
+            .expect("cell");
+    }
+    store
+        .insert_incidence(Incidence::new(
+            id("e_sg"),
+            id("space-st"),
+            id("z_src"),
+            id("gate"),
+            "calls",
+            IncidenceOrientation::Directed,
+        ))
+        .expect("sg");
+    store
+        .insert_incidence(Incidence::new(
+            id("e_gd"),
+            id("space-st"),
+            id("gate"),
+            id("a_dst"),
+            "calls",
+            IncidenceOrientation::Directed,
+        ))
+        .expect("gd");
+    // Add 60 dead-end callees off `z_src` that would exhaust `max_cells = 16` without s-t pruning.
+    for i in 0..60 {
+        let dead = format!("dead_{i:02}");
+        store
+            .insert_cell(Cell::new(id(&dead), id("space-st"), 0, "node"))
+            .expect("dead cell");
+        store
+            .insert_incidence(Incidence::new(
+                id(&format!("e_dead_{i:02}")),
+                id("space-st"),
+                id("z_src"),
+                id(&dead),
+                "calls",
+                IncidenceOrientation::Directed,
+            ))
+            .expect("dead edge");
+    }
+
+    let query = SubgraphAnalyticsInput::new(id("space-st"))
+        .with_seed_cell_ids([id("z_src"), id("a_dst")])
+        .with_relation_type("calls")
+        .expect("rel")
+        .in_direction(TraversalDirection::Outgoing)
+        .with_max_cells(16)
+        .with_between_seeds_only(true);
+    let report = store.analyze_subgraph(&query).expect("st report");
+    assert!(!report.truncated, "expected exact s-t subgraph untruncated");
+    assert_eq!(report.impact_cone_cell_ids.len(), 3);
+    assert_eq!(report.min_cut_cell_sets, vec![vec![id("gate")]]);
+}
+
+#[test]
+fn between_seeds_only_reports_articulation_points_for_ordered_seeds() {
+    let mut fwd_store = InMemorySpaceStore::new();
+    fwd_store
+        .insert_space(Space::new(id("space-st-fwd"), "ST Fwd"))
+        .expect("space");
+    for cid in ["a_src", "m_gate", "z_dst"] {
+        fwd_store
+            .insert_cell(Cell::new(id(cid), id("space-st-fwd"), 0, "node"))
+            .expect("cell");
+    }
+    for (iid, f, t) in [("e1", "a_src", "m_gate"), ("e2", "m_gate", "z_dst")] {
+        fwd_store
+            .insert_incidence(Incidence::new(
+                id(iid),
+                id("space-st-fwd"),
+                id(f),
+                id(t),
+                "calls",
+                IncidenceOrientation::Directed,
+            ))
+            .expect("edge");
+    }
+    let fwd_q = SubgraphAnalyticsInput::new(id("space-st-fwd"))
+        .with_seed_cell_ids([id("a_src"), id("z_dst")])
+        .with_relation_type("calls")
+        .expect("rel")
+        .in_direction(TraversalDirection::Outgoing)
+        .with_max_cells(16)
+        .with_between_seeds_only(true);
+    let fwd_rep = fwd_store.analyze_subgraph(&fwd_q).expect("fwd report");
+    assert!(fwd_rep.articulation_cell_ids.contains(&id("m_gate")));
+    assert_eq!(fwd_rep.min_cut_cell_sets, vec![vec![id("m_gate")]]);
+}

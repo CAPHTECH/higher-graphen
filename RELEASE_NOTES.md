@@ -1,5 +1,31 @@
 # Release Notes
 
+## v0.12.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.12.0`. No consumer domain vocabulary.
+
+Highlights:
+
+- `higher-graphen-structure`:
+  - Added `SubgraphAnalyticsInput::between_seeds_only` (builder
+    `with_between_seeds_only`) backed by `subgraph_st.rs`: restricts two-seed
+    induced subgraphs to the exact `forward(s) ∩ backward(t)` path intersection
+    within `max_depth` before computing `min_cut_cell_sets`,
+    `articulation_cell_ids`, and `bridge_incidence_ids`, preventing unrelated
+    fan-out from exhausting `max_cells`.
+- `higher-graphen-store-sqlite`:
+  - Bumped `SQLITE_SCHEMA_VERSION` to `"3"` with internal integer surrogate
+    primary keys (`hg_spaces.space_pk`, `hg_cells.cell_pk`,
+    `hg_uris.uri_pk`, `hg_incidences.from_pk`/`to_pk`), partial indexes for
+    optional `uri_pk`/`label`/`undirected`, and automatic transactional
+    migration from Schema v1/v2 databases (`schema_migrate.rs`).
+  - Added bounded retry loops on `SQLITE_BUSY`/`SQLITE_LOCKED` during
+    `initialize_schema` and `PRAGMA journal_mode = WAL` so simultaneous
+    multi-process cold opens never fail with `set_journal_mode_wal`.
+
 ## v0.10.1 (`higher-graphen-store-sqlite`)
 
 Release scope:

@@ -122,3 +122,30 @@ fn open_initialized_store_succeeds_while_writer_holds_immediate_lock() {
     drop(writer);
     cleanup_db(&db_path);
 }
+
+#[test]
+fn twelve_threads_cold_open_wal_database_without_lock_errors() {
+    let db_path = temp_db_path("cold-open-12");
+    let thread_count = 12usize;
+    let barrier = Arc::new(Barrier::new(thread_count));
+    let mut handles = Vec::with_capacity(thread_count);
+
+    for _ in 0..thread_count {
+        let path = db_path.clone();
+        let start = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || -> higher_graphen_core::Result<()> {
+            start.wait();
+            let _store = SqliteSpaceStore::open(&path)?;
+            Ok(())
+        }));
+    }
+
+    for handle in handles {
+        handle
+            .join()
+            .expect("worker panicked")
+            .expect("cold open WAL retry must succeed");
+    }
+
+    cleanup_db(&db_path);
+}

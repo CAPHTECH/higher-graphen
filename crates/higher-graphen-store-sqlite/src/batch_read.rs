@@ -1,6 +1,7 @@
-//! Batch frontier incidence queries over SQLite using indexed `IN (...)` chunks.
+//! Batch frontier incidence queries over SQLite using integer surrogate `IN (...)` chunks.
 
 use crate::read::{build_rel_clause, collect_incidences, space_has_undirected, INC_SELECT};
+use crate::surrogate::{cell_pk_opt, space_pk_opt};
 use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{Incidence, IncidenceOrientation, TraversalDirection};
 use rusqlite::{types::Value, Connection};
@@ -28,11 +29,20 @@ pub(crate) fn incident_edges_batch(
         .iter()
         .map(|id| (id.clone(), Vec::new()))
         .collect();
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(out);
+    };
+    let mut resolved: Vec<(Id, i64)> = Vec::with_capacity(unique_ids.len());
+    for id in unique_ids {
+        if let Some(pk) = cell_pk_opt(conn, &id)? {
+            resolved.push((id, pk));
+        }
+    }
     let has_undirected = space_has_undirected(conn, space_id)?;
-    for chunk in unique_ids.chunks(BATCH_CHUNK_SIZE) {
+    for chunk in resolved.chunks(BATCH_CHUNK_SIZE) {
         query_chunk(
             conn,
-            space_id,
+            sp_pk,
             chunk,
             direction,
             relation_types,
@@ -45,33 +55,33 @@ pub(crate) fn incident_edges_batch(
 
 fn query_chunk(
     conn: &Connection,
-    space_id: &Id,
-    chunk: &[Id],
+    sp_pk: i64,
+    chunk: &[(Id, i64)],
     direction: TraversalDirection,
     relation_types: &[String],
     has_undirected: bool,
     out: &mut BTreeMap<Id, Vec<Incidence>>,
 ) -> Result<()> {
     let mut args = Vec::with_capacity(1 + chunk.len() + relation_types.len());
-    args.push(Value::Text(space_id.as_str().to_owned()));
+    args.push(Value::Integer(sp_pk));
     let in_placeholders = build_in_placeholders(chunk, &mut args);
     let rel_clause = build_rel_clause(relation_types, &mut args);
     let sql = build_batch_sql(direction, has_undirected, &in_placeholders, &rel_clause);
     let incidences = collect_incidences(conn, &sql, args)?;
-    let chunk_set: BTreeSet<&Id> = chunk.iter().collect();
+    let chunk_set: BTreeSet<&Id> = chunk.iter().map(|(id, _)| id).collect();
     for inc in incidences {
         distribute_incidence(inc, direction, &chunk_set, out);
     }
     Ok(())
 }
 
-fn build_in_placeholders(chunk: &[Id], args: &mut Vec<Value>) -> String {
+fn build_in_placeholders(chunk: &[(Id, i64)], args: &mut Vec<Value>) -> String {
     let start = args.len() + 1;
     let placeholders: Vec<String> = chunk
         .iter()
         .enumerate()
-        .map(|(offset, id)| {
-            args.push(Value::Text(id.as_str().to_owned()));
+        .map(|(offset, (_, pk))| {
+            args.push(Value::Integer(*pk));
             format!("?{}", start + offset)
         })
         .collect();
@@ -86,30 +96,30 @@ fn build_batch_sql(
 ) -> String {
     match (direction, has_undirected) {
         (TraversalDirection::Outgoing, false) => format!(
-            "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id IN ({in_placeholders}){rel_clause}
-             ORDER BY inc_id"
+            "{INC_SELECT} WHERE i.space_pk = ?1 AND i.from_pk IN ({in_placeholders}){rel_clause}
+             ORDER BY i.inc_id"
         ),
         (TraversalDirection::Incoming, false) => format!(
-            "{INC_SELECT} WHERE space_id = ?1 AND to_cell_id IN ({in_placeholders}){rel_clause}
-             ORDER BY inc_id"
+            "{INC_SELECT} WHERE i.space_pk = ?1 AND i.to_pk IN ({in_placeholders}){rel_clause}
+             ORDER BY i.inc_id"
         ),
         (TraversalDirection::Outgoing, true) => format!(
-            "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id IN ({in_placeholders}){rel_clause}
+            "{INC_SELECT} WHERE i.space_pk = ?1 AND i.from_pk IN ({in_placeholders}){rel_clause}
              UNION
-             {INC_SELECT} WHERE space_id = ?1 AND to_cell_id IN ({in_placeholders}) AND orientation = 'undirected'{rel_clause}
-             ORDER BY inc_id"
+             {INC_SELECT} WHERE i.space_pk = ?1 AND i.to_pk IN ({in_placeholders}) AND i.orientation = 'undirected'{rel_clause}
+             ORDER BY 1"
         ),
         (TraversalDirection::Incoming, true) => format!(
-            "{INC_SELECT} WHERE space_id = ?1 AND to_cell_id IN ({in_placeholders}){rel_clause}
+            "{INC_SELECT} WHERE i.space_pk = ?1 AND i.to_pk IN ({in_placeholders}){rel_clause}
              UNION
-             {INC_SELECT} WHERE space_id = ?1 AND from_cell_id IN ({in_placeholders}) AND orientation = 'undirected'{rel_clause}
-             ORDER BY inc_id"
+             {INC_SELECT} WHERE i.space_pk = ?1 AND i.from_pk IN ({in_placeholders}) AND i.orientation = 'undirected'{rel_clause}
+             ORDER BY 1"
         ),
         (TraversalDirection::Both, _) => format!(
-            "{INC_SELECT} WHERE space_id = ?1 AND from_cell_id IN ({in_placeholders}){rel_clause}
+            "{INC_SELECT} WHERE i.space_pk = ?1 AND i.from_pk IN ({in_placeholders}){rel_clause}
              UNION
-             {INC_SELECT} WHERE space_id = ?1 AND to_cell_id IN ({in_placeholders}){rel_clause}
-             ORDER BY inc_id"
+             {INC_SELECT} WHERE i.space_pk = ?1 AND i.to_pk IN ({in_placeholders}){rel_clause}
+             ORDER BY 1"
         ),
     }
 }

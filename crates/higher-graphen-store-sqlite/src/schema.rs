@@ -1,11 +1,13 @@
-//! SQLite DDL schema initialization and pragmas for `higher-graphen-store-sqlite`.
+//! SQLite DDL schema initialization, WAL retry, and pragmas for `higher-graphen-store-sqlite`.
 
 use crate::codec::sql_err;
+use crate::schema_migrate::migrate_to_v3;
 use higher_graphen_core::Result;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
+use std::time::Duration;
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
-pub const SQLITE_SCHEMA_VERSION: &str = "2";
+pub const SQLITE_SCHEMA_VERSION: &str = "3";
 
 const CONNECTION_PRAGMAS_SQL: &str = "
 PRAGMA busy_timeout = 15000;
@@ -13,28 +15,35 @@ PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 ";
 
-const DDL_SQL: &str = "
+pub(crate) const DDL_SQL: &str = "
 CREATE TABLE IF NOT EXISTS hg_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS hg_spaces (
-    space_id TEXT PRIMARY KEY,
+    space_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     description TEXT,
     space_only_contexts_json TEXT NOT NULL DEFAULT '[]',
     has_undirected INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS hg_uris (
+    uri_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+    uri TEXT UNIQUE NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS hg_cells (
-    cell_id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
+    cell_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+    cell_id TEXT UNIQUE NOT NULL,
+    space_pk INTEGER NOT NULL,
     dimension INTEGER NOT NULL,
     cell_type TEXT NOT NULL,
     label TEXT,
     source_kind TEXT,
-    source_uri TEXT,
+    uri_pk INTEGER,
     source_local_id TEXT,
     confidence REAL,
     provenance_json TEXT,
@@ -42,47 +51,46 @@ CREATE TABLE IF NOT EXISTS hg_cells (
     coboundary_json TEXT NOT NULL,
     contexts_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_hg_cells_space ON hg_cells(space_id);
-CREATE INDEX IF NOT EXISTS idx_hg_cells_space_type ON hg_cells(space_id, cell_type);
-CREATE INDEX IF NOT EXISTS idx_hg_cells_space_dim ON hg_cells(space_id, dimension);
-CREATE INDEX IF NOT EXISTS idx_hg_cells_space_uri ON hg_cells(space_id, source_uri);
-CREATE INDEX IF NOT EXISTS idx_hg_cells_space_label ON hg_cells(space_id, label);
+CREATE INDEX IF NOT EXISTS idx_hg_cells_space_type ON hg_cells(space_pk, cell_type);
+CREATE INDEX IF NOT EXISTS idx_hg_cells_space_dim ON hg_cells(space_pk, dimension);
+CREATE INDEX IF NOT EXISTS idx_hg_cells_space_uri ON hg_cells(space_pk, uri_pk) WHERE uri_pk IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_hg_cells_space_label ON hg_cells(space_pk, label) WHERE label IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS hg_cell_contexts (
-    space_id TEXT NOT NULL,
-    cell_id TEXT NOT NULL,
+    space_pk INTEGER NOT NULL,
+    cell_pk INTEGER NOT NULL,
     context_id TEXT NOT NULL,
-    PRIMARY KEY (cell_id, context_id)
+    PRIMARY KEY (cell_pk, context_id)
 );
-CREATE INDEX IF NOT EXISTS idx_hg_cell_ctx_space ON hg_cell_contexts(space_id, context_id);
+CREATE INDEX IF NOT EXISTS idx_hg_cell_ctx_space ON hg_cell_contexts(space_pk, context_id);
 
 CREATE TABLE IF NOT EXISTS hg_cell_boundaries (
-    space_id TEXT NOT NULL,
-    cell_id TEXT NOT NULL,
+    space_pk INTEGER NOT NULL,
+    cell_pk INTEGER NOT NULL,
     boundary_cell_id TEXT NOT NULL,
-    PRIMARY KEY (cell_id, boundary_cell_id)
+    PRIMARY KEY (cell_pk, boundary_cell_id)
 );
-CREATE INDEX IF NOT EXISTS idx_hg_cell_bnd_target ON hg_cell_boundaries(space_id, boundary_cell_id);
+CREATE INDEX IF NOT EXISTS idx_hg_cell_bnd_target ON hg_cell_boundaries(space_pk, boundary_cell_id);
 
 CREATE TABLE IF NOT EXISTS hg_incidences (
     inc_id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    from_cell_id TEXT NOT NULL,
-    to_cell_id TEXT NOT NULL,
+    space_pk INTEGER NOT NULL,
+    from_pk INTEGER NOT NULL,
+    to_pk INTEGER NOT NULL,
     relation_type TEXT NOT NULL,
     orientation TEXT NOT NULL,
     weight REAL,
     source_kind TEXT,
-    source_uri TEXT,
+    uri_pk INTEGER,
     source_local_id TEXT,
     confidence REAL,
     provenance_json TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_hg_inc_from ON hg_incidences(space_id, from_cell_id, relation_type, inc_id);
-CREATE INDEX IF NOT EXISTS idx_hg_inc_to ON hg_incidences(space_id, to_cell_id, relation_type, inc_id);
-CREATE INDEX IF NOT EXISTS idx_hg_inc_space_rel ON hg_incidences(space_id, relation_type, inc_id);
-CREATE INDEX IF NOT EXISTS idx_hg_inc_space_uri ON hg_incidences(space_id, source_uri);
-CREATE INDEX IF NOT EXISTS idx_hg_inc_space_orient ON hg_incidences(space_id, orientation);
+CREATE INDEX IF NOT EXISTS idx_hg_inc_from ON hg_incidences(space_pk, from_pk, relation_type, inc_id);
+CREATE INDEX IF NOT EXISTS idx_hg_inc_to ON hg_incidences(space_pk, to_pk, relation_type, inc_id);
+CREATE INDEX IF NOT EXISTS idx_hg_inc_space_rel ON hg_incidences(space_pk, relation_type, inc_id);
+CREATE INDEX IF NOT EXISTS idx_hg_inc_space_uri ON hg_incidences(space_pk, uri_pk) WHERE uri_pk IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_hg_inc_space_orient ON hg_incidences(space_pk, orientation) WHERE orientation = 'undirected';
 
 CREATE TABLE IF NOT EXISTS hg_complexes (
     complex_id TEXT PRIMARY KEY,
@@ -129,9 +137,12 @@ CREATE INDEX IF NOT EXISTS idx_hg_res_space_rel
     ON hg_accepted_resolutions(space_id, relation_type, resolution_key);
 ";
 
+const WAL_RETRY_ATTEMPTS: usize = 30;
+
 pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
-    conn.execute_batch(CONNECTION_PRAGMAS_SQL)
-        .map_err(|err| sql_err("connection_pragmas", err))?;
+    retry_busy("connection_pragmas", || {
+        conn.execute_batch(CONNECTION_PRAGMAS_SQL)
+    })?;
     if current_schema_version(conn)?.as_deref() == Some(SQLITE_SCHEMA_VERSION) {
         return Ok(());
     }
@@ -144,9 +155,7 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
             .map_err(|err| sql_err("initialize_schema.commit", err))?;
         return Ok(());
     }
-    tx.execute_batch(DDL_SQL)
-        .map_err(|err| sql_err("initialize_schema", err))?;
-    migrate_legacy_columns(&tx)?;
+    migrate_to_v3(&tx)?;
     tx.execute(
         "INSERT INTO hg_meta (key, value) VALUES ('hg_sqlite_schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -158,72 +167,83 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-fn ensure_wal_mode(conn: &Connection) -> Result<()> {
-    let mode: String = conn
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .map_err(|err| sql_err("query_journal_mode", err))?;
-    let lower = mode.to_ascii_lowercase();
-    if lower != "wal" && lower != "memory" {
-        conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(|err| sql_err("set_journal_mode_wal", err))?;
+fn is_busy_or_locked(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(e.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+fn retry_busy<T>(op: &str, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+    let mut attempt = 0usize;
+    loop {
+        match f() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_busy_or_locked(&err) && attempt < WAL_RETRY_ATTEMPTS => {
+                attempt += 1;
+                let sleep_ms = (5 * attempt.min(10)) as u64;
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+            Err(err) => return Err(sql_err(op, err)),
+        }
     }
-    Ok(())
+}
+
+fn ensure_wal_mode(conn: &Connection) -> Result<()> {
+    let mut attempt = 0usize;
+    loop {
+        let mode_res: rusqlite::Result<String> =
+            conn.query_row("PRAGMA journal_mode", [], |row| row.get(0));
+        let mode = match mode_res {
+            Ok(m) => m,
+            Err(err) if is_busy_or_locked(&err) && attempt < WAL_RETRY_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis((5 * attempt.min(10)) as u64));
+                continue;
+            }
+            Err(err) => return Err(sql_err("query_journal_mode", err)),
+        };
+        let lower = mode.to_ascii_lowercase();
+        if lower == "wal" || lower == "memory" {
+            return Ok(());
+        }
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => return Ok(()),
+            Err(err) if is_busy_or_locked(&err) && attempt < WAL_RETRY_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis((5 * attempt.min(10)) as u64));
+            }
+            Err(err) => return Err(sql_err("set_journal_mode_wal", err)),
+        }
+    }
 }
 
 fn current_schema_version(conn: &Connection) -> Result<Option<String>> {
-    let has_meta: Option<i64> = conn
-        .query_row(
+    let has_meta: Option<i64> = retry_busy("check_hg_meta", || {
+        conn.query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hg_meta'",
             [],
             |row| row.get(0),
         )
         .optional()
-        .map_err(|err| sql_err("check_hg_meta", err))?;
+    })?;
     if has_meta.is_none() {
         return Ok(None);
     }
-    conn.query_row(
-        "SELECT value FROM hg_meta WHERE key = 'hg_sqlite_schema_version'",
-        [],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|err| sql_err("query_schema_version", err))
+    retry_busy("query_schema_version", || {
+        conn.query_row(
+            "SELECT value FROM hg_meta WHERE key = 'hg_sqlite_schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+    })
 }
 
-fn migrate_legacy_columns(conn: &Connection) -> Result<()> {
-    if !table_has_column(conn, "hg_cells", "source_kind")? {
-        conn.execute("ALTER TABLE hg_cells ADD COLUMN source_kind TEXT", [])
-            .map_err(|err| sql_err("migrate_cells_source_kind", err))?;
-    }
-    if !table_has_column(conn, "hg_incidences", "source_kind")? {
-        conn.execute("ALTER TABLE hg_incidences ADD COLUMN source_kind TEXT", [])
-            .map_err(|err| sql_err("migrate_incidences_source_kind", err))?;
-    }
-    if !table_has_column(conn, "hg_spaces", "has_undirected")? {
-        conn.execute(
-            "ALTER TABLE hg_spaces ADD COLUMN has_undirected INTEGER NOT NULL DEFAULT 0",
-            [],
-        )
-        .map_err(|err| sql_err("migrate_spaces_has_undirected", err))?;
-        conn.execute(
-            "UPDATE hg_spaces
-             SET has_undirected = 1
-             WHERE EXISTS (
-                 SELECT 1 FROM hg_incidences
-                 WHERE hg_incidences.space_id = hg_spaces.space_id
-                   AND hg_incidences.orientation = 'undirected'
-             )",
-            [],
-        )
-        .map_err(|err| sql_err("backfill_spaces_has_undirected", err))?;
-    }
-    Ok(())
-}
-
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+pub(crate) fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let sql = format!("PRAGMA table_info({table})");
     let mut stmt = conn
         .prepare(&sql)

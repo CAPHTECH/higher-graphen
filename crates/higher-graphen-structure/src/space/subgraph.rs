@@ -1,5 +1,8 @@
 //! Bounded local-subgraph analytics over any [`SpaceReader`].
 
+#[path = "subgraph_st.rs"]
+mod st;
+
 use super::graph_analytics::{
     articulation_cells, bounded_min_cut_cell_sets, bridge_incidences, dominator_candidates,
     require_analytics_seed, require_analytics_space, required_text, unique_ids, unique_texts,
@@ -40,6 +43,10 @@ pub struct SubgraphAnalyticsInput {
     /// Optional context IDs admitted and ranked ahead of non-preferred neighbors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preferred_context_ids: Vec<Id>,
+    /// When `true` and `seed_cell_ids.len() == 2`, restricts the induced subgraph
+    /// to cells lying on directed paths between the two seeds (`forward(s) ∩ backward(t)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub between_seeds_only: bool,
 }
 
 impl SubgraphAnalyticsInput {
@@ -56,6 +63,7 @@ impl SubgraphAnalyticsInput {
             summary_limit: None,
             excluded_cell_types: Vec::new(),
             preferred_context_ids: Vec::new(),
+            between_seeds_only: false,
         }
     }
 
@@ -118,6 +126,13 @@ impl SubgraphAnalyticsInput {
         self
     }
 
+    /// Returns this input configured to intersect forward/backward reachability between two seeds.
+    #[must_use]
+    pub fn with_between_seeds_only(mut self, enabled: bool) -> Self {
+        self.between_seeds_only = enabled;
+        self
+    }
+
     fn validate(&mut self) -> Result<()> {
         self.seed_cell_ids = unique_ids(std::mem::take(&mut self.seed_cell_ids));
         self.relation_types = self
@@ -161,6 +176,8 @@ impl<'de> Deserialize<'de> for SubgraphAnalyticsInput {
             excluded_cell_types: Vec<String>,
             #[serde(default)]
             preferred_context_ids: Vec<Id>,
+            #[serde(default)]
+            between_seeds_only: bool,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -174,6 +191,7 @@ impl<'de> Deserialize<'de> for SubgraphAnalyticsInput {
             summary_limit: wire.summary_limit,
             excluded_cell_types: wire.excluded_cell_types,
             preferred_context_ids: wire.preferred_context_ids,
+            between_seeds_only: wire.between_seeds_only,
         };
         input.validate().map_err(serde::de::Error::custom)?;
         Ok(input)
@@ -230,6 +248,9 @@ pub fn analyze_subgraph_in<S: SpaceReader + ?Sized>(
     }
     if input.seed_cell_ids.is_empty() {
         return Ok(empty_report(input));
+    }
+    if input.between_seeds_only && input.seed_cell_ids.len() == 2 {
+        return st::analyze_between_seeds(store, &input);
     }
 
     let mut expansion = SubgraphExpansion::new(store, &input);
