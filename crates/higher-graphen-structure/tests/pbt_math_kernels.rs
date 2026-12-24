@@ -57,6 +57,35 @@ fn build_mdl_store(n: usize, edges: &[(usize, usize)]) -> (InMemorySpaceStore, I
     (store, sp)
 }
 
+fn expected_dowker_simplices(ctx: &FormalContext) -> (usize, usize) {
+    let objs = &ctx.objects;
+    let attrs: Vec<&BTreeSet<Id>> = objs.iter().map(|o| &ctx.incidences[o]).collect();
+    let mut edge_count = 0usize;
+    let mut tri_count = 0usize;
+    for i in 0..attrs.len() {
+        for j in (i + 1)..attrs.len() {
+            if !attrs[i].is_disjoint(attrs[j]) {
+                edge_count += 1;
+                tri_count += count_shared_triples(&attrs, i, j);
+            }
+        }
+    }
+    (edge_count, tri_count)
+}
+
+fn count_shared_triples(attrs: &[&BTreeSet<Id>], i: usize, j: usize) -> usize {
+    let mut tris = 0usize;
+    for k in (j + 1)..attrs.len() {
+        let shares_all = attrs[i]
+            .iter()
+            .any(|x| attrs[j].contains(x) && attrs[k].contains(x));
+        if shares_all {
+            tris += 1;
+        }
+    }
+    tris
+}
+
 fn reconstruct_mdl_edges(
     rep: &higher_graphen_structure::space::MdlSummaryReport,
 ) -> BTreeSet<(Id, Id)> {
@@ -170,7 +199,6 @@ proptest! {
         for (a, b) in unions {
             eg.union(leaves[a], leaves[b]);
         }
-        eg.rebuild();
         let classes_once = eg.equivalence_classes();
         eg.rebuild();
         let classes_twice = eg.equivalence_classes();
@@ -197,12 +225,15 @@ proptest! {
                 .insert(id(&format!("a{a}")));
         }
         let ctx = FormalContext::new(inc);
+        let (exp_edges, exp_tris) = expected_dowker_simplices(&ctx);
         let rep = analyze_dowker_complex(&DowkerInput {
             context: ctx,
             max_objects: 16,
             max_simplices: 64,
         })
         .expect("dowker");
+        prop_assert_eq!(rep.edge_count, exp_edges);
+        prop_assert_eq!(rep.triangle_count, exp_tris);
         let simplex_euler =
             rep.vertex_count as i64 - rep.edge_count as i64 + rep.triangle_count as i64;
         let betti_euler = rep.betti_0 as i64 - rep.betti_1 as i64 + rep.betti_2 as i64;

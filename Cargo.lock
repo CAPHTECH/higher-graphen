@@ -230,13 +230,13 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-architecture-smoke"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "casegraphen",
- "higher-graphen-core 0.14.0",
- "higher-graphen-reasoning 0.14.0",
+ "higher-graphen-core 0.14.1",
+ "higher-graphen-reasoning 0.14.1",
  "higher-graphen-runtime",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-structure 0.14.1",
  "serde",
  "serde_json",
 ]
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-core"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -260,27 +260,27 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-evidence"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
+ "higher-graphen-core 0.14.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "higher-graphen-feed-example"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
+ "higher-graphen-core 0.14.1",
  "higher-graphen-runtime",
  "serde_json",
 ]
 
 [[package]]
 name = "higher-graphen-interpretation"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
+ "higher-graphen-core 0.14.1",
  "serde",
  "serde_json",
 ]
@@ -298,10 +298,10 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-projection"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-core 0.14.1",
+ "higher-graphen-structure 0.14.1",
  "serde",
  "serde_json",
 ]
@@ -320,11 +320,11 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-reasoning"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
- "higher-graphen-projection 0.14.0",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-core 0.14.1",
+ "higher-graphen-projection 0.14.1",
+ "higher-graphen-structure 0.14.1",
  "proptest",
  "serde",
  "serde_json",
@@ -332,24 +332,24 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-runtime"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
+ "higher-graphen-core 0.14.1",
  "higher-graphen-interpretation",
- "higher-graphen-projection 0.14.0",
- "higher-graphen-reasoning 0.14.0",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-projection 0.14.1",
+ "higher-graphen-reasoning 0.14.1",
+ "higher-graphen-structure 0.14.1",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "higher-graphen-store-sqlite"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
- "higher-graphen-reasoning 0.14.0",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-core 0.14.1",
+ "higher-graphen-reasoning 0.14.1",
+ "higher-graphen-structure 0.14.1",
  "rusqlite",
  "serde",
  "serde_json",
@@ -367,9 +367,9 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-structure"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
+ "higher-graphen-core 0.14.1",
  "proptest",
  "serde",
  "serde_json",
@@ -377,13 +377,13 @@ dependencies = [
 
 [[package]]
 name = "highergraphen-cli"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
- "higher-graphen-core 0.14.0",
- "higher-graphen-projection 0.14.0",
- "higher-graphen-reasoning 0.14.0",
+ "higher-graphen-core 0.14.1",
+ "higher-graphen-projection 0.14.1",
+ "higher-graphen-reasoning 0.14.1",
  "higher-graphen-runtime",
- "higher-graphen-structure 0.14.0",
+ "higher-graphen-structure 0.14.1",
  "serde",
  "serde_json",
  "syn 2.0.117",
