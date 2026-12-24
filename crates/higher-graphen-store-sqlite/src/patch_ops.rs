@@ -1,53 +1,154 @@
-//! Low-level SQLite write primitives and touch-tracked diffing for `SpacePatch`.
+//! Low-level SQLite write primitives and in-memory touch-tracked diffing for `SpacePatch`.
 
 use crate::codec::{encode_orientation, encode_provenance, malformed, sql_err, to_json};
 use crate::read::{get_cell, get_complex, get_incidence, load_ids};
 use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{Cell, Complex, Dimension, Incidence, SpacePatchReceipt};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
+struct EntityTracker<V> {
+    empty_table: bool,
+    before: BTreeMap<Id, Option<V>>,
+    after: BTreeMap<Id, Option<V>>,
+}
+
+impl<V: Clone + PartialEq> EntityTracker<V> {
+    fn new(empty_table: bool) -> Self {
+        Self {
+            empty_table,
+            before: BTreeMap::new(),
+            after: BTreeMap::new(),
+        }
+    }
+
+    fn touch(&mut self, id: &Id, load: impl FnOnce(&Id) -> Result<Option<V>>) -> Result<Option<V>> {
+        if let Some(current) = self.after.get(id) {
+            return Ok(current.clone());
+        }
+        let prev = if self.empty_table { None } else { load(id)? };
+        self.before
+            .entry(id.clone())
+            .or_insert_with(|| prev.clone());
+        Ok(prev)
+    }
+
+    fn record_after(&mut self, id: Id, value: Option<V>) {
+        self.after.insert(id, value);
+    }
+
+    fn into_diff(self) -> (Vec<Id>, Vec<Id>, Vec<Id>) {
+        let mut added = Vec::new();
+        let mut updated = Vec::new();
+        let mut removed = Vec::new();
+        for (id, before) in self.before {
+            let after = self
+                .after
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| before.clone());
+            match (before, after) {
+                (None, Some(_)) => added.push(id),
+                (Some(prev), Some(next)) if prev != next => updated.push(id),
+                (Some(_), None) => removed.push(id),
+                _ => {}
+            }
+        }
+        (added, updated, removed)
+    }
+}
+
 pub(crate) struct PatchTracker {
-    cells: BTreeMap<Id, Option<Cell>>,
-    incidences: BTreeMap<Id, Option<Incidence>>,
-    complexes: BTreeMap<Id, Option<Complex>>,
+    cells: EntityTracker<Cell>,
+    incidences: EntityTracker<Incidence>,
+    complexes: EntityTracker<Complex>,
+    cell_spaces: BTreeMap<Id, Id>,
 }
 
 impl PatchTracker {
-    pub(crate) fn touch_cell(&mut self, conn: &Connection, id: &Id) -> Result<()> {
-        if !self.cells.contains_key(id) {
-            self.cells.insert(id.clone(), get_cell(conn, id)?);
-        }
-        Ok(())
+    pub(crate) fn for_connection(conn: &Connection) -> Result<Self> {
+        Ok(Self {
+            cells: EntityTracker::new(table_is_empty(conn, "SELECT 1 FROM hg_cells LIMIT 1")?),
+            incidences: EntityTracker::new(table_is_empty(
+                conn,
+                "SELECT 1 FROM hg_incidences LIMIT 1",
+            )?),
+            complexes: EntityTracker::new(table_is_empty(
+                conn,
+                "SELECT 1 FROM hg_complexes LIMIT 1",
+            )?),
+            cell_spaces: BTreeMap::new(),
+        })
     }
 
-    pub(crate) fn touch_incidence(&mut self, conn: &Connection, id: &Id) -> Result<()> {
-        if !self.incidences.contains_key(id) {
-            self.incidences.insert(id.clone(), get_incidence(conn, id)?);
-        }
-        Ok(())
+    pub(crate) fn touch_cell(&mut self, conn: &Connection, id: &Id) -> Result<Option<Cell>> {
+        self.cells.touch(id, |cid| get_cell(conn, cid))
     }
 
-    pub(crate) fn touch_complex(&mut self, conn: &Connection, id: &Id) -> Result<()> {
-        if !self.complexes.contains_key(id) {
-            self.complexes.insert(id.clone(), get_complex(conn, id)?);
-        }
-        Ok(())
+    pub(crate) fn record_cell_written(&mut self, cell: Cell) {
+        self.cell_spaces
+            .insert(cell.id.clone(), cell.space_id.clone());
+        self.cells.record_after(cell.id.clone(), Some(cell));
     }
 
-    pub(crate) fn into_receipt(
-        self,
+    pub(crate) fn record_cell_removed(&mut self, id: &Id) {
+        self.cell_spaces.remove(id);
+        self.cells.record_after(id.clone(), None);
+    }
+
+    pub(crate) fn touch_incidence(
+        &mut self,
         conn: &Connection,
-        space_id: &Id,
-    ) -> Result<SpacePatchReceipt> {
-        let (added_cell_ids, updated_cell_ids, removed_cell_ids) =
-            diff_tracked(self.cells, |id| get_cell(conn, id))?;
+        id: &Id,
+    ) -> Result<Option<Incidence>> {
+        self.incidences.touch(id, |iid| get_incidence(conn, iid))
+    }
+
+    pub(crate) fn record_incidence_written(&mut self, inc: Incidence) {
+        self.incidences.record_after(inc.id.clone(), Some(inc));
+    }
+
+    pub(crate) fn record_incidence_removed(&mut self, id: &Id) {
+        self.incidences.record_after(id.clone(), None);
+    }
+
+    pub(crate) fn touch_complex(&mut self, conn: &Connection, id: &Id) -> Result<Option<Complex>> {
+        self.complexes.touch(id, |cx_id| get_complex(conn, cx_id))
+    }
+
+    pub(crate) fn record_complex_written(&mut self, cx: Complex) {
+        self.complexes.record_after(cx.id.clone(), Some(cx));
+    }
+
+    pub(crate) fn record_complex_removed(&mut self, id: &Id) {
+        self.complexes.record_after(id.clone(), None);
+    }
+
+    pub(crate) fn require_cell_space(
+        &mut self,
+        conn: &Connection,
+        field: &str,
+        cell_id: &Id,
+        expected_space_id: &Id,
+    ) -> Result<()> {
+        let actual = if let Some(cached) = self.cell_spaces.get(cell_id) {
+            cached.clone()
+        } else {
+            let loaded = lookup_cell_space(conn, field, cell_id)?;
+            self.cell_spaces.insert(cell_id.clone(), loaded.clone());
+            loaded
+        };
+        ensure_same_space(field, cell_id, &actual, expected_space_id)
+    }
+
+    pub(crate) fn into_receipt(self, space_id: &Id) -> SpacePatchReceipt {
+        let (added_cell_ids, updated_cell_ids, removed_cell_ids) = self.cells.into_diff();
         let (added_incidence_ids, updated_incidence_ids, removed_incidence_ids) =
-            diff_tracked(self.incidences, |id| get_incidence(conn, id))?;
+            self.incidences.into_diff();
         let (added_complex_ids, updated_complex_ids, removed_complex_ids) =
-            diff_tracked(self.complexes, |id| get_complex(conn, id))?;
-        Ok(SpacePatchReceipt {
+            self.complexes.into_diff();
+        SpacePatchReceipt {
             space_id: space_id.clone(),
             added_cell_ids,
             updated_cell_ids,
@@ -58,30 +159,35 @@ impl PatchTracker {
             added_complex_ids,
             updated_complex_ids,
             removed_complex_ids,
-        })
-    }
-}
-
-fn diff_tracked<V: PartialEq>(
-    tracked: BTreeMap<Id, Option<V>>,
-    mut load_after: impl FnMut(&Id) -> Result<Option<V>>,
-) -> Result<(Vec<Id>, Vec<Id>, Vec<Id>)> {
-    let mut added = Vec::new();
-    let mut updated = Vec::new();
-    let mut removed = Vec::new();
-    for (id, before) in tracked {
-        let after = load_after(&id)?;
-        match (before, after) {
-            (None, Some(_)) => added.push(id),
-            (Some(prev), Some(next)) if prev != next => updated.push(id),
-            (Some(_), None) => removed.push(id),
-            _ => {}
         }
     }
-    Ok((added, updated, removed))
 }
 
-pub(crate) fn write_cell(conn: &Connection, cell: &Cell) -> Result<()> {
+fn table_is_empty(conn: &Connection, sql: &str) -> Result<bool> {
+    let row: Option<i64> = conn
+        .query_row(sql, [], |r| r.get(0))
+        .optional()
+        .map_err(|err| sql_err("table_is_empty", err))?;
+    Ok(row.is_none())
+}
+
+fn lookup_cell_space(conn: &Connection, field: &str, cell_id: &Id) -> Result<Id> {
+    let raw: Option<String> = conn
+        .prepare_cached("SELECT space_id FROM hg_cells WHERE cell_id = ?1")
+        .map_err(|err| sql_err("lookup_cell_space.prepare", err))?
+        .query_row(params![cell_id.as_str()], |row| row.get(0))
+        .optional()
+        .map_err(|err| sql_err("lookup_cell_space.query", err))?;
+    let Some(space_id) = raw else {
+        return Err(malformed(
+            field,
+            format!("identifier {cell_id} does not exist in the store"),
+        ));
+    };
+    Id::new(space_id)
+}
+
+pub(crate) fn write_cell(conn: &Connection, cell: &Cell, is_new: bool) -> Result<()> {
     let (uri, local_id, conf, prov_json) = encode_provenance(cell.provenance.as_ref())?;
     let bnd_json = to_json("encode_cell.boundary", &cell.boundary)?;
     let cob_json = to_json("encode_cell.coboundary", &cell.coboundary)?;
@@ -119,46 +225,53 @@ pub(crate) fn write_cell(conn: &Connection, cell: &Cell) -> Result<()> {
         ctx_json,
     ])
     .map_err(|err| sql_err("write_cell.exec", err))?;
-    sync_cell_aux_tables(conn, cell)
+    sync_cell_aux_tables(conn, cell, is_new)
 }
 
-fn sync_cell_aux_tables(conn: &Connection, cell: &Cell) -> Result<()> {
-    conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_id = ?1")
-        .map_err(|err| sql_err("clear_cell_ctx.prepare", err))?
-        .execute(params![cell.id.as_str()])
-        .map_err(|err| sql_err("clear_cell_ctx.exec", err))?;
-    let mut ins_ctx = conn
-        .prepare_cached(
-            "INSERT INTO hg_cell_contexts (space_id, cell_id, context_id) VALUES (?1, ?2, ?3)",
-        )
-        .map_err(|err| sql_err("ins_cell_ctx.prepare", err))?;
-    for ctx_id in &cell.context_ids {
-        ins_ctx
-            .execute(params![
-                cell.space_id.as_str(),
-                cell.id.as_str(),
-                ctx_id.as_str()
-            ])
-            .map_err(|err| sql_err("ins_cell_ctx.exec", err))?;
+fn sync_cell_aux_tables(conn: &Connection, cell: &Cell, is_new: bool) -> Result<()> {
+    if !is_new {
+        conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_id = ?1")
+            .map_err(|err| sql_err("clear_cell_ctx.prepare", err))?
+            .execute(params![cell.id.as_str()])
+            .map_err(|err| sql_err("clear_cell_ctx.exec", err))?;
     }
-
-    conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_id = ?1")
-        .map_err(|err| sql_err("clear_cell_bnd.prepare", err))?
-        .execute(params![cell.id.as_str()])
-        .map_err(|err| sql_err("clear_cell_bnd.exec", err))?;
-    let mut ins_bnd = conn
-        .prepare_cached(
-            "INSERT INTO hg_cell_boundaries (space_id, cell_id, boundary_cell_id) VALUES (?1, ?2, ?3)",
-        )
-        .map_err(|err| sql_err("ins_cell_bnd.prepare", err))?;
-    for bnd_id in &cell.boundary {
-        ins_bnd
-            .execute(params![
-                cell.space_id.as_str(),
-                cell.id.as_str(),
-                bnd_id.as_str()
-            ])
-            .map_err(|err| sql_err("ins_cell_bnd.exec", err))?;
+    if !cell.context_ids.is_empty() {
+        let mut ins_ctx = conn
+            .prepare_cached(
+                "INSERT INTO hg_cell_contexts (space_id, cell_id, context_id) VALUES (?1, ?2, ?3)",
+            )
+            .map_err(|err| sql_err("ins_cell_ctx.prepare", err))?;
+        for ctx_id in &cell.context_ids {
+            ins_ctx
+                .execute(params![
+                    cell.space_id.as_str(),
+                    cell.id.as_str(),
+                    ctx_id.as_str()
+                ])
+                .map_err(|err| sql_err("ins_cell_ctx.exec", err))?;
+        }
+    }
+    if !is_new {
+        conn.prepare_cached("DELETE FROM hg_cell_boundaries WHERE cell_id = ?1")
+            .map_err(|err| sql_err("clear_cell_bnd.prepare", err))?
+            .execute(params![cell.id.as_str()])
+            .map_err(|err| sql_err("clear_cell_bnd.exec", err))?;
+    }
+    if !cell.boundary.is_empty() {
+        let mut ins_bnd = conn
+            .prepare_cached(
+                "INSERT INTO hg_cell_boundaries (space_id, cell_id, boundary_cell_id) VALUES (?1, ?2, ?3)",
+            )
+            .map_err(|err| sql_err("ins_cell_bnd.prepare", err))?;
+        for bnd_id in &cell.boundary {
+            ins_bnd
+                .execute(params![
+                    cell.space_id.as_str(),
+                    cell.id.as_str(),
+                    bnd_id.as_str()
+                ])
+                .map_err(|err| sql_err("ins_cell_bnd.exec", err))?;
+        }
     }
     Ok(())
 }
@@ -433,17 +546,8 @@ pub(crate) fn require_cell_in_space(
             format!("identifier {cell_id} does not exist in the store"),
         )
     })?;
-    if &cell.space_id == space_id {
-        Ok(cell)
-    } else {
-        Err(malformed(
-            field,
-            format!(
-                "identifier {cell_id} belongs to space {}, expected {space_id}",
-                cell.space_id
-            ),
-        ))
-    }
+    ensure_same_space(field, cell_id, &cell.space_id, space_id)?;
+    Ok(cell)
 }
 
 pub(crate) fn ensure_same_space(field: &str, id: &Id, actual: &Id, expected: &Id) -> Result<()> {

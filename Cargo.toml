@@ -31,7 +31,7 @@ higher-graphen-structure = { version = "0.9.0", path = "crates/higher-graphen-st
 higher-graphen-projection = { version = "0.9.0", path = "crates/higher-graphen-projection" }
 higher-graphen-evidence = { version = "0.9.0", path = "crates/higher-graphen-evidence" }
 higher-graphen-reasoning = { version = "0.9.0", path = "crates/higher-graphen-reasoning" }
-higher-graphen-store-sqlite = { version = "0.9.0", path = "crates/higher-graphen-store-sqlite" }
+higher-graphen-store-sqlite = { version = "0.9.1", path = "crates/higher-graphen-store-sqlite" }
 higher-graphen-interpretation = { version = "0.9.0", path = "crates/higher-graphen-interpretation" }
 higher-graphen-runtime = { version = "0.9.0", path = "crates/higher-graphen-runtime" }
 serde = { version = "1", features = ["derive"] }

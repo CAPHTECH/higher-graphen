@@ -7,9 +7,7 @@ use crate::patch_ops::{
     delete_incidence, ensure_same_space, preserve_space_only_contexts, recompute_complex_max_dim,
     require_cell_in_space, write_cell, write_complex, write_incidence, PatchTracker,
 };
-use crate::read::{
-    get_cell, get_complex, get_incidence, get_meta, get_space_row, require_space_exists,
-};
+use crate::read::{get_cell, get_meta, get_space_row, require_space_exists};
 use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{
     Cell, Complex, ComplexType, DanglingPolicy, Dimension, Incidence, Space, SpacePatch,
@@ -118,7 +116,7 @@ fn ensure_empty(field: &str, ids: &[Id]) -> Result<()> {
 fn apply_patch_conn(conn: &Connection, patch: SpacePatch) -> Result<SpacePatchReceipt> {
     require_space_exists(conn, &patch.space_id)?;
     let space_only = preserve_space_only_contexts(conn, &patch.space_id)?;
-    let mut tracker = PatchTracker::default();
+    let mut tracker = PatchTracker::for_connection(conn)?;
     let mut touched_cells = BTreeSet::new();
     for op in patch.operations {
         apply_op(
@@ -137,7 +135,7 @@ fn apply_patch_conn(conn: &Connection, patch: SpacePatch) -> Result<SpacePatchRe
     )
     .map_err(|err| sql_err("update_space_only_contexts", err))?;
     verify_touched_cells(conn, &patch.space_id, &touched_cells)?;
-    tracker.into_receipt(conn, &patch.space_id)
+    Ok(tracker.into_receipt(&patch.space_id))
 }
 
 fn apply_op(
@@ -183,24 +181,57 @@ fn apply_upsert_cell(
     cell.coboundary = unique_ids(cell.coboundary);
     cell.context_ids = unique_ids(cell.context_ids);
 
-    tracker.touch_cell(conn, &cell.id)?;
-    let incoming_cob = if let Some(prev) = get_cell(conn, &cell.id)? {
-        ensure_same_space("cell_id", &cell.id, &prev.space_id, space_id)?;
-        detach_boundary_inverses(conn, &prev, tracker, touched_cells)?;
-        collect_incoming_coboundary(conn, space_id, &cell.id)?
-    } else {
-        Vec::new()
+    let prev = tracker.touch_cell(conn, &cell.id)?;
+    let is_new = prev.is_none();
+    let dim_changed = prepare_existing_cell(
+        conn,
+        space_id,
+        &mut cell,
+        prev.as_ref(),
+        tracker,
+        touched_cells,
+    )?;
+    let has_links = has_boundary_links(&cell) || prev.as_ref().is_some_and(has_boundary_links);
+    if has_boundary_links(&cell) {
+        validate_cell_refs(conn, &cell)?;
+    }
+    write_cell(conn, &cell, is_new)?;
+    if has_links {
+        touched_cells.insert(cell.id.clone());
+    }
+    if has_boundary_links(&cell) {
+        register_boundary_inverses(conn, &cell, tracker, touched_cells)?;
+    }
+    if dim_changed {
+        refresh_complexes_for_cell(conn, space_id, &cell.id, tracker)?;
+    }
+    tracker.record_cell_written(cell);
+    Ok(())
+}
+
+fn has_boundary_links(cell: &Cell) -> bool {
+    !cell.boundary.is_empty() || !cell.coboundary.is_empty()
+}
+
+fn prepare_existing_cell(
+    conn: &Connection,
+    space_id: &Id,
+    cell: &mut Cell,
+    prev: Option<&Cell>,
+    tracker: &mut PatchTracker,
+    touched_cells: &mut BTreeSet<Id>,
+) -> Result<bool> {
+    let Some(old) = prev else {
+        return Ok(false);
     };
-    for cob_id in incoming_cob {
+    ensure_same_space("cell_id", &cell.id, &old.space_id, space_id)?;
+    if !old.boundary.is_empty() {
+        detach_boundary_inverses(conn, old, tracker, touched_cells)?;
+    }
+    for cob_id in collect_incoming_coboundary(conn, space_id, &cell.id)? {
         push_unique(&mut cell.coboundary, cob_id);
     }
-
-    validate_cell_refs(conn, &cell)?;
-    write_cell(conn, &cell)?;
-    touched_cells.insert(cell.id.clone());
-    register_boundary_inverses(conn, &cell, tracker, touched_cells)?;
-    refresh_complexes_for_cell(conn, space_id, &cell.id, tracker)?;
-    Ok(())
+    Ok(old.dimension != cell.dimension)
 }
 
 fn detach_boundary_inverses(
@@ -210,11 +241,11 @@ fn detach_boundary_inverses(
     touched_cells: &mut BTreeSet<Id>,
 ) -> Result<()> {
     for bnd_id in &cell.boundary {
-        if let Some(mut boundary) = get_cell(conn, bnd_id)? {
-            tracker.touch_cell(conn, bnd_id)?;
+        if let Some(mut boundary) = tracker.touch_cell(conn, bnd_id)? {
             boundary.coboundary.retain(|id| id != &cell.id);
-            write_cell(conn, &boundary)?;
+            write_cell(conn, &boundary, false)?;
             touched_cells.insert(bnd_id.clone());
+            tracker.record_cell_written(boundary);
         }
     }
     Ok(())
@@ -230,15 +261,17 @@ fn register_boundary_inverses(
         let mut boundary = require_cell_in_space(conn, "boundary", bnd_id, &cell.space_id)?;
         tracker.touch_cell(conn, bnd_id)?;
         push_unique(&mut boundary.coboundary, cell.id.clone());
-        write_cell(conn, &boundary)?;
+        write_cell(conn, &boundary, false)?;
         touched_cells.insert(bnd_id.clone());
+        tracker.record_cell_written(boundary);
     }
     for cob_id in &cell.coboundary {
         let mut cob = require_cell_in_space(conn, "coboundary", cob_id, &cell.space_id)?;
         tracker.touch_cell(conn, cob_id)?;
         push_unique(&mut cob.boundary, cell.id.clone());
-        write_cell(conn, &cob)?;
+        write_cell(conn, &cob, false)?;
         touched_cells.insert(cob_id.clone());
+        tracker.record_cell_written(cob);
     }
     Ok(())
 }
@@ -273,7 +306,7 @@ fn apply_remove_cell(
     tracker: &mut PatchTracker,
     touched_cells: &mut BTreeSet<Id>,
 ) -> Result<()> {
-    let existing = get_cell(conn, cell_id)?.ok_or_else(|| {
+    let existing = tracker.touch_cell(conn, cell_id)?.ok_or_else(|| {
         malformed(
             "cell_id",
             format!("identifier {cell_id} does not exist in the store"),
@@ -297,10 +330,11 @@ fn apply_remove_cell(
         return cascade_remove_cell(conn, space_id, cell_id, tracker, touched_cells);
     }
 
-    tracker.touch_cell(conn, cell_id)?;
     detach_boundary_inverses(conn, &existing, tracker, touched_cells)?;
     detach_coboundary_inverses(conn, &existing, tracker, touched_cells)?;
     delete_cell(conn, cell_id)?;
+    touched_cells.remove(cell_id);
+    tracker.record_cell_removed(cell_id);
     Ok(())
 }
 
@@ -311,11 +345,11 @@ fn detach_coboundary_inverses(
     touched_cells: &mut BTreeSet<Id>,
 ) -> Result<()> {
     for cob_id in &cell.coboundary {
-        if let Some(mut cob) = get_cell(conn, cob_id)? {
-            tracker.touch_cell(conn, cob_id)?;
+        if let Some(mut cob) = tracker.touch_cell(conn, cob_id)? {
             cob.boundary.retain(|id| id != &cell.id);
-            write_cell(conn, &cob)?;
+            write_cell(conn, &cob, false)?;
             touched_cells.insert(cob_id.clone());
+            tracker.record_cell_written(cob);
         }
     }
     Ok(())
@@ -328,14 +362,7 @@ fn cascade_remove_cell(
     tracker: &mut PatchTracker,
     touched_cells: &mut BTreeSet<Id>,
 ) -> Result<()> {
-    let mut doomed_cells = BTreeSet::new();
-    let mut stack = vec![root_cell_id.clone()];
-    while let Some(current) = stack.pop() {
-        if doomed_cells.insert(current.clone()) {
-            stack.extend(collect_incoming_coboundary(conn, space_id, &current)?);
-        }
-    }
-
+    let doomed_cells = collect_coface_closure(conn, space_id, root_cell_id)?;
     let mut doomed_incs = BTreeSet::new();
     let mut affected_cxs = BTreeSet::new();
     for cid in &doomed_cells {
@@ -346,10 +373,10 @@ fn cascade_remove_cell(
         affected_cxs.extend(collect_complexes_for_incidence(conn, space_id, inc_id)?);
         tracker.touch_incidence(conn, inc_id)?;
         delete_incidence(conn, inc_id)?;
+        tracker.record_incidence_removed(inc_id);
     }
     for cid in &doomed_cells {
-        if let Some(cell) = get_cell(conn, cid)? {
-            tracker.touch_cell(conn, cid)?;
+        if let Some(cell) = tracker.touch_cell(conn, cid)? {
             detach_boundary_inverses(conn, &cell, tracker, touched_cells)?;
         }
     }
@@ -357,8 +384,24 @@ fn cascade_remove_cell(
     for cid in &doomed_cells {
         touched_cells.remove(cid);
         delete_cell(conn, cid)?;
+        tracker.record_cell_removed(cid);
     }
     Ok(())
+}
+
+fn collect_coface_closure(
+    conn: &Connection,
+    space_id: &Id,
+    root_cell_id: &Id,
+) -> Result<BTreeSet<Id>> {
+    let mut doomed = BTreeSet::new();
+    let mut stack = vec![root_cell_id.clone()];
+    while let Some(current) = stack.pop() {
+        if doomed.insert(current.clone()) {
+            stack.extend(collect_incoming_coboundary(conn, space_id, &current)?);
+        }
+    }
+    Ok(doomed)
 }
 
 fn strip_from_complexes(
@@ -369,14 +412,14 @@ fn strip_from_complexes(
     tracker: &mut PatchTracker,
 ) -> Result<()> {
     for cx_id in cx_ids {
-        let Some(mut cx) = get_complex(conn, cx_id)? else {
+        let Some(mut cx) = tracker.touch_complex(conn, cx_id)? else {
             continue;
         };
-        tracker.touch_complex(conn, cx_id)?;
         cx.cell_ids.retain(|id| !doomed_cells.contains(id));
         cx.incidence_ids.retain(|id| !doomed_incs.contains(id));
         cx.max_dimension = recompute_complex_max_dim(conn, &cx)?;
         write_complex(conn, &cx)?;
+        tracker.record_complex_written(cx);
     }
     Ok(())
 }
@@ -389,18 +432,19 @@ fn apply_upsert_incidence(
 ) -> Result<()> {
     ensure_same_space("incidence.space_id", &inc.id, &inc.space_id, space_id)?;
     inc.relation_type = normalize_required("relation_type", inc.relation_type)?;
-    tracker.touch_incidence(conn, &inc.id)?;
-    if let Some(prev) = get_incidence(conn, &inc.id)? {
+    if let Some(prev) = tracker.touch_incidence(conn, &inc.id)? {
         ensure_same_space("incidence_id", &inc.id, &prev.space_id, space_id)?;
     }
-    require_cell_in_space(conn, "from_cell_id", &inc.from_cell_id, space_id)?;
-    require_cell_in_space(conn, "to_cell_id", &inc.to_cell_id, space_id)?;
+    tracker.require_cell_space(conn, "from_cell_id", &inc.from_cell_id, space_id)?;
+    tracker.require_cell_space(conn, "to_cell_id", &inc.to_cell_id, space_id)?;
     if let Some(weight) = inc.weight {
         if !weight.is_finite() {
             return Err(malformed("weight", "incidence weight must be finite"));
         }
     }
-    write_incidence(conn, &inc)
+    write_incidence(conn, &inc)?;
+    tracker.record_incidence_written(inc);
+    Ok(())
 }
 
 fn apply_remove_incidence(
@@ -410,12 +454,14 @@ fn apply_remove_incidence(
     incidence_id: &Id,
     tracker: &mut PatchTracker,
 ) -> Result<()> {
-    let existing = get_incidence(conn, incidence_id)?.ok_or_else(|| {
-        malformed(
-            "incidence_id",
-            format!("identifier {incidence_id} does not exist in the store"),
-        )
-    })?;
+    let existing = tracker
+        .touch_incidence(conn, incidence_id)?
+        .ok_or_else(|| {
+            malformed(
+                "incidence_id",
+                format!("identifier {incidence_id} does not exist in the store"),
+            )
+        })?;
     ensure_same_space("incidence_id", incidence_id, &existing.space_id, space_id)?;
     let cxs = collect_complexes_for_incidence(conn, space_id, incidence_id)?;
     if !cxs.is_empty() && policy == DanglingPolicy::Reject {
@@ -425,14 +471,15 @@ fn apply_remove_incidence(
         ));
     }
     for cx_id in cxs {
-        if let Some(mut cx) = get_complex(conn, &cx_id)? {
-            tracker.touch_complex(conn, &cx_id)?;
+        if let Some(mut cx) = tracker.touch_complex(conn, &cx_id)? {
             cx.incidence_ids.retain(|id| id != incidence_id);
             write_complex(conn, &cx)?;
+            tracker.record_complex_written(cx);
         }
     }
-    tracker.touch_incidence(conn, incidence_id)?;
-    delete_incidence(conn, incidence_id)
+    delete_incidence(conn, incidence_id)?;
+    tracker.record_incidence_removed(incidence_id);
+    Ok(())
 }
 
 fn apply_upsert_complex(
@@ -449,17 +496,22 @@ fn apply_upsert_complex(
     };
     cx.cell_ids = unique_ids(cx.cell_ids);
     cx.incidence_ids = unique_ids(cx.incidence_ids);
-    tracker.touch_complex(conn, &cx.id)?;
-    if let Some(prev) = get_complex(conn, &cx.id)? {
+    if let Some(prev) = tracker.touch_complex(conn, &cx.id)? {
         ensure_same_space("complex_id", &cx.id, &prev.space_id, space_id)?;
     }
-    cx.max_dimension = validate_complex_refs(conn, &cx)?;
-    write_complex(conn, &cx)
+    cx.max_dimension = validate_complex_refs(conn, &cx, tracker)?;
+    write_complex(conn, &cx)?;
+    tracker.record_complex_written(cx);
+    Ok(())
 }
 
-fn validate_complex_refs(conn: &Connection, cx: &Complex) -> Result<Dimension> {
+fn validate_complex_refs(
+    conn: &Connection,
+    cx: &Complex,
+    tracker: &mut PatchTracker,
+) -> Result<Dimension> {
     for inc_id in &cx.incidence_ids {
-        let inc = get_incidence(conn, inc_id)?.ok_or_else(|| {
+        let inc = tracker.touch_incidence(conn, inc_id)?.ok_or_else(|| {
             malformed(
                 "incidence_ids",
                 format!("identifier {inc_id} does not exist in the store"),
@@ -487,15 +539,16 @@ fn apply_remove_complex(
     complex_id: &Id,
     tracker: &mut PatchTracker,
 ) -> Result<()> {
-    let existing = get_complex(conn, complex_id)?.ok_or_else(|| {
+    let existing = tracker.touch_complex(conn, complex_id)?.ok_or_else(|| {
         malformed(
             "complex_id",
             format!("identifier {complex_id} does not exist in the store"),
         )
     })?;
     ensure_same_space("complex_id", complex_id, &existing.space_id, space_id)?;
-    tracker.touch_complex(conn, complex_id)?;
-    delete_complex(conn, complex_id)
+    delete_complex(conn, complex_id)?;
+    tracker.record_complex_removed(complex_id);
+    Ok(())
 }
 
 fn refresh_complexes_for_cell(
@@ -505,10 +558,10 @@ fn refresh_complexes_for_cell(
     tracker: &mut PatchTracker,
 ) -> Result<()> {
     for cx_id in collect_complexes_for_cell(conn, space_id, cell_id)? {
-        if let Some(mut cx) = get_complex(conn, &cx_id)? {
-            tracker.touch_complex(conn, &cx_id)?;
+        if let Some(mut cx) = tracker.touch_complex(conn, &cx_id)? {
             cx.max_dimension = recompute_complex_max_dim(conn, &cx)?;
             write_complex(conn, &cx)?;
+            tracker.record_complex_written(cx);
         }
     }
     Ok(())

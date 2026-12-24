@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "higher-graphen-store-sqlite"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "higher-graphen-core 0.9.0",
  "higher-graphen-reasoning 0.9.0",
