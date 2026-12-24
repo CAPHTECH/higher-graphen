@@ -491,3 +491,32 @@ fn report_json_round_trip() {
         serde_json::from_str(&options_json).expect("deserialize options");
     assert_eq!(decoded_options, options);
 }
+
+#[test]
+fn demote_definite_edge_propagates_possible_only_without_must_set() {
+    let graph = AbstractGraph::new(
+        AbstractDomain::DependencyReachability,
+        SoundnessStatus::Sound,
+    )
+    .with_nodes([
+        AbstractGraphNode::new(id("a"), [AbstractEdge::new(id("b"))]),
+        AbstractGraphNode::new(
+            id("b"),
+            [AbstractEdge::new(id("c")).with_demote_definite(true)],
+        ),
+        AbstractGraphNode::new(id("c"), [AbstractEdge::new(id("d"))]),
+        AbstractGraphNode::new(id("d"), []),
+    ])
+    .with_seeds([NodeSeed::exact(id("a"), [id("target")])]);
+
+    let report = run_fixpoint(id("analysis/demote"), &graph, &FixpointOptions::new(), &[])
+        .expect("fixpoint runs");
+    let state_b = report.state(&id("b")).expect("state b");
+    assert!(state_b.definite_concrete_ids.contains(&id("target")));
+    let state_c = report.state(&id("c")).expect("state c");
+    assert!(!state_c.definite_concrete_ids.contains(&id("target")));
+    assert!(state_c.possible_concrete_ids.contains(&id("target")));
+    let state_d = report.state(&id("d")).expect("state d");
+    assert!(!state_d.definite_concrete_ids.contains(&id("target")));
+    assert!(state_d.possible_concrete_ids.contains(&id("target")));
+}

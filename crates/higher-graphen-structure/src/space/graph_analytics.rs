@@ -453,7 +453,7 @@ fn reachable_cells(view: &GraphView, start: &Id) -> BTreeSet<Id> {
     visited
 }
 
-fn articulation_cells(view: &GraphView) -> Vec<Id> {
+pub(super) fn articulation_cells(view: &GraphView) -> Vec<Id> {
     let baseline = connected_components(view).len();
     view.adjacency
         .keys()
@@ -465,7 +465,7 @@ fn articulation_cells(view: &GraphView) -> Vec<Id> {
         .collect()
 }
 
-fn bridge_incidences(view: &GraphView) -> Vec<Id> {
+pub(super) fn bridge_incidences(view: &GraphView) -> Vec<Id> {
     let baseline = connected_components(view).len();
     let incidence_ids = view
         .adjacency
@@ -532,6 +532,49 @@ pub(super) fn dominator_candidates(
             .then_with(|| left.dominator_cell_id.cmp(&right.dominator_cell_id))
     });
     candidates
+}
+
+pub(super) fn bounded_min_cut_cell_sets(
+    view: &GraphView,
+    seed_cell_ids: &[Id],
+    max_cut_size: usize,
+    max_vertices: usize,
+) -> Vec<Vec<Id>> {
+    let [first_id, second_id] = seed_cell_ids else {
+        return Vec::new();
+    };
+    if view.adjacency.len() > max_vertices || max_cut_size == 0 {
+        return Vec::new();
+    }
+    let (source_id, target_id) = if reachable_cells(view, first_id).contains(second_id) {
+        (first_id, second_id)
+    } else if reachable_cells(view, second_id).contains(first_id) {
+        (second_id, first_id)
+    } else {
+        return vec![Vec::new()];
+    };
+    let candidates = view
+        .adjacency
+        .keys()
+        .filter(|cell_id| *cell_id != source_id && *cell_id != target_id)
+        .cloned()
+        .collect::<Vec<_>>();
+    let cap = max_cut_size.min(candidates.len());
+    for size in 1..=cap {
+        let mut cuts = Vec::new();
+        let search = CutSearch {
+            view,
+            source_id,
+            target_id,
+            candidates: &candidates,
+            target_size: size,
+        };
+        search.collect(0, &mut Vec::new(), &mut cuts);
+        if !cuts.is_empty() {
+            return cuts;
+        }
+    }
+    Vec::new()
 }
 
 fn min_cut_cell_sets(view: &GraphView, seed_cell_ids: &[Id]) -> Vec<Vec<Id>> {

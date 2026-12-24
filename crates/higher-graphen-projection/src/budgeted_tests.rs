@@ -1,4 +1,5 @@
 use super::*;
+use higher_graphen_core::Severity;
 use higher_graphen_structure::space::{
     Cell, CellQuery, Complex, ComplexType, InMemorySpaceStore, Incidence, IncidenceOrientation,
     IncidenceQuery, Space, SpaceSnapshot,
@@ -367,4 +368,40 @@ fn rejects_missing_complex_outside_seed_and_blank_relation() {
     assert_eq!(zero_report.included_cell_ids, vec![id("v0")]);
     assert!(zero_report.entries[0].is_boundary);
     assert_eq!(zero_report.entries[0].depth, Some(0));
+}
+
+#[test]
+fn filters_by_cell_type_context_and_dimension_zoom_with_exact_loss_metrics() {
+    let mut store = hierarchical_store();
+    store
+        .insert_cell(Cell::new(id("stub0"), id("space-h"), 0, "unresolved"))
+        .expect("stub");
+    store
+        .insert_cell(
+            Cell::new(id("ctx_cell"), id("space-h"), 0, "atom").with_context(id("ctx:prod")),
+        )
+        .expect("ctx cell");
+
+    let no_stubs = BudgetedProjectionInput::new(id("space-h"), 20)
+        .with_excluded_cell_type("unresolved")
+        .expect("exclude");
+    let no_stubs_report = project_budgeted_in(&store, &no_stubs).expect("no stubs");
+    assert!(!no_stubs_report.included_cell_ids.contains(&id("stub0")));
+    assert_eq!(no_stubs_report.omitted_count, 0);
+    assert_eq!(no_stubs_report.coverage_ratio, 1.0);
+
+    let zoom_high = BudgetedProjectionInput::new(id("space-h"), 10)
+        .with_min_dimension(1)
+        .with_max_dimension(2);
+    let zoom_report = project_budgeted_in(&store, &zoom_high).expect("zoom");
+    assert_eq!(zoom_report.eligible_cell_count, 2);
+    assert_eq!(zoom_report.included_cell_ids, vec![id("face0"), id("e01")]);
+
+    let by_ctx = BudgetedProjectionInput::new(id("space-h"), 10)
+        .with_allowed_cell_type("atom")
+        .expect("allowed")
+        .with_allowed_context_id(id("ctx:prod"));
+    let ctx_report = project_budgeted_in(&store, &by_ctx).expect("ctx report");
+    assert_eq!(ctx_report.eligible_cell_count, 1);
+    assert_eq!(ctx_report.included_cell_ids, vec![id("ctx_cell")]);
 }

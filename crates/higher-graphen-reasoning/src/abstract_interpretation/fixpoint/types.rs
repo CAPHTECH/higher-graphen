@@ -1,5 +1,6 @@
 //! Shared abstract-interpretation data types and fixpoint inputs.
 
+use super::edge::AbstractEdge;
 use super::helpers::{id_set, joined_vec, malformed, required_text};
 use higher_graphen_core::{CoreError, Id, Result, ReviewStatus};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -518,69 +519,6 @@ impl AbstractJoin {
             possible_false_positive_concrete_ids,
             soundness,
         })
-    }
-}
-
-/// One directed edge with a monotone `gen`-only transfer.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct AbstractEdge {
-    /// Successor node reached by this edge.
-    pub target_node_id: Id,
-    /// Concrete identifiers introduced into both the must-set and may-set.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub gen_definite: BTreeSet<Id>,
-    /// Concrete identifiers introduced into the may-set only.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub gen_possible: BTreeSet<Id>,
-}
-
-impl AbstractEdge {
-    /// Creates an identity-transfer edge (no introduced identifiers).
-    #[must_use]
-    pub fn new(target_node_id: Id) -> Self {
-        Self {
-            target_node_id,
-            gen_definite: BTreeSet::new(),
-            gen_possible: BTreeSet::new(),
-        }
-    }
-
-    /// Returns this edge with concrete identifiers added to the must-set and may-set.
-    #[must_use]
-    pub fn with_gen_definite(mut self, gen_definite: impl IntoIterator<Item = Id>) -> Self {
-        self.gen_definite = gen_definite.into_iter().collect();
-        self
-    }
-
-    /// Returns this edge with concrete identifiers added to the may-set only.
-    #[must_use]
-    pub fn with_gen_possible(mut self, gen_possible: impl IntoIterator<Item = Id>) -> Self {
-        self.gen_possible = gen_possible.into_iter().collect();
-        self
-    }
-
-    /// Applies the monotone transfer `f_edge` to an incoming state.
-    ///
-    /// `gen_definite` is unioned into both sets; `gen_possible` is unioned into
-    /// the may-set only. The result keeps the must-set a subset of the may-set,
-    /// so it is a valid [`AbstractElement`].
-    pub(super) fn transfer(&self, result_id: Id, incoming: &AbstractElement) -> AbstractElement {
-        let mut definite = incoming.definite_concrete_ids.clone();
-        definite.extend(self.gen_definite.iter().cloned());
-        let mut possible = incoming.possible_concrete_ids.clone();
-        possible.extend(self.gen_definite.iter().cloned());
-        possible.extend(self.gen_possible.iter().cloned());
-
-        let mut state = AbstractElement::new(
-            result_id,
-            incoming.domain.clone(),
-            possible,
-            incoming.soundness,
-        );
-        state.definite_concrete_ids = definite;
-        state.source_ids = incoming.source_ids.clone();
-        state
     }
 }
 

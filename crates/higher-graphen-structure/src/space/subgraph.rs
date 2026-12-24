@@ -1,10 +1,11 @@
 //! Bounded local-subgraph analytics over any [`SpaceReader`].
 
 use super::graph_analytics::{
-    dominator_candidates, require_analytics_seed, require_analytics_space, required_text,
-    unique_ids, unique_texts, GraphDominatorCandidate, GraphEdge, GraphView,
+    articulation_cells, bounded_min_cut_cell_sets, bridge_incidences, dominator_candidates,
+    require_analytics_seed, require_analytics_space, required_text, unique_ids, unique_texts,
+    GraphDominatorCandidate, GraphEdge, GraphView,
 };
-use super::{InMemorySpaceStore, Incidence, IncidenceOrientation, SpaceReader};
+use super::{Cell, InMemorySpaceStore, Incidence, IncidenceOrientation, SpaceReader};
 use crate::space::traversal::TraversalDirection;
 use higher_graphen_core::{Id, Result};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,6 +34,12 @@ pub struct SubgraphAnalyticsInput {
     /// Optional maximum number of cells returned in `summary_cell_ids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_limit: Option<usize>,
+    /// Optional cell types excluded from neighborhood expansion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_cell_types: Vec<String>,
+    /// Optional context IDs admitted and ranked ahead of non-preferred neighbors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred_context_ids: Vec<Id>,
 }
 
 impl SubgraphAnalyticsInput {
@@ -47,6 +54,8 @@ impl SubgraphAnalyticsInput {
             max_depth: None,
             max_cells: None,
             summary_limit: None,
+            excluded_cell_types: Vec::new(),
+            preferred_context_ids: Vec::new(),
         }
     }
 
@@ -93,6 +102,22 @@ impl SubgraphAnalyticsInput {
         self
     }
 
+    /// Returns this input with an excluded cell type appended.
+    pub fn with_excluded_cell_type(mut self, cell_type: impl Into<String>) -> Result<Self> {
+        self.excluded_cell_types
+            .push(required_text("excluded_cell_types", cell_type)?);
+        self.excluded_cell_types = unique_texts(std::mem::take(&mut self.excluded_cell_types));
+        Ok(self)
+    }
+
+    /// Returns this input with a preferred context identifier appended.
+    #[must_use]
+    pub fn with_preferred_context_id(mut self, context_id: Id) -> Self {
+        self.preferred_context_ids.push(context_id);
+        self.preferred_context_ids = unique_ids(std::mem::take(&mut self.preferred_context_ids));
+        self
+    }
+
     fn validate(&mut self) -> Result<()> {
         self.seed_cell_ids = unique_ids(std::mem::take(&mut self.seed_cell_ids));
         self.relation_types = self
@@ -101,6 +126,13 @@ impl SubgraphAnalyticsInput {
             .map(|relation_type| required_text("relation_types", relation_type))
             .collect::<Result<Vec<_>>>()?;
         self.relation_types = unique_texts(std::mem::take(&mut self.relation_types));
+        self.excluded_cell_types = self
+            .excluded_cell_types
+            .drain(..)
+            .map(|cell_type| required_text("excluded_cell_types", cell_type))
+            .collect::<Result<Vec<_>>>()?;
+        self.excluded_cell_types = unique_texts(std::mem::take(&mut self.excluded_cell_types));
+        self.preferred_context_ids = unique_ids(std::mem::take(&mut self.preferred_context_ids));
         Ok(())
     }
 }
@@ -125,6 +157,10 @@ impl<'de> Deserialize<'de> for SubgraphAnalyticsInput {
             max_cells: Option<usize>,
             #[serde(default)]
             summary_limit: Option<usize>,
+            #[serde(default)]
+            excluded_cell_types: Vec<String>,
+            #[serde(default)]
+            preferred_context_ids: Vec<Id>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -136,6 +172,8 @@ impl<'de> Deserialize<'de> for SubgraphAnalyticsInput {
             max_depth: wire.max_depth,
             max_cells: wire.max_cells,
             summary_limit: wire.summary_limit,
+            excluded_cell_types: wire.excluded_cell_types,
+            preferred_context_ids: wire.preferred_context_ids,
         };
         input.validate().map_err(serde::de::Error::custom)?;
         Ok(input)
@@ -168,6 +206,15 @@ pub struct SubgraphAnalyticsReport {
     /// Compact summary cell list prioritizing top dominators, boundary cells, and seeds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summary_cell_ids: Vec<Id>,
+    /// Articulation cells within the induced local subgraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub articulation_cell_ids: Vec<Id>,
+    /// Bridge incidences within the induced local subgraph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_incidence_ids: Vec<Id>,
+    /// Bounded minimum vertex-cut sets between two seeds when `seed_cell_ids.len() == 2`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub min_cut_cell_sets: Vec<Vec<Id>>,
 }
 
 /// Runs bounded local-subgraph analytics using only neighborhood reads on [`SpaceReader`].
@@ -210,6 +257,9 @@ fn empty_report(input: SubgraphAnalyticsInput) -> SubgraphAnalyticsReport {
         dominator_candidates: Vec::new(),
         boundary_cell_ids: Vec::new(),
         summary_cell_ids: Vec::new(),
+        articulation_cell_ids: Vec::new(),
+        bridge_incidence_ids: Vec::new(),
+        min_cut_cell_sets: Vec::new(),
     }
 }
 
@@ -223,10 +273,14 @@ struct SubgraphExpansion<'a, S: SpaceReader + ?Sized> {
     raw_edges: BTreeMap<Id, Vec<GraphEdge>>,
     frontier: BTreeSet<Id>,
     truncated: bool,
+    cell_cache: BTreeMap<Id, Option<Cell>>,
+    needs_cell_meta: bool,
 }
 
 impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
     fn new(store: &'a S, input: &'a SubgraphAnalyticsInput) -> Self {
+        let needs_cell_meta =
+            !input.excluded_cell_types.is_empty() || !input.preferred_context_ids.is_empty();
         Self {
             store,
             input,
@@ -237,6 +291,8 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
             raw_edges: BTreeMap::new(),
             frontier: BTreeSet::new(),
             truncated: false,
+            cell_cache: BTreeMap::new(),
+            needs_cell_meta,
         }
     }
 
@@ -262,8 +318,60 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
         }
     }
 
+    fn load_cell_cached(&mut self, cell_id: &Id) -> Result<Option<&Cell>> {
+        if !self.cell_cache.contains_key(cell_id) {
+            let cell = self.store.get_cell(cell_id)?;
+            self.cell_cache.insert(cell_id.clone(), cell);
+        }
+        Ok(self.cell_cache.get(cell_id).and_then(Option::as_ref))
+    }
+
+    fn is_excluded(&mut self, cell_id: &Id) -> Result<bool> {
+        if self.input.excluded_cell_types.is_empty() {
+            return Ok(false);
+        }
+        let _ = self.load_cell_cached(cell_id)?;
+        let excluded = self
+            .cell_cache
+            .get(cell_id)
+            .and_then(Option::as_ref)
+            .is_some_and(|cell| {
+                self.input
+                    .excluded_cell_types
+                    .iter()
+                    .any(|ty| ty == &cell.cell_type)
+            });
+        Ok(excluded)
+    }
+
+    fn is_preferred_cached(&self, cell_id: &Id) -> bool {
+        if self.input.preferred_context_ids.is_empty() {
+            return false;
+        }
+        self.cell_cache
+            .get(cell_id)
+            .and_then(Option::as_ref)
+            .is_some_and(|cell| {
+                cell.context_ids
+                    .iter()
+                    .any(|ctx| self.input.preferred_context_ids.contains(ctx))
+            })
+    }
+
     fn expand_cell(&mut self, cell_id: Id, depth: usize) -> Result<()> {
-        let edges = sorted_incident_edges(self.store, self.input, &cell_id)?;
+        let raw = sorted_incident_edges(self.store, self.input, &cell_id)?;
+        let mut edges = Vec::with_capacity(raw.len());
+        for edge in raw {
+            if self.needs_cell_meta && !self.visited.contains(&edge.to_cell_id) {
+                if self.is_excluded(&edge.to_cell_id)? {
+                    continue;
+                }
+                if !self.input.preferred_context_ids.is_empty() {
+                    let _ = self.load_cell_cached(&edge.to_cell_id)?;
+                }
+            }
+            edges.push(edge);
+        }
         let at_depth_limit = self.input.max_depth.is_some_and(|max| depth >= max);
         if at_depth_limit {
             if edges
@@ -282,8 +390,9 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
     }
 
     fn admit_neighbors(&mut self, cell_id: &Id, depth: usize, edges: &[GraphEdge]) {
+        let ordered = self.order_candidate_edges(edges);
         let mut hit_cap = false;
-        for edge in edges {
+        for edge in ordered {
             if self.visited.contains(&edge.to_cell_id) {
                 continue;
             }
@@ -301,6 +410,20 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
         }
     }
 
+    fn order_candidate_edges<'e>(&self, edges: &'e [GraphEdge]) -> Vec<&'e GraphEdge> {
+        let mut ordered: Vec<&GraphEdge> = edges.iter().collect();
+        if !self.input.preferred_context_ids.is_empty() {
+            ordered.sort_by(|left, right| {
+                let lp = self.is_preferred_cached(&left.to_cell_id);
+                let rp = self.is_preferred_cached(&right.to_cell_id);
+                rp.cmp(&lp)
+                    .then_with(|| left.to_cell_id.cmp(&right.to_cell_id))
+                    .then_with(|| left.incidence_id.cmp(&right.incidence_id))
+            });
+        }
+        ordered
+    }
+
     fn at_cell_cap(&self) -> bool {
         self.input
             .max_cells
@@ -309,15 +432,21 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
 
     fn into_report(self) -> SubgraphAnalyticsReport {
         let view = build_induced_view(&self.visited, &self.raw_edges);
-        let dominators = dominator_candidates(&view, &self.admitted_seeds);
-        let boundary_cell_ids =
+        let preferred_set = self.preferred_cell_set();
+        let mut dominators = dominator_candidates(&view, &self.admitted_seeds);
+        prioritize_dominators(&mut dominators, &preferred_set);
+        let mut boundary_cell_ids =
             build_boundary_cell_ids(&self.visited, &self.raw_edges, &self.frontier);
+        prioritize_ids(&mut boundary_cell_ids, &preferred_set);
         let summary_cell_ids = build_summary_cell_ids(
             &dominators,
             &boundary_cell_ids,
             &self.admitted_seeds,
             self.input.summary_limit,
         );
+        let articulation_cell_ids = articulation_cells(&view);
+        let bridge_incidence_ids = bridge_incidences(&view);
+        let min_cut_cell_sets = bounded_min_cut_cell_sets(&view, &self.admitted_seeds, 3, 48);
         SubgraphAnalyticsReport {
             space_id: self.input.space_id.clone(),
             seed_cell_ids: self.input.seed_cell_ids.clone(),
@@ -327,8 +456,51 @@ impl<'a, S: SpaceReader + ?Sized> SubgraphExpansion<'a, S> {
             dominator_candidates: dominators,
             boundary_cell_ids,
             summary_cell_ids,
+            articulation_cell_ids,
+            bridge_incidence_ids,
+            min_cut_cell_sets,
         }
     }
+
+    fn preferred_cell_set(&self) -> BTreeSet<Id> {
+        if self.input.preferred_context_ids.is_empty() {
+            return BTreeSet::new();
+        }
+        self.visited
+            .iter()
+            .filter(|id| self.is_preferred_cached(id))
+            .cloned()
+            .collect()
+    }
+}
+
+fn prioritize_dominators(dominators: &mut [GraphDominatorCandidate], preferred_set: &BTreeSet<Id>) {
+    if preferred_set.is_empty() {
+        return;
+    }
+    dominators.sort_by(|left, right| {
+        let lp = preferred_set.contains(&left.dominator_cell_id);
+        let rp = preferred_set.contains(&right.dominator_cell_id);
+        rp.cmp(&lp)
+            .then_with(|| {
+                right
+                    .dominated_cell_ids
+                    .len()
+                    .cmp(&left.dominated_cell_ids.len())
+            })
+            .then_with(|| left.dominator_cell_id.cmp(&right.dominator_cell_id))
+    });
+}
+
+fn prioritize_ids(ids: &mut [Id], preferred_set: &BTreeSet<Id>) {
+    if preferred_set.is_empty() {
+        return;
+    }
+    ids.sort_by(|left, right| {
+        let lp = preferred_set.contains(left);
+        let rp = preferred_set.contains(right);
+        rp.cmp(&lp).then_with(|| left.cmp(right))
+    });
 }
 
 fn sorted_incident_edges<S: SpaceReader + ?Sized>(

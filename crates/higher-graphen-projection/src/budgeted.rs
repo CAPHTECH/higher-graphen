@@ -1,12 +1,14 @@
 //! Budgeted hierarchical projections over any [`SpaceReader`].
 
-use crate::{
-    malformed_field, measure_projection_loss, normalized_text, InformationLoss, OutputSchema,
-    ProjectionAmbiguityReport, ProjectionAudience, ProjectionEntry, ProjectionLossMetric,
-    ProjectionLossMetricKind, ProjectionLossReport, ProjectionOutput, ProjectionPurpose,
-    ProjectionResult, ProjectionSourceCardinalityBasis, RendererKind,
+#[path = "budgeted_filter.rs"]
+mod budgeted_filter;
+
+use self::budgeted_filter::{
+    build_information_loss, build_loss_report, filter_cells_map, load_incidences_batched,
+    matches_projection_filters, validate_filter_fields,
 };
-use higher_graphen_core::{Id, Result, Severity};
+use crate::{malformed_field, normalized_text, InformationLoss, ProjectionLossReport};
+use higher_graphen_core::{Id, Result};
 use higher_graphen_structure::space::{
     Cell, Dimension, Incidence, IncidenceOrientation, SpaceReader, TraversalDirection,
 };
@@ -38,6 +40,21 @@ pub struct BudgetedProjectionInput {
     pub max_depth: Option<usize>,
     /// Maximum number of cells included in the projected view.
     pub item_budget: usize,
+    /// Optional allowlist of cell types; empty permits any cell type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_cell_types: Vec<String>,
+    /// Optional denylist of cell types excluded before budgeting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_cell_types: Vec<String>,
+    /// Optional allowlist of context IDs; empty permits any context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_context_ids: Vec<Id>,
+    /// Optional minimum cell dimension included in the projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_dimension: Option<Dimension>,
+    /// Optional maximum cell dimension included in the projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_dimension: Option<Dimension>,
 }
 
 impl BudgetedProjectionInput {
@@ -53,6 +70,11 @@ impl BudgetedProjectionInput {
             direction: TraversalDirection::Both,
             max_depth: None,
             item_budget,
+            allowed_cell_types: Vec::new(),
+            excluded_cell_types: Vec::new(),
+            allowed_context_ids: Vec::new(),
+            min_dimension: None,
+            max_dimension: None,
         }
     }
 
@@ -106,6 +128,44 @@ impl BudgetedProjectionInput {
         self
     }
 
+    /// Returns this input with an allowed cell type appended.
+    pub fn with_allowed_cell_type(mut self, cell_type: impl Into<String>) -> Result<Self> {
+        self.allowed_cell_types
+            .push(normalized_text(cell_type, "allowed_cell_types")?);
+        self.allowed_cell_types = unique_texts(std::mem::take(&mut self.allowed_cell_types));
+        Ok(self)
+    }
+
+    /// Returns this input with an excluded cell type appended.
+    pub fn with_excluded_cell_type(mut self, cell_type: impl Into<String>) -> Result<Self> {
+        self.excluded_cell_types
+            .push(normalized_text(cell_type, "excluded_cell_types")?);
+        self.excluded_cell_types = unique_texts(std::mem::take(&mut self.excluded_cell_types));
+        Ok(self)
+    }
+
+    /// Returns this input with an allowed context identifier appended.
+    #[must_use]
+    pub fn with_allowed_context_id(mut self, context_id: Id) -> Self {
+        self.allowed_context_ids.push(context_id);
+        self.allowed_context_ids = unique_ids(std::mem::take(&mut self.allowed_context_ids));
+        self
+    }
+
+    /// Returns this input with a minimum cell dimension bound.
+    #[must_use]
+    pub fn with_min_dimension(mut self, min_dimension: Dimension) -> Self {
+        self.min_dimension = Some(min_dimension);
+        self
+    }
+
+    /// Returns this input with a maximum cell dimension bound.
+    #[must_use]
+    pub fn with_max_dimension(mut self, max_dimension: Dimension) -> Self {
+        self.max_dimension = Some(max_dimension);
+        self
+    }
+
     fn validate(&mut self) -> Result<()> {
         self.seed_cell_ids = unique_ids(std::mem::take(&mut self.seed_cell_ids));
         self.relation_types = self
@@ -114,6 +174,14 @@ impl BudgetedProjectionInput {
             .map(|value| normalized_text(value, "relation_types"))
             .collect::<Result<Vec<_>>>()?;
         self.relation_types = unique_texts(std::mem::take(&mut self.relation_types));
+        let (allowed, excluded, contexts) = validate_filter_fields(
+            std::mem::take(&mut self.allowed_cell_types),
+            std::mem::take(&mut self.excluded_cell_types),
+            std::mem::take(&mut self.allowed_context_ids),
+        )?;
+        self.allowed_cell_types = allowed;
+        self.excluded_cell_types = excluded;
+        self.allowed_context_ids = contexts;
         Ok(())
     }
 }
@@ -139,6 +207,16 @@ impl<'de> Deserialize<'de> for BudgetedProjectionInput {
             #[serde(default)]
             max_depth: Option<usize>,
             item_budget: usize,
+            #[serde(default)]
+            allowed_cell_types: Vec<String>,
+            #[serde(default)]
+            excluded_cell_types: Vec<String>,
+            #[serde(default)]
+            allowed_context_ids: Vec<Id>,
+            #[serde(default)]
+            min_dimension: Option<Dimension>,
+            #[serde(default)]
+            max_dimension: Option<Dimension>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -151,6 +229,11 @@ impl<'de> Deserialize<'de> for BudgetedProjectionInput {
             direction: wire.direction,
             max_depth: wire.max_depth,
             item_budget: wire.item_budget,
+            allowed_cell_types: wire.allowed_cell_types,
+            excluded_cell_types: wire.excluded_cell_types,
+            allowed_context_ids: wire.allowed_context_ids,
+            min_dimension: wire.min_dimension,
+            max_dimension: wire.max_dimension,
         };
         input.validate().map_err(serde::de::Error::custom)?;
         Ok(input)
@@ -362,7 +445,13 @@ fn collect_seeded_scope<S: SpaceReader + ?Sized>(
         );
         incidences.insert(cell_id, edges);
     }
-    let cells = load_cells_by_id(store, &visited)?;
+    let all_cells = load_cells_by_id(store, &visited)?;
+    let seed_set: BTreeSet<Id> = input.seed_cell_ids.iter().cloned().collect();
+    let cells: BTreeMap<Id, Cell> = all_cells
+        .into_iter()
+        .filter(|(id, cell)| seed_set.contains(id) || matches_projection_filters(cell, input))
+        .collect();
+    incidences.retain(|id, _| cells.contains_key(id));
     Ok(ResolvedScope {
         cells,
         incidences,
@@ -405,8 +494,9 @@ fn collect_complex_scope<S: SpaceReader + ?Sized>(
     input: &BudgetedProjectionInput,
     members: &BTreeSet<Id>,
 ) -> Result<ResolvedScope> {
-    let cells = load_cells_by_id(store, members)?;
-    let incidences = load_incidences_for_cells(store, input, cells.keys())?;
+    let cells = filter_cells_map(load_cells_by_id(store, members)?, input);
+    let ids: Vec<Id> = cells.keys().cloned().collect();
+    let incidences = load_incidences_batched(store, input, &ids)?;
     Ok(ResolvedScope {
         cells,
         incidences,
@@ -418,12 +508,14 @@ fn collect_space_scope<S: SpaceReader + ?Sized>(
     store: &S,
     input: &BudgetedProjectionInput,
 ) -> Result<ResolvedScope> {
-    let cells: BTreeMap<Id, Cell> = store
+    let raw_cells: BTreeMap<Id, Cell> = store
         .list_cells_in_space(&input.space_id)?
         .into_iter()
         .map(|cell| (cell.id.clone(), cell))
         .collect();
-    let incidences = load_incidences_for_cells(store, input, cells.keys())?;
+    let cells = filter_cells_map(raw_cells, input);
+    let ids: Vec<Id> = cells.keys().cloned().collect();
+    let incidences = load_incidences_batched(store, input, &ids)?;
     Ok(ResolvedScope {
         cells,
         incidences,
@@ -442,24 +534,6 @@ fn load_cells_by_id<S: SpaceReader + ?Sized>(
         }
     }
     Ok(cells)
-}
-
-fn load_incidences_for_cells<'a, S: SpaceReader + ?Sized>(
-    store: &S,
-    input: &BudgetedProjectionInput,
-    cell_ids: impl IntoIterator<Item = &'a Id>,
-) -> Result<BTreeMap<Id, Vec<Incidence>>> {
-    let mut incidences = BTreeMap::new();
-    for cell_id in cell_ids {
-        let edges = store.incident_edges(
-            &input.space_id,
-            cell_id,
-            input.direction,
-            &input.relation_types,
-        )?;
-        incidences.insert(cell_id.clone(), edges);
-    }
-    Ok(incidences)
 }
 
 fn build_report(
@@ -600,109 +674,6 @@ fn resolve_projection_id(input: &BudgetedProjectionInput) -> Result<Id> {
     match &input.projection_id {
         Some(id) => Ok(id.clone()),
         None => Id::new(format!("budgeted:{}", input.space_id.as_str())),
-    }
-}
-
-fn build_information_loss(
-    item_budget: usize,
-    included_cell_ids: &[Id],
-    omitted_cell_ids: &[Id],
-) -> Result<Vec<InformationLoss>> {
-    if !omitted_cell_ids.is_empty() {
-        let description = format!(
-            "omitted {} scoped cell(s) under item_budget {item_budget}",
-            omitted_cell_ids.len()
-        );
-        return Ok(vec![InformationLoss::declared(
-            description,
-            omitted_cell_ids.iter().cloned(),
-        )?]);
-    }
-    if !included_cell_ids.is_empty() {
-        return Ok(vec![InformationLoss::declared(
-            "projected cell entries summarize cell metadata without full incidence payloads",
-            included_cell_ids.iter().cloned(),
-        )?]);
-    }
-    Ok(Vec::new())
-}
-
-fn build_loss_report(
-    projection_id: &Id,
-    entries: &[BudgetedProjectionEntry],
-    included_cell_ids: &[Id],
-    eligible_ids: &[Id],
-    omitted_cell_ids: &[Id],
-    information_loss: &[InformationLoss],
-) -> Result<ProjectionLossReport> {
-    if entries.is_empty() {
-        return Ok(empty_entries_loss_report(
-            projection_id,
-            eligible_ids,
-            omitted_cell_ids,
-        ));
-    }
-    let output_keys: Vec<String> = entries
-        .iter()
-        .map(|entry| entry.cell_id.as_str().to_owned())
-        .collect();
-    let kv_entries = entries
-        .iter()
-        .map(|entry| {
-            ProjectionEntry::new(
-                entry.cell_id.as_str(),
-                format!(
-                    "dimension={};cell_type={};rank={}",
-                    entry.dimension, entry.cell_type, entry.priority_rank
-                ),
-                [entry.cell_id.clone()],
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let result = ProjectionResult::new(
-        projection_id.clone(),
-        ProjectionAudience::AiAgent,
-        ProjectionPurpose::QueryResult,
-        OutputSchema::key_value(output_keys)?,
-        RendererKind::Structured,
-        ProjectionOutput::key_value(kv_entries)?,
-        included_cell_ids.iter().cloned(),
-        information_loss.iter().cloned(),
-    )?;
-    Ok(measure_projection_loss(&result, eligible_ids))
-}
-
-fn empty_entries_loss_report(
-    projection_id: &Id,
-    eligible_ids: &[Id],
-    omitted_cell_ids: &[Id],
-) -> ProjectionLossReport {
-    let source_cardinality_basis = if eligible_ids.is_empty() {
-        ProjectionSourceCardinalityBasis::RepresentedSourceUnion
-    } else {
-        ProjectionSourceCardinalityBasis::EligibleSourceUniverse
-    };
-    ProjectionLossReport {
-        metric: ProjectionLossMetric {
-            projection_id: projection_id.clone(),
-            metric_kind: ProjectionLossMetricKind::FiniteStructural,
-            source_cardinality_basis,
-            source_cardinality: eligible_ids.len(),
-            projected_cardinality: 0,
-            collapsed_pair_count: 0,
-            distinguished_pair_count: 0,
-            omitted_source_ids: omitted_cell_ids.to_vec(),
-            ambiguity_score: 0.0,
-            declared_loss_source_ids: omitted_cell_ids.to_vec(),
-        },
-        ambiguity: ProjectionAmbiguityReport {
-            projection_id: projection_id.clone(),
-            ambiguous_output_ids: Vec::new(),
-            collapsed_source_groups: Vec::new(),
-            missing_loss_declarations: Vec::new(),
-            risk_severity: Severity::Low,
-            obstructions: Vec::new(),
-        },
     }
 }
 

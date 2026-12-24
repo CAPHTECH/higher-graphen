@@ -364,3 +364,128 @@ fn zero_depth_and_missing_space_behave_deterministically() {
         .expect_err("missing space must fail");
     assert_eq!(error.code(), "malformed_field");
 }
+
+#[test]
+fn excludes_cell_types_and_prioritizes_preferred_contexts_under_cap() {
+    let mut store = InMemorySpaceStore::new();
+    store
+        .insert_space(Space::new(id("space-pref"), "Preferred contexts"))
+        .expect("insert space");
+    store
+        .insert_cell(
+            Cell::new(id("target"), id("space-pref"), 0, "fn").with_context(id("ctx:prod")),
+        )
+        .expect("target");
+    store
+        .insert_cell(Cell::new(id("skip-stub"), id("space-pref"), 0, "stub"))
+        .expect("stub");
+    for idx in 0..4 {
+        store
+            .insert_cell(
+                Cell::new(id(&format!("a-test-{idx}")), id("space-pref"), 0, "fn")
+                    .with_context(id("ctx:test")),
+            )
+            .expect("test caller");
+        store
+            .insert_incidence(Incidence::new(
+                id(&format!("inc-t-{idx}")),
+                id("space-pref"),
+                id(&format!("a-test-{idx}")),
+                id("target"),
+                "calls",
+                IncidenceOrientation::Directed,
+            ))
+            .expect("test inc");
+    }
+    store
+        .insert_cell(
+            Cell::new(id("z-prod"), id("space-pref"), 0, "fn").with_context(id("ctx:prod")),
+        )
+        .expect("prod caller");
+    store
+        .insert_incidence(Incidence::new(
+            id("inc-prod"),
+            id("space-pref"),
+            id("z-prod"),
+            id("target"),
+            "calls",
+            IncidenceOrientation::Directed,
+        ))
+        .expect("prod inc");
+    store
+        .insert_incidence(Incidence::new(
+            id("inc-stub"),
+            id("space-pref"),
+            id("skip-stub"),
+            id("target"),
+            "calls",
+            IncidenceOrientation::Directed,
+        ))
+        .expect("stub inc");
+
+    let input = SubgraphAnalyticsInput::new(id("space-pref"))
+        .with_seed_cell_ids([id("target")])
+        .with_relation_type("calls")
+        .expect("relation")
+        .in_direction(TraversalDirection::Incoming)
+        .with_excluded_cell_type("stub")
+        .expect("excluded")
+        .with_preferred_context_id(id("ctx:prod"))
+        .with_max_cells(3);
+    let report = store.analyze_subgraph(&input).expect("subgraph");
+
+    assert!(!report.impact_cone_cell_ids.contains(&id("skip-stub")));
+    assert!(report.impact_cone_cell_ids.contains(&id("z-prod")));
+    assert_eq!(report.impact_cone_cell_ids[1], id("z-prod"));
+}
+
+#[test]
+fn reports_articulation_bridges_and_bounded_two_seed_min_cut() {
+    let store = chain_with_branch_store();
+    let single = SubgraphAnalyticsInput::new(id("space-a"))
+        .with_seed_cell_ids([id("a")])
+        .with_relation_type("depends_on")
+        .expect("relation")
+        .in_direction(TraversalDirection::Outgoing);
+    let single_report = store.analyze_subgraph(&single).expect("single report");
+    assert!(single_report.articulation_cell_ids.contains(&id("b")));
+    assert!(single_report.bridge_incidence_ids.contains(&id("edge-ab")));
+
+    let pair = SubgraphAnalyticsInput::new(id("space-a"))
+        .with_seed_cell_ids([id("a"), id("e")])
+        .with_relation_type("depends_on")
+        .expect("relation")
+        .in_direction(TraversalDirection::Outgoing);
+    let pair_report = store.analyze_subgraph(&pair).expect("pair report");
+    assert_eq!(pair_report.min_cut_cell_sets, vec![vec![id("b")]]);
+
+    // Directed 2-seed min-cut must also work when source ID > target ID lexicographically.
+    let mut rev_store = InMemorySpaceStore::new();
+    rev_store
+        .insert_space(Space::new(id("space-rev"), "Reverse IDs"))
+        .expect("space");
+    for cid in ["z_src", "mid", "a_dst"] {
+        rev_store
+            .insert_cell(Cell::new(id(cid), id("space-rev"), 0, "node"))
+            .expect("cell");
+    }
+    for (iid, from, to) in [("e1", "z_src", "mid"), ("e2", "mid", "a_dst")] {
+        rev_store
+            .insert_incidence(Incidence::new(
+                id(iid),
+                id("space-rev"),
+                id(from),
+                id(to),
+                "calls",
+                IncidenceOrientation::Directed,
+            ))
+            .expect("edge");
+    }
+    let rev_pair = SubgraphAnalyticsInput::new(id("space-rev"))
+        .with_seed_cell_ids([id("z_src"), id("a_dst")])
+        .with_relation_type("calls")
+        .expect("rel")
+        .in_direction(TraversalDirection::Outgoing);
+    let rev_report = rev_store.analyze_subgraph(&rev_pair).expect("rev report");
+    assert_eq!(rev_report.min_cut_cell_sets, vec![vec![id("mid")]]);
+}
