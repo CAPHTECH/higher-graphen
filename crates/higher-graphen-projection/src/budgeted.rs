@@ -55,6 +55,9 @@ pub struct BudgetedProjectionInput {
     /// Optional maximum cell dimension included in the projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_dimension: Option<Dimension>,
+    /// Optional fixed-point external priority scores (e.g. scaled Local PPR or MDL weights).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_scores: BTreeMap<Id, u64>,
 }
 
 impl BudgetedProjectionInput {
@@ -75,6 +78,7 @@ impl BudgetedProjectionInput {
             allowed_context_ids: Vec::new(),
             min_dimension: None,
             max_dimension: None,
+            custom_scores: BTreeMap::new(),
         }
     }
 
@@ -166,6 +170,13 @@ impl BudgetedProjectionInput {
         self
     }
 
+    /// Returns this input with fixed-point external priority scores (higher sorts first).
+    #[must_use]
+    pub fn with_custom_scores(mut self, scores: impl IntoIterator<Item = (Id, u64)>) -> Self {
+        self.custom_scores = scores.into_iter().collect();
+        self
+    }
+
     fn validate(&mut self) -> Result<()> {
         self.seed_cell_ids = unique_ids(std::mem::take(&mut self.seed_cell_ids));
         self.relation_types = self
@@ -217,6 +228,8 @@ impl<'de> Deserialize<'de> for BudgetedProjectionInput {
             min_dimension: Option<Dimension>,
             #[serde(default)]
             max_dimension: Option<Dimension>,
+            #[serde(default)]
+            custom_scores: BTreeMap<Id, u64>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -234,6 +247,7 @@ impl<'de> Deserialize<'de> for BudgetedProjectionInput {
             allowed_context_ids: wire.allowed_context_ids,
             min_dimension: wire.min_dimension,
             max_dimension: wire.max_dimension,
+            custom_scores: wire.custom_scores,
         };
         input.validate().map_err(serde::de::Error::custom)?;
         Ok(input)
@@ -544,7 +558,13 @@ fn build_report(
     let scope_set: BTreeSet<Id> = eligible_ids.iter().cloned().collect();
     let seed_set: BTreeSet<Id> = input.seed_cell_ids.iter().cloned().collect();
 
-    let mut ranked = rank_candidates(&scope, &scope_set, &seed_set, input.direction);
+    let mut ranked = rank_candidates(
+        &scope,
+        &scope_set,
+        &seed_set,
+        input.direction,
+        &input.custom_scores,
+    );
     let take_count = input.item_budget.min(ranked.len());
     let omitted_tail = ranked.split_off(take_count);
 
@@ -595,13 +615,25 @@ fn rank_candidates(
     scope_set: &BTreeSet<Id>,
     seed_set: &BTreeSet<Id>,
     direction: TraversalDirection,
+    custom_scores: &BTreeMap<Id, u64>,
 ) -> Vec<BudgetedProjectionEntry> {
     let mut entries: Vec<BudgetedProjectionEntry> = scope
         .cells
         .values()
         .map(|cell| build_entry(cell, scope, scope_set, seed_set, direction))
         .collect();
-    entries.sort_by(compare_entry_priority);
+    entries.sort_by(|a, b| {
+        b.is_seed
+            .cmp(&a.is_seed)
+            .then_with(|| {
+                custom_scores
+                    .get(&b.cell_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&custom_scores.get(&a.cell_id).copied().unwrap_or(0))
+            })
+            .then_with(|| compare_entry_priority(a, b))
+    });
     entries
 }
 

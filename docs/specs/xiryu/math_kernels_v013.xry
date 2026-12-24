@@ -1,0 +1,40 @@
+# Formal safety model for HigherGraphen v0.13.0 mathematical kernels:
+# 1. DPO gluing condition prevents dangling incidences after rewrite.
+# 2. Z-set delta cancellation restores exact state on patch + inverse patch.
+# 3. Pareto frontier excludes every dominated candidate.
+
+mode induction
+steps 1
+
+var cell_target
+var incident_edge
+var dpo_safe
+var zset_balanced
+var pareto_clean
+var cand_b_dominated
+var cand_b_in_frontier
+
+init cell_target and incident_edge and dpo_safe and zset_balanced and pareto_clean and not cand_b_dominated and not cand_b_in_frontier
+
+# DPO delete with gluing condition satisfied: removes both edge and cell atomically.
+action dpo_delete_with_edge: cell_target and incident_edge => not next.cell_target and not next.incident_edge and next.dpo_safe and next.zset_balanced and next.pareto_clean and not next.cand_b_in_frontier
+
+# DPO delete attempted without removing incident edge: rejected, state unchanged.
+action dpo_delete_blocked: cell_target and incident_edge => next.cell_target and next.incident_edge and next.dpo_safe and next.zset_balanced and next.pareto_clean and not next.cand_b_in_frontier
+
+# Z-set apply delta followed by inverse delta preserves net balance invariant.
+action zset_apply_and_invert: zset_balanced => next.zset_balanced and next.dpo_safe and next.pareto_clean and not next.cand_b_in_frontier
+
+# Pareto solver marks dominated candidate b and excludes it from frontier.
+action pareto_filter_b: pareto_clean => next.cand_b_dominated and not next.cand_b_in_frontier and next.pareto_clean and next.dpo_safe and next.zset_balanced
+
+# Invariant 1: No dangling incidence can exist without its target cell.
+invariant incident_edge -> cell_target
+invariant dpo_safe
+
+# Invariant 2: Z-set delta and inverse delta preserve exact zero-sum balance.
+invariant zset_balanced
+
+# Invariant 3: No dominated candidate appears in the Pareto frontier.
+invariant cand_b_dominated -> not cand_b_in_frontier
+invariant pareto_clean

@@ -2,13 +2,19 @@
 
 pub mod adapter;
 pub mod coverage;
+pub mod fca;
 pub mod graph_analytics;
+pub mod mdl;
 pub mod order;
 pub mod patch;
 pub mod query;
+pub mod semiring;
+pub mod slicing;
+pub mod spectral;
 pub mod structural;
 pub mod subgraph;
 pub mod traversal;
+pub mod zset;
 
 use higher_graphen_core::{CoreError, Id, Provenance, Result};
 use serde::{Deserialize, Serialize};
@@ -16,13 +22,32 @@ use std::collections::BTreeSet;
 
 pub use adapter::*;
 pub use coverage::*;
+pub use fca::*;
 pub use graph_analytics::*;
+pub use mdl::*;
 pub use order::*;
 pub use patch::*;
 pub use query::*;
+pub use semiring::*;
+pub use slicing::*;
+pub use spectral::*;
 pub use structural::*;
 pub use subgraph::*;
 pub use traversal::*;
+pub use zset::*;
+
+#[cfg(test)]
+mod fca_tests;
+#[cfg(test)]
+mod mdl_tests;
+#[cfg(test)]
+mod semiring_tests;
+#[cfg(test)]
+mod slicing_tests;
+#[cfg(test)]
+mod spectral_tests;
+#[cfg(test)]
+mod zset_tests;
 
 /// Non-negative cell dimension.
 pub type Dimension = u32;

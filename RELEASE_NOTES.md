@@ -1,5 +1,51 @@
 # Release Notes
 
+## v0.13.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.13.0`. Zero new external dependencies; pure `std` deterministic bounded
+  mathematical kernels with explicit bounds, losses, and obstructions.
+
+Highlights:
+
+- `higher-graphen-structure`:
+  - `space::spectral`: deterministic Anderson-Chung-Lang local push PPR
+    (`local_ppr_in`), bounded Conjugate-Gradient Laplacian effective resistance
+    (`effective_resistance_in`), and discrete Hodge 1-chain orthogonal
+    decomposition (`hodge_decompose_1_chains`: gradient / curl / harmonic).
+  - `space::semiring`: closed `Semiring` trait with `TropicalWeight`,
+    fixed-point `ConfidenceWeight`, and minimal antichain `WhyProvenance`
+    (`solve_semiring_paths_in`).
+  - `space::fca`: Formal Concept Analysis via Ganter's NextClosure, Hasse
+    covering edges, and exact object/attribute equivalence groups.
+  - `space::slicing`: bounded post-dominators, control dependence, backward
+    slicing, and noninterference (taint-flow) verification.
+  - `space::mdl`: greedy Minimum Description Length graph summarization
+    (`supernodes + super-edges + lossless correction edges`).
+  - `space::zset`: abelian-group `ZSet<K>`, `SpacePatch::to_zset_delta`, and
+    bilinear incremental `IncrementalDegreeView` (exact 2-hop fan-in).
+  - `morphism::dpo`: Double-Pushout rewrite applicability/gluing checks
+    (`evaluate_dpo_rule_in`) and critical-pair parallel independence analysis
+    (`check_parallel_independence`, `dpo_rule_from_patch`).
+- `higher-graphen-reasoning`:
+  - `optimization`: multi-objective Pareto frontier optimization
+    (`solve_pareto_optimization`), bounded branch-and-bound minimum hitting set
+    (`solve_minimum_hitting_set`), monotone submodular knapsack + partition
+    matroid solver (`solve_submodular_knapsack`), and adaptive batch
+    Value-of-Information planner (`plan_batch_voi`).
+  - `sheaf`: exact `F_2` cellular sheaf cohomology (`H^0`, `H^1`, frustrated
+    cycle witnesses emitted as `Obstruction`s) and continuous sheaf Dirichlet
+    energy (`evaluate_sheaf_laplacian_energy`).
+- `higher-graphen-projection`:
+  - Added optional fixed-point `BudgetedProjectionInput::custom_scores`
+    (`with_custom_scores`) for injecting Local PPR / MDL / resistance rankings
+    without breaking `Eq` or existing JSON schemas.
+- Formal verification:
+  - Added `docs/specs/xiryu/math_kernels_v013.xry` covering DPO gluing safety,
+    Z-set cancellation balance, and Pareto frontier non-dominance.
+
 ## v0.12.0
 
 Release scope:

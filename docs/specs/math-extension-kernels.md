@@ -190,6 +190,13 @@ goal      -> cover all required obstruction ids with minimum cost
 Optimization produces recommendations and rankings. It does not apply a
 candidate or change its review status.
 
+Implemented MVP surface:
+
+- `higher_graphen_reasoning::optimization::solve_pareto_optimization`
+- `higher_graphen_reasoning::optimization::solve_minimum_hitting_set`
+- `higher_graphen_reasoning::optimization::solve_submodular_knapsack`
+- `higher_graphen_reasoning::optimization::plan_batch_voi`
+
 ## Information Theory For Projections
 
 ### Purpose
@@ -656,3 +663,16 @@ Each kernel is ready to enter the MVP surface only when it has:
 - JSON round-trip tests;
 - source boundary and information-loss declarations when used by runtime;
 - no silent review-status promotion.
+
+## Additional v0.13.0 Kernels
+
+| Kernel module | Package | Core operations |
+| --- | --- | --- |
+| `space::spectral` | `higher-graphen-structure` | `local_ppr_in`, `effective_resistance_in`, `hodge_decompose_1_chains` |
+| `space::semiring` | `higher-graphen-structure` | `Semiring`, `TropicalWeight`, `ConfidenceWeight`, `WhyProvenance`, `solve_semiring_paths_in` |
+| `space::fca` | `higher-graphen-structure` | `FormalContext`, `compute_concept_lattice` |
+| `space::slicing` | `higher-graphen-structure` | `compute_post_dominators_in`, `compute_backward_slice_in`, `check_noninterference_in` |
+| `space::mdl` | `higher-graphen-structure` | `summarize_graph_mdl_in` |
+| `space::zset` | `higher-graphen-structure` | `ZSet`, `SpacePatch::to_zset_delta`, `IncrementalDegreeView` |
+| `morphism::dpo` | `higher-graphen-structure` | `evaluate_dpo_rule_in`, `check_parallel_independence`, `dpo_rule_from_patch` |
+| `sheaf` | `higher-graphen-reasoning` | `analyze_sheaf_cohomology`, `evaluate_sheaf_laplacian_energy` |
