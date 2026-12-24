@@ -15,6 +15,7 @@ consumer-specific vocabulary.
     `query_incidences_view`, `list_cells_in_space`, `list_incidences_in_space`,
     `list_complexes_in_space`, `count_cells_in_space`
   - Indexed adjacency: `incident_edges(space_id, cell_id, direction, relation_types)`
+    and `incident_edges_batch(space_id, cell_ids, direction, relation_types)`
     respecting both `Directed` and `Undirected` orientations and returning
     results sorted deterministically by `incidence.id`
   - Snapshot export: `export_snapshot`
@@ -26,7 +27,8 @@ signatures.
 
 ## Generic Engines
 
-- `higher_graphen_structure::space::{reachable_in, walk_paths_in, find_simple_cycles_in, matches_path_pattern_in, analyze_graph_in}`
+- `higher_graphen_structure::space::{reachable_in, walk_paths_in, find_simple_cycles_in, matches_path_pattern_in, analyze_graph_in, analyze_subgraph_in}`
+- `higher_graphen_projection::project_budgeted_in`
 - `higher_graphen_reasoning::model_checking::ModelChecker<'a, S: SpaceReader + ?Sized = InMemorySpaceStore>`
   and free functions (`check_model`, `check_required_event`,
   `check_always_before`, `check_dead_ends`, `check_temporal_property`)
@@ -35,14 +37,30 @@ signatures.
 
 - All HigherGraphen tables are prefixed `hg_` (`hg_meta`, `hg_spaces`,
   `hg_cells`, `hg_cell_contexts`, `hg_cell_boundaries`, `hg_incidences`,
-  `hg_complexes`, `hg_complex_cells`, `hg_complex_incidences`) so downstream
-  applications can co-locate sidecar tables in the same database file.
+  `hg_complexes`, `hg_complex_cells`, `hg_complex_incidences`,
+  `hg_accepted_resolutions`) so downstream applications can co-locate sidecar
+  tables in the same database file.
+- Schema version `2` adds idempotent migrations from v1 databases:
+  - `hg_cells.source_kind` and `hg_incidences.source_kind` allow standard
+    `Provenance` records to store `provenance_json = NULL` and reconstruct
+    losslessly, while extended `Provenance` and legacy v1 rows decode from
+    `provenance_json`.
+  - `hg_spaces.has_undirected` tracks whether any undirected incidence exists in
+    a space (backfilled on migration and maintained across upserts, orientation
+    flips, removals, cascade deletes, clears, and savepoint rollbacks) so
+    `incident_edges` and chunked `incident_edges_batch` queries skip the `UNION`
+    undirected branch on directed-only spaces.
+  - `hg_accepted_resolutions` provides a domain-neutral persistent ledger
+    keyed by `(space_id, resolution_key)` exposed via `AcceptedResolution` CRUD
+    methods on `SqliteSpaceStore` and `SqliteSpaceTx`.
 - `SqliteSpaceStore::with_transaction` exposes `SqliteSpaceTx::connection()` so
-  graph patches and downstream sidecar rows commit atomically in one ACID
-  transaction; individual `apply_space_patch` calls use SQLite savepoints.
-- `incident_edges` uses indexed `UNION` queries over
+  graph patches, accepted resolutions, and downstream sidecar rows commit
+  atomically in one ACID transaction; individual `apply_space_patch` calls use
+  SQLite savepoints.
+- `incident_edges` and `incident_edges_batch` use indexed queries over
   `idx_hg_inc_from (space_id, from_cell_id, relation_type, inc_id)` and
-  `idx_hg_inc_to (space_id, to_cell_id, relation_type, inc_id)`.
+  `idx_hg_inc_to (space_id, to_cell_id, relation_type, inc_id)` (with `UNION`
+  when undirected incidences exist or `Direction::Both` is requested).
 - `vacuum_into` writes a WAL-safe snapshot via temporary file + `VACUUM INTO` +
   atomic rename.
 - Formal safety/atomicity model: `docs/specs/xiryu/sqlite_space_adapter.xry`.

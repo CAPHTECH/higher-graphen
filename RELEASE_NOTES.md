@@ -1,5 +1,62 @@
 # Release Notes
 
+## v0.10.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.10.0`.
+- Adds bounded local-only subgraph analytics (`higher-graphen-structure`),
+  budgeted hierarchical projection with explicit loss accounting
+  (`higher-graphen-projection`), batched frontier adjacency queries across
+  traversal and model checking, SQLite schema v2 storage optimizations
+  (lossless standard `provenance_json` omission and `has_undirected` fast path),
+  and a domain-neutral persistent accepted resolutions ledger in
+  `higher-graphen-store-sqlite`. No consumer domain vocabulary. Formal model:
+  `docs/specs/xiryu/sqlite_space_adapter.xry` (k-induction verified, structure
+  checked).
+
+Highlights:
+
+- `higher-graphen-structure`:
+  - Added bounded local-only subgraph analytics (`SubgraphAnalyticsInput`,
+    `SubgraphAnalyticsReport`, `analyze_subgraph_in`, and
+    `InMemorySpaceStore::analyze_subgraph`) expanding strictly via
+    `SpaceReader::incident_edges` with deterministic `max_depth` / `max_cells`
+    bounds, truncation frontier reporting, impact cones, dominator candidates,
+    boundary cells, and summary cell selection.
+  - Added `SpaceReader::incident_edges_batch` (with a backward-compatible
+    default implementation) and updated `ReachabilitySearch` to expand BFS
+    frontiers layer-by-layer via batched adjacency lookups while preserving
+    exact deterministic ordering.
+- `higher-graphen-projection`:
+  - Added budgeted hierarchical projection (`BudgetedProjectionInput`,
+    `BudgetedProjectionEntry`, `BudgetedProjectionReport`,
+    `project_budgeted_in`) supporting optional complex and/or seed+depth
+    scoping, explicit `item_budget`, deterministic priority ordering, and
+    structured loss reporting (`omitted_cell_ids`, `coverage_ratio`,
+    `information_loss`, and `ProjectionLossReport` via
+    `measure_projection_loss`).
+- `higher-graphen-reasoning`:
+  - Updated `ModelChecker` BFS search (`Search` and `TemporalSearch`) to use
+    `SpaceReader::incident_edges_batch` per frontier layer with exact
+    deterministic parity.
+- `higher-graphen-store-sqlite`:
+  - Upgraded schema to v2 with idempotent migration from v1 databases:
+    - Added `source_kind` columns to `hg_cells` and `hg_incidences` so standard
+      `Provenance` records omit `provenance_json` (`NULL`) and reconstruct
+      losslessly, while extended provenance and legacy v1 rows retain full JSON
+      decoding.
+    - Added `hg_spaces.has_undirected` (with legacy backfill and full
+      maintenance across upserts, flips, removals, cascade deletes, clears, and
+      savepoint rollbacks) so directed `incident_edges` and chunked
+      `incident_edges_batch` queries skip the `UNION` undirected branch when a
+      space has no undirected incidences.
+    - Added the domain-neutral `hg_accepted_resolutions` ledger table and
+      `AcceptedResolution` CRUD APIs (`upsert_accepted_resolution`,
+      `remove_accepted_resolution`, `get_accepted_resolution`,
+      `list_accepted_resolutions`) on `SqliteSpaceStore` and `SqliteSpaceTx`.
+
 ## v0.9.0
 
 Release scope:
