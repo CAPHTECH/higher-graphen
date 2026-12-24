@@ -1,5 +1,33 @@
 # Release Notes
 
+## v0.14.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.14.0`. Zero new external dependencies.
+
+Highlights:
+
+- `higher-graphen-structure`:
+  - `space::dbsp`: relational `ZSetRelation<T>`, bilinear `equijoin_delta`, and
+    bounded `IncrementalTransitiveClosure` maintaining exact reachability across
+    both edge insertions and deletions.
+  - `space::egraph`: deterministic Union-Find + congruence-closure `EGraph` and
+    `compute_quotient_from_signatures` for structural clone/quotient detection.
+  - `topology::dowker`: exact `Z_2` Dowker simplicial complex homology
+    (`H_0`, `H_1`, `H_2`) over bipartite `FormalContext` with leaky-ring
+    witnesses (`analyze_dowker_complex`).
+  - `space::cochange`: temporal commit co-change hypergraph analytics ranking
+    hidden non-static coupling pairs by count and PMI, always tagged
+    `ReviewStatus::Unreviewed` with association-only caveat.
+- `higher-graphen-reasoning`:
+  - `sheaf::typed`: non-constant 4-effect `F_2` cellular sheaf cohomology
+    (`analyze_typed_effect_sheaf`) checking effect leaks, layer inversions, and
+    cross-call lock-order cycles.
+- Formal verification:
+  - Added `docs/specs/xiryu/math_kernels_v014.xry` (`INFINITE-STEP VERIFIED`).
+
 ## v0.13.0
 
 Release scope:

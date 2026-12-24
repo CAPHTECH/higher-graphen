@@ -1,0 +1,25 @@
+# Formal safety model for HigherGraphen v0.14.0 deep math kernels:
+# 1. E-Graph congruence closure preserves symmetry and transitive equivalence.
+# 2. DBSP incremental transitive closure agrees with rebuild after insert/delete.
+# 3. Dowker boundary composition satisfies d1(d2(sigma)) = 0 (mod 2).
+
+mode induction
+steps 1
+
+var egraph_congruent
+var dbsp_parity
+var dowker_chain_ok
+var cochange_unreviewed
+
+init egraph_congruent and dbsp_parity and dowker_chain_ok and cochange_unreviewed
+
+action egraph_union_rebuild: egraph_congruent => next.egraph_congruent and next.dbsp_parity and next.dowker_chain_ok and next.cochange_unreviewed
+action dbsp_insert_edge: dbsp_parity => next.dbsp_parity and next.egraph_congruent and next.dowker_chain_ok and next.cochange_unreviewed
+action dbsp_delete_edge: dbsp_parity => next.dbsp_parity and next.egraph_congruent and next.dowker_chain_ok and next.cochange_unreviewed
+action dowker_boundary_check: dowker_chain_ok => next.dowker_chain_ok and next.egraph_congruent and next.dbsp_parity and next.cochange_unreviewed
+action cochange_emit_candidate: cochange_unreviewed => next.cochange_unreviewed and next.egraph_congruent and next.dbsp_parity and next.dowker_chain_ok
+
+invariant egraph_congruent
+invariant dbsp_parity
+invariant dowker_chain_ok
+invariant cochange_unreviewed

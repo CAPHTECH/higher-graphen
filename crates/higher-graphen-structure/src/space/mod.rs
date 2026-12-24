@@ -1,7 +1,10 @@
 //! Space, cell, incidence, complex, boundary, and storage abstractions for HigherGraphen.
 
 pub mod adapter;
+pub mod cochange;
 pub mod coverage;
+pub mod dbsp;
+pub mod egraph;
 pub mod fca;
 pub mod graph_analytics;
 pub mod mdl;
@@ -21,7 +24,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub use adapter::*;
+pub use cochange::*;
 pub use coverage::*;
+pub use dbsp::*;
+pub use egraph::*;
 pub use fca::*;
 pub use graph_analytics::*;
 pub use mdl::*;
@@ -36,6 +42,12 @@ pub use subgraph::*;
 pub use traversal::*;
 pub use zset::*;
 
+#[cfg(test)]
+mod cochange_tests;
+#[cfg(test)]
+mod dbsp_tests;
+#[cfg(test)]
+mod egraph_tests;
 #[cfg(test)]
 mod fca_tests;
 #[cfg(test)]

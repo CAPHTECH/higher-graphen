@@ -675,4 +675,8 @@ Each kernel is ready to enter the MVP surface only when it has:
 | `space::mdl` | `higher-graphen-structure` | `summarize_graph_mdl_in` |
 | `space::zset` | `higher-graphen-structure` | `ZSet`, `SpacePatch::to_zset_delta`, `IncrementalDegreeView` |
 | `morphism::dpo` | `higher-graphen-structure` | `evaluate_dpo_rule_in`, `check_parallel_independence`, `dpo_rule_from_patch` |
-| `sheaf` | `higher-graphen-reasoning` | `analyze_sheaf_cohomology`, `evaluate_sheaf_laplacian_energy` |
+| `sheaf` | `higher-graphen-reasoning` | `analyze_sheaf_cohomology`, `evaluate_sheaf_laplacian_energy`, `analyze_typed_effect_sheaf` |
+| `space::dbsp` | `higher-graphen-structure` | `ZSetRelation`, `equijoin`, `equijoin_delta`, `IncrementalTransitiveClosure` |
+| `space::egraph` | `higher-graphen-structure` | `EGraph`, `compute_quotient_from_signatures` |
+| `topology::dowker` | `higher-graphen-structure` | `DowkerInput`, `analyze_dowker_complex` |
+| `space::cochange` | `higher-graphen-structure` | `CommitHyperedge`, `analyze_cochange_hypergraph` |

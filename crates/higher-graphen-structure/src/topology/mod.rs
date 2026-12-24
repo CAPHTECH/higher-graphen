@@ -297,5 +297,10 @@ pub use distance::{
     PersistencePoint, EMPTY_DIAGRAM_PAIR_OBSTRUCTION_TYPE, STRUCTURAL_DRIFT_OBSTRUCTION_TYPE,
 };
 
+pub mod dowker;
+pub use dowker::{analyze_dowker_complex, DowkerHomologyReport, DowkerInput};
+
+#[cfg(test)]
+mod dowker_tests;
 #[cfg(test)]
 mod tests;
