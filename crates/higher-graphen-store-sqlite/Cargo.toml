@@ -13,6 +13,7 @@ categories.workspace = true
 
 [dependencies]
 higher-graphen-core.workspace = true
+higher-graphen-evidence.workspace = true
 higher-graphen-structure.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true
@@ -20,6 +21,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 higher-graphen-reasoning.workspace = true
+proptest = "1"
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBeha
 use std::time::Duration;
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
-pub const SQLITE_SCHEMA_VERSION: &str = "3";
+pub const SQLITE_SCHEMA_VERSION: &str = "4";
 
 const CONNECTION_PRAGMAS_SQL: &str = "
 PRAGMA busy_timeout = 15000;
@@ -135,6 +135,50 @@ CREATE INDEX IF NOT EXISTS idx_hg_res_space_from
     ON hg_accepted_resolutions(space_id, from_cell_id, resolution_key);
 CREATE INDEX IF NOT EXISTS idx_hg_res_space_rel
     ON hg_accepted_resolutions(space_id, relation_type, resolution_key);
+
+CREATE TABLE IF NOT EXISTS hg_evidence (
+    space_id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    subject_cell_id TEXT NOT NULL,
+    target_cell_id TEXT,
+    verdict TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    observation_count INTEGER,
+    review_status TEXT NOT NULL,
+    source_uri TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    watermarks_json TEXT NOT NULL DEFAULT '[]',
+    propagation_scopes_json TEXT NOT NULL DEFAULT '[]',
+    witness_json TEXT,
+    PRIMARY KEY (space_id, evidence_id)
+);
+CREATE INDEX IF NOT EXISTS idx_hg_ev_space_subject
+    ON hg_evidence(space_id, subject_cell_id, evidence_id);
+CREATE INDEX IF NOT EXISTS idx_hg_ev_space_kind
+    ON hg_evidence(space_id, kind, evidence_id);
+
+CREATE TABLE IF NOT EXISTS hg_mat_views (
+    space_pk INTEGER NOT NULL,
+    view_id TEXT NOT NULL,
+    relation_types_json TEXT NOT NULL DEFAULT '[]',
+    source_context_id TEXT,
+    exclude_target_contexts_json TEXT NOT NULL DEFAULT '[]',
+    max_depth INTEGER NOT NULL,
+    PRIMARY KEY (space_pk, view_id)
+);
+
+CREATE TABLE IF NOT EXISTS hg_mat_reach (
+    space_pk INTEGER NOT NULL,
+    view_id TEXT NOT NULL,
+    source_pk INTEGER NOT NULL,
+    target_pk INTEGER NOT NULL,
+    min_hops INTEGER NOT NULL,
+    PRIMARY KEY (space_pk, view_id, source_pk, target_pk)
+);
+CREATE INDEX IF NOT EXISTS idx_hg_mat_reach_target
+    ON hg_mat_reach(space_pk, view_id, target_pk, source_pk);
 ";
 
 const WAL_RETRY_ATTEMPTS: usize = 30;
