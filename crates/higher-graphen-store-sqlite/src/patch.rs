@@ -102,6 +102,54 @@ impl<'a> SqliteSpaceTx<'a> {
         resolution::list_accepted_resolutions(&self.tx, space_id, from_cell_id, relation_type)
     }
 
+    /// Inserts or updates an evidence ledger record inside this transaction.
+    pub fn upsert_evidence(
+        &mut self,
+        record: &higher_graphen_evidence::ledger::LedgerEvidenceRecord,
+    ) -> Result<()> {
+        crate::evidence::upsert_evidence(&self.tx, record)
+    }
+
+    /// Inserts or updates a batch of evidence ledger records inside this transaction.
+    pub fn upsert_evidence_batch(
+        &mut self,
+        records: &[higher_graphen_evidence::ledger::LedgerEvidenceRecord],
+    ) -> Result<()> {
+        crate::evidence::upsert_evidence_batch(&self.tx, records)
+    }
+
+    /// Removes an evidence ledger record by identifier inside this transaction.
+    pub fn remove_evidence(&mut self, space_id: &Id, evidence_id: &str) -> Result<bool> {
+        crate::evidence::remove_evidence(&self.tx, space_id, evidence_id)
+    }
+
+    /// Removes all evidence ledger records of `kind` within `space_id`.
+    pub fn remove_evidence_by_kind(&mut self, space_id: &Id, kind: &str) -> Result<usize> {
+        crate::evidence::remove_evidence_by_kind(&self.tx, space_id, kind)
+    }
+
+    /// Registers or replaces a materialized reachability view and builds its rows.
+    pub fn register_materialized_reach_view(
+        &mut self,
+        spec: &crate::mat_view::MaterializedReachSpec,
+    ) -> Result<usize> {
+        crate::mat_view::register_view(&self.tx, spec)
+    }
+
+    /// Removes a materialized reachability view and all of its rows.
+    pub fn remove_materialized_reach_view(&mut self, space_id: &Id, view_id: &str) -> Result<bool> {
+        crate::mat_view::remove_view(&self.tx, space_id, view_id)
+    }
+
+    /// Rebuilds all materialized reachability rows for `view_id` from scratch.
+    pub fn rebuild_materialized_reach_view(
+        &mut self,
+        space_id: &Id,
+        view_id: &str,
+    ) -> Result<usize> {
+        crate::mat_view::rebuild_view(&self.tx, space_id, view_id)
+    }
+
     pub(crate) fn commit(self) -> Result<()> {
         self.tx.commit().map_err(|err| sql_err("tx.commit", err))
     }
@@ -173,6 +221,7 @@ fn apply_patch_conn(conn: &Connection, patch: SpacePatch) -> Result<SpacePatchRe
     let (undirected_added, undirected_recheck) = tracker.undirected_flags();
     sync_space_has_undirected(conn, &patch.space_id, undirected_added, undirected_recheck)?;
     verify_touched_cells(conn, &patch.space_id, &touched_cells)?;
+    crate::mat_view_sync::sync_views_for_patch(conn, &patch.space_id, &tracker.change_summary())?;
     Ok(tracker.into_receipt(&patch.space_id))
 }
 
@@ -370,9 +419,9 @@ fn apply_remove_cell(
 
     detach_boundary_inverses(conn, &existing, tracker, touched_cells)?;
     detach_coboundary_inverses(conn, &existing, tracker, touched_cells)?;
-    delete_cell(conn, cell_id)?;
+    let removed_pk = delete_cell(conn, cell_id)?;
     touched_cells.remove(cell_id);
-    tracker.record_cell_removed(cell_id);
+    tracker.record_cell_removed(cell_id, removed_pk);
     Ok(())
 }
 
@@ -425,8 +474,8 @@ fn cascade_remove_cell(
     strip_from_complexes(conn, &affected_cxs, &doomed_cells, &doomed_incs, tracker)?;
     for cid in &doomed_cells {
         touched_cells.remove(cid);
-        delete_cell(conn, cid)?;
-        tracker.record_cell_removed(cid);
+        let removed_pk = delete_cell(conn, cid)?;
+        tracker.record_cell_removed(cid, removed_pk);
     }
     Ok(())
 }

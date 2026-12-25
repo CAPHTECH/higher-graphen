@@ -1,0 +1,53 @@
+# Formal safety model for HigherGraphen v0.15 foundation:
+# 1. Assurance lattice fail-closed staleness and violation propagation.
+# 2. Evidence ingestion preserves Unreviewed status (never auto-accepted).
+# 3. Persistent DBSP materialized reachability view parity under edge/context/clear ops.
+
+mode induction
+steps 3
+
+var proof_fresh
+var proof_granted
+var vio_fresh
+var vio_propagated
+var ev_ingested
+var ev_auto_accepted
+var src_in_ctx
+var tgt_excluded
+var edge_present
+var mat_reach
+var ref_reach
+
+init not proof_fresh and not proof_granted
+init not vio_fresh and not vio_propagated
+init not ev_ingested and not ev_auto_accepted
+init src_in_ctx and not tgt_excluded and not edge_present and not mat_reach and not ref_reach
+
+# Assurance lattice: fresh proof grants proof tier only when no active violation exists.
+action ingest_fresh_proof: not proof_fresh and not vio_fresh and not ev_auto_accepted => next.proof_fresh and next.proof_granted and next.ev_ingested
+action proof_becomes_stale: proof_fresh => not next.proof_fresh and not next.proof_granted
+action fresh_violation_arrives: not vio_fresh and not ev_auto_accepted => next.vio_fresh and next.vio_propagated and not next.proof_granted and next.ev_ingested
+action violation_becomes_stale: vio_fresh => not next.vio_fresh and not next.vio_propagated
+
+# Materialized view parity: edge, source context, target exclusion, and clear operations.
+action add_edge: not edge_present => next.edge_present and (next.mat_reach <-> (src_in_ctx and not tgt_excluded)) and (next.ref_reach <-> (src_in_ctx and not tgt_excluded))
+action remove_edge: edge_present => not next.edge_present and not next.mat_reach and not next.ref_reach
+action toggle_src_ctx_on: not src_in_ctx => next.src_in_ctx and (next.mat_reach <-> (edge_present and not tgt_excluded)) and (next.ref_reach <-> (edge_present and not tgt_excluded))
+action toggle_src_ctx_off: src_in_ctx => not next.src_in_ctx and not next.mat_reach and not next.ref_reach
+action exclude_target: not tgt_excluded => next.tgt_excluded and not next.mat_reach and not next.ref_reach
+action unexclude_target: tgt_excluded => not next.tgt_excluded and (next.mat_reach <-> (edge_present and src_in_ctx)) and (next.ref_reach <-> (edge_present and src_in_ctx))
+action clear_space: edge_present => not next.edge_present and not next.mat_reach and not next.ref_reach
+
+# Invariant 1: Proof tier requires a fresh proof and zero active violations.
+invariant proof_granted -> (proof_fresh and not vio_fresh)
+
+# Invariant 2: Active violation always blocks proof tiers and tracks violation freshness.
+invariant vio_propagated -> not proof_granted
+invariant vio_propagated -> vio_fresh
+
+# Invariant 3: Evidence ingestion never auto-accepts claims.
+invariant ev_ingested -> not ev_auto_accepted
+
+# Invariant 4: Materialized reachability matches reference definition under every transition.
+invariant mat_reach <-> ref_reach
+invariant mat_reach -> (edge_present and src_in_ctx and not tgt_excluded)

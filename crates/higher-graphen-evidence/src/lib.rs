@@ -5,4 +5,5 @@
 
 pub mod causal;
 pub mod confidence;
+pub mod ledger;
 pub mod prover;

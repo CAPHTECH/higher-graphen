@@ -42,6 +42,36 @@ impl<V: Clone + PartialEq> EntityTracker<V> {
         self.after.insert(id, value);
     }
 
+    fn changed_pairs(&self) -> Vec<(Option<V>, Option<V>)> {
+        let mut out = Vec::new();
+        for (id, before) in &self.before {
+            let after = self
+                .after
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| before.clone());
+            if before != &after {
+                out.push((before.clone(), after));
+            }
+        }
+        out
+    }
+
+    fn changed_ids(&self) -> BTreeSet<Id> {
+        let mut out = BTreeSet::new();
+        for (id, before) in &self.before {
+            let after = self
+                .after
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| before.clone());
+            if before != &after {
+                out.insert(id.clone());
+            }
+        }
+        out
+    }
+
     fn into_diff(self) -> (Vec<Id>, Vec<Id>, Vec<Id>) {
         let mut added = Vec::new();
         let mut updated = Vec::new();
@@ -68,6 +98,7 @@ pub(crate) struct PatchTracker {
     incidences: EntityTracker<Incidence>,
     complexes: EntityTracker<Complex>,
     cell_spaces: BTreeMap<Id, Id>,
+    removed_cell_pks: BTreeSet<i64>,
     undirected_added: bool,
     undirected_recheck: bool,
 }
@@ -85,6 +116,7 @@ impl PatchTracker {
                 "SELECT 1 FROM hg_complexes LIMIT 1",
             )?),
             cell_spaces: BTreeMap::new(),
+            removed_cell_pks: BTreeSet::new(),
             undirected_added: false,
             undirected_recheck: false,
         })
@@ -112,9 +144,20 @@ impl PatchTracker {
         self.cells.record_after(cell.id.clone(), Some(cell));
     }
 
-    pub(crate) fn record_cell_removed(&mut self, id: &Id) {
+    pub(crate) fn record_cell_removed(&mut self, id: &Id, removed_pk: Option<i64>) {
         self.cell_spaces.remove(id);
+        if let Some(pk) = removed_pk {
+            self.removed_cell_pks.insert(pk);
+        }
         self.cells.record_after(id.clone(), None);
+    }
+
+    pub(crate) fn change_summary(&self) -> crate::mat_view_sync::PatchChangeSummary {
+        crate::mat_view_sync::PatchChangeSummary {
+            changed_cell_ids: self.cells.changed_ids(),
+            removed_cell_pks: self.removed_cell_pks.clone(),
+            changed_incidences: self.incidences.changed_pairs(),
+        }
     }
 
     pub(crate) fn touch_incidence(
@@ -283,8 +326,9 @@ fn sync_cell_aux_tables(
     Ok(())
 }
 
-pub(crate) fn delete_cell(conn: &Connection, cell_id: &Id) -> Result<()> {
-    if let Some(c_pk) = cell_pk_opt(conn, cell_id)? {
+pub(crate) fn delete_cell(conn: &Connection, cell_id: &Id) -> Result<Option<i64>> {
+    let removed = cell_pk_opt(conn, cell_id)?;
+    if let Some(c_pk) = removed {
         conn.prepare_cached("DELETE FROM hg_cell_contexts WHERE cell_pk = ?1")
             .map_err(|err| sql_err("del_cell_ctx.prepare", err))?
             .execute(params![c_pk])
@@ -298,7 +342,7 @@ pub(crate) fn delete_cell(conn: &Connection, cell_id: &Id) -> Result<()> {
             .execute(params![c_pk])
             .map_err(|err| sql_err("del_cell.exec", err))?;
     }
-    Ok(())
+    Ok(removed)
 }
 
 pub(crate) fn write_incidence(conn: &Connection, inc: &Incidence) -> Result<()> {
@@ -632,6 +676,7 @@ pub(crate) fn clear_space_elements(conn: &Connection, space_id: &Id) -> Result<(
             .map_err(|err| sql_err("clear_space_elements", err))?;
     }
     for sql in [
+        "DELETE FROM hg_mat_reach WHERE space_pk = ?1",
         "DELETE FROM hg_incidences WHERE space_pk = ?1",
         "DELETE FROM hg_cell_boundaries WHERE space_pk = ?1",
         "DELETE FROM hg_cell_contexts WHERE space_pk = ?1",

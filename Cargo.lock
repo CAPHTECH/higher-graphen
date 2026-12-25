@@ -263,6 +263,7 @@ name = "higher-graphen-evidence"
 version = "0.14.1"
 dependencies = [
  "higher-graphen-core 0.14.1",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -348,8 +349,10 @@ name = "higher-graphen-store-sqlite"
 version = "0.14.1"
 dependencies = [
  "higher-graphen-core 0.14.1",
+ "higher-graphen-evidence",
  "higher-graphen-reasoning 0.14.1",
  "higher-graphen-structure 0.14.1",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

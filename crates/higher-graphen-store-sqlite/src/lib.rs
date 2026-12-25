@@ -7,6 +7,9 @@
 
 mod batch_read;
 mod codec;
+mod evidence;
+mod mat_view;
+mod mat_view_sync;
 mod patch;
 mod patch_ops;
 mod read;
@@ -31,6 +34,12 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use higher_graphen_evidence::ledger::{
+    AssuranceCounts, AssuranceEvalConfig, AssuranceReport, AssuranceSubject, AssuranceTier,
+    EvidenceQuery, EvidenceVerdict, LedgerEvidenceRecord, SymbolAssuranceEntry, VerificationScope,
+    Watermark,
+};
+pub use mat_view::MaterializedReachSpec;
 pub use patch::SqliteSpaceTx;
 pub use resolution::AcceptedResolution;
 pub use schema::SQLITE_SCHEMA_VERSION;
@@ -111,6 +120,108 @@ impl SqliteSpaceStore {
         relation_type: Option<&str>,
     ) -> Result<Vec<AcceptedResolution>> {
         resolution::list_accepted_resolutions(&self.conn, space_id, from_cell_id, relation_type)
+    }
+
+    /// Inserts or updates an evidence ledger record in `hg_evidence`.
+    pub fn upsert_evidence(&mut self, record: &LedgerEvidenceRecord) -> Result<()> {
+        self.with_transaction(|tx| tx.upsert_evidence(record))
+    }
+
+    /// Inserts or updates a batch of evidence ledger records atomically in `hg_evidence`.
+    pub fn upsert_evidence_batch(&mut self, records: &[LedgerEvidenceRecord]) -> Result<()> {
+        self.with_transaction(|tx| tx.upsert_evidence_batch(records))
+    }
+
+    /// Removes an evidence ledger record from `hg_evidence`.
+    pub fn remove_evidence(&mut self, space_id: &Id, evidence_id: &str) -> Result<bool> {
+        self.with_transaction(|tx| tx.remove_evidence(space_id, evidence_id))
+    }
+
+    /// Removes all evidence ledger records of `kind` within `space_id`.
+    pub fn remove_evidence_by_kind(&mut self, space_id: &Id, kind: &str) -> Result<usize> {
+        self.with_transaction(|tx| tx.remove_evidence_by_kind(space_id, kind))
+    }
+
+    /// Counts evidence ledger records stored for `space_id`.
+    pub fn count_evidence(&self, space_id: &Id) -> Result<usize> {
+        evidence::count_evidence(&self.conn, space_id)
+    }
+
+    /// Reads one evidence ledger record from `hg_evidence`.
+    pub fn get_evidence(
+        &self,
+        space_id: &Id,
+        evidence_id: &str,
+    ) -> Result<Option<LedgerEvidenceRecord>> {
+        evidence::get_evidence(&self.conn, space_id, evidence_id)
+    }
+
+    /// Lists evidence ledger records matching `query` in deterministic `evidence_id` order.
+    pub fn list_evidence(
+        &self,
+        space_id: &Id,
+        query: &EvidenceQuery,
+    ) -> Result<Vec<LedgerEvidenceRecord>> {
+        evidence::list_evidence(&self.conn, space_id, query)
+    }
+
+    /// Registers or replaces a materialized reachability view and populates `hg_mat_reach`.
+    pub fn register_materialized_reach_view(
+        &mut self,
+        spec: &MaterializedReachSpec,
+    ) -> Result<usize> {
+        self.with_transaction(|tx| tx.register_materialized_reach_view(spec))
+    }
+
+    /// Removes a materialized reachability view definition and all of its rows.
+    pub fn remove_materialized_reach_view(&mut self, space_id: &Id, view_id: &str) -> Result<bool> {
+        self.with_transaction(|tx| tx.remove_materialized_reach_view(space_id, view_id))
+    }
+
+    /// Lists materialized reachability view definitions registered for `space_id`.
+    pub fn list_materialized_reach_views(
+        &self,
+        space_id: &Id,
+    ) -> Result<Vec<MaterializedReachSpec>> {
+        mat_view::list_views(&self.conn, space_id)
+    }
+
+    /// Rebuilds all rows of `view_id` from scratch.
+    pub fn rebuild_materialized_reach_view(
+        &mut self,
+        space_id: &Id,
+        view_id: &str,
+    ) -> Result<usize> {
+        self.with_transaction(|tx| tx.rebuild_materialized_reach_view(space_id, view_id))
+    }
+
+    /// Lists `(target_cell_id, min_hops)` reachable from `source_cell_id` in `view_id`.
+    pub fn query_materialized_reach_from(
+        &self,
+        space_id: &Id,
+        view_id: &str,
+        source_cell_id: &Id,
+    ) -> Result<Vec<(Id, usize)>> {
+        mat_view::query_reach_from(&self.conn, space_id, view_id, source_cell_id)
+    }
+
+    /// Lists `(source_cell_id, min_hops)` reaching `target_cell_id` in `view_id`.
+    pub fn query_materialized_reach_to(
+        &self,
+        space_id: &Id,
+        view_id: &str,
+        target_cell_id: &Id,
+    ) -> Result<Vec<(Id, usize)>> {
+        mat_view::query_reach_to(&self.conn, space_id, view_id, target_cell_id)
+    }
+
+    /// Returns the distinct target cell IDs present in `view_id`.
+    pub fn list_materialized_reach_targets(
+        &self,
+        space_id: &Id,
+        view_id: &str,
+    ) -> Result<std::collections::BTreeSet<Id>> {
+        mat_view::list_reach_targets(&self.conn, space_id, view_id)
     }
 
     /// Executes `f` inside a single ACID SQLite transaction.
