@@ -1,5 +1,39 @@
 # Release Notes
 
+## v0.15.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.15.0`. Zero new external dependencies.
+
+Highlights:
+
+- `higher-graphen-evidence`:
+  - `ledger`: domain-neutral `LedgerEvidenceRecord`, `Watermark`,
+    `EvidenceVerdict`, `VerificationScope`, `AssuranceTier`
+    (`Unverified < StaticTested < Executed < BoundedCheck < UnboundedProof`),
+    `EvidenceQuery`, `is_record_fresh`, `select_latest_coverage_snapshots`, and
+    `evaluate_assurance`.
+  - Fail-closed staleness on missing or mismatched watermarks, deterministic
+    snapshot tie-breaking (latest `recorded_at`, preferred `kind`, lowest
+    `observation_count`), scope-level violation propagation, and
+    `ReviewStatus::Unreviewed` preservation by default, backed by `proptest`
+    invariant checks.
+- `higher-graphen-store-sqlite` (`SQLITE_SCHEMA_VERSION = "4"`):
+  - Additive in-place upgrade from Schema v3 preserving all existing tables.
+  - Persistent `hg_evidence` ledger APIs (`upsert_evidence`,
+    `upsert_evidence_batch`, `remove_evidence`, `remove_evidence_by_kind`,
+    `get_evidence`, `list_evidence`, `count_evidence`).
+  - Persistent incremental DBSP materialized reachability views
+    (`hg_mat_views`, `hg_mat_reach`, `MaterializedReachSpec`) maintained
+    atomically inside `SpacePatch`, savepoint rollback, and `clear_space`
+    transactions using a shared bounded BFS core, verified with `proptest`
+    differential rebuild parity.
+- Formal verification:
+  - Added `docs/specs/xiryu/assurance_and_mat_views_v015.xry`
+    (`INFINITE-STEP VERIFIED`, `k-induction`, `kernel-certified`).
+
 ## v0.14.0
 
 Release scope:
