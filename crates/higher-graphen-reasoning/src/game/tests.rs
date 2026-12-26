@@ -327,6 +327,26 @@ fn flat_to_profile(mut flat: usize, dims: &[usize]) -> Vec<usize> {
     out
 }
 
+fn exact_dyadic_sub(a: f64, b: f64) -> (super::exact::BigInt, i32) {
+    let (ma, ea) = super::exact::decode_f64_exact(a).expect("finite a");
+    let (mb, eb) = super::exact::decode_f64_exact(b).expect("finite b");
+    let e_min = ea.min(eb);
+    let diff = ma
+        .shl((ea - e_min) as usize)
+        .sub(&mb.shl((eb - e_min) as usize));
+    (diff, e_min)
+}
+
+fn exact_dyadic_cmp(
+    a: &(super::exact::BigInt, i32),
+    b: &(super::exact::BigInt, i32),
+) -> std::cmp::Ordering {
+    let e_min = a.1.min(b.1);
+    let lhs = a.0.shl((a.1 - e_min) as usize);
+    let rhs = b.0.shl((b.1 - e_min) as usize);
+    lhs.cmp_val(&rhs)
+}
+
 fn verify_single_best_response_step(
     game: &NormalFormGame,
     from: &[usize],
@@ -340,16 +360,35 @@ fn verify_single_best_response_step(
         game.payoff(from).expect("f")[player],
         game.payoff(to).expect("t")[player],
     );
+    let actual_ex = exact_dyadic_sub(next, base);
+    let eps_ex = super::exact::decode_f64_exact(eps).expect("finite eps");
+    assert_eq!(
+        exact_dyadic_cmp(&actual_ex, &eps_ex),
+        std::cmp::Ordering::Greater
+    );
     let actual = next - base;
-    assert!((actual - reported_gain).abs() <= 1e-12 * actual.abs().max(1.0) && actual > eps);
-    let max_g = (0..game.strategy_labels[player].len())
-        .map(|s| {
-            let mut alt = from.to_vec();
-            alt[player] = s;
-            game.payoff(&alt).expect("alt")[player] - base
-        })
-        .fold(actual, f64::max);
-    assert!(actual + eps >= max_g);
+    assert!((actual - reported_gain).abs() <= 1e-12 * actual.abs().max(1.0));
+    let mut best_ex = actual_ex.clone();
+    for s in 0..game.strategy_labels[player].len() {
+        let mut alt = from.to_vec();
+        alt[player] = s;
+        let cand = exact_dyadic_sub(game.payoff(&alt).expect("alt")[player], base);
+        if exact_dyadic_cmp(&cand, &best_ex) == std::cmp::Ordering::Greater {
+            best_ex = cand;
+        }
+    }
+    let e_min = actual_ex.1.min(eps_ex.1);
+    let actual_plus_eps = (
+        actual_ex
+            .0
+            .shl((actual_ex.1 - e_min) as usize)
+            .add(&eps_ex.0.shl((eps_ex.1 - e_min) as usize)),
+        e_min,
+    );
+    assert_ne!(
+        exact_dyadic_cmp(&actual_plus_eps, &best_ex),
+        std::cmp::Ordering::Less
+    );
 }
 
 #[test]

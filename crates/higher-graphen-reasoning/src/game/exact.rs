@@ -566,8 +566,50 @@ mod tests {
         .expect("g_b");
         let r_b = analyze_game(&g_b).expect("r_b");
         assert!(r_b.pure_nash_equilibria.is_empty());
-        assert!(!r_b.best_response_cycles.is_empty());
-        assert!(!r_b.obstructions.is_empty());
+        assert_eq!(r_b.best_response_cycles.len(), 1);
+        let cyc = &r_b.best_response_cycles[0];
+        assert_eq!(cyc.profile_indices, vec![0, 1, 3, 2]);
+        assert_eq!(cyc.deviating_players, vec![1, 0, 1, 0]);
+        assert_eq!(cyc.step_gains, vec![eps; 4]);
+        assert_eq!(cyc.total_gain, 4.0 * eps);
+        assert_eq!(r_b.obstructions.len(), 1);
+        let ce = r_b.obstructions[0].counterexample.as_ref().expect("ce");
+        assert_eq!(
+            ce.assignments.get("total_gain").map(String::as_str),
+            Some("4e-12")
+        );
+        assert!(ce.description.contains("4e-12"));
+
+        // 3-strategy exact-epsilon best-response boundary (gain + eps >= best).
+        // With `two_m52 = 2^-52` and `eps = 1.0 + two_m52`:
+        // - `[0.0, 1.0, 2.0 + two_m52]`: from 0 -> 1 gives gain 1.0, `1.0 + eps == 2.0 + two_m52 == best`
+        //   so strategy 1 IS an exact eps-Nash (`{1, 2}`), whereas
+        // - `[0.0, 1.0, 2.0 + 2 * two_m52]`: `1.0 + eps < best`, so strategy 1 is strictly NOT eps-Nash (`{2}`).
+        // Also tests a 3-strategy 1-player case where `u2 - u1 = 1.0 + two_m52` is exact in `BigInt`.
+        let two_m52 = 2.0_f64.powi(-52);
+        let cfg_tie = GameAnalysisConfig {
+            improvement_epsilon: 1.0 + two_m52,
+            ..GameAnalysisConfig::default()
+        };
+        let g_tie_in = NormalFormGame::new(
+            id("s:r12b"),
+            vec![id("p0")],
+            vec![lb(3)],
+            vec![vec![0.0], vec![1.0], vec![2.0 + two_m52]],
+        )
+        .expect("g_tie_in");
+        let r_tie_in = analyze_game_with_config(&g_tie_in, &cfg_tie).expect("r_tie_in");
+        assert_eq!(r_tie_in.pure_nash_equilibria, BTreeSet::from([1, 2]));
+
+        let g_tie_out = NormalFormGame::new(
+            id("s:r12c"),
+            vec![id("p0")],
+            vec![lb(3)],
+            vec![vec![0.0], vec![1.0], vec![2.0 + 2.0 * two_m52]],
+        )
+        .expect("g_tie_out");
+        let r_tie_out = analyze_game_with_config(&g_tie_out, &cfg_tie).expect("r_tie_out");
+        assert_eq!(r_tie_out.pure_nash_equilibria, BTreeSet::from([2]));
     }
 
     #[test]

@@ -215,7 +215,9 @@ pub fn is_record_fresh(
 /// Selects the winning coverage snapshot per subject using fail-closed tie-breaking.
 ///
 /// Precedence: newest `recorded_at`, then membership in `preferred_kinds`, then lower
-/// `observation_count` (so `0` beats positive hits on an exact timestamp/kind tie).
+/// `observation_count` (so `0` beats positive hits on an exact timestamp/kind tie), then
+/// lexicographically smaller `(kind, evidence_id, watermarks)` for strict permutation
+/// invariance.
 #[must_use]
 pub fn select_latest_coverage_snapshots<'a>(
     records: &'a [LedgerEvidenceRecord],
@@ -233,6 +235,9 @@ pub fn select_latest_coverage_snapshots<'a>(
             rec.recorded_at,
             preferred_kinds.contains(&rec.kind),
             Reverse(count),
+            Reverse(rec.kind.as_str()),
+            Reverse(rec.evidence_id.as_str()),
+            Reverse(&rec.watermarks),
         );
         let replace = match best.get(&rec.subject_cell_id) {
             None => true,
@@ -241,6 +246,9 @@ pub fn select_latest_coverage_snapshots<'a>(
                     cur.recorded_at,
                     preferred_kinds.contains(&cur.kind),
                     Reverse(*cur_count),
+                    Reverse(cur.kind.as_str()),
+                    Reverse(cur.evidence_id.as_str()),
+                    Reverse(&cur.watermarks),
                 );
                 cand_key > cur_key
             }
