@@ -644,3 +644,30 @@ fn forman_avoids_subnormal_intermediate_and_intra_group_cancellation() {
         assert_eq!(k, 1.0, "expected exact 1.0, got {k:e}");
     }
 }
+
+#[test]
+fn forman_near_equal_weights_preserve_small_sqrt_ratio_difference() {
+    // R5-04: path a-b-c with w_a=w_c=1, w_b=1e20, w_ab=1+eps, w_bc=1.
+    // Exact F(ab) = 1 - 1e20 * eps / (1 + sqrt(1 + eps)) ≈ -11101.230246251565.
+    let cells = vec![id("a"), id("b"), id("c")];
+    let edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
+    let input = FormanRicciInput::new(cells, edges, vec![]).with_weights(
+        vec![1.0, 1e20, 1.0],
+        vec![1.0 + f64::EPSILON, 1.0],
+        vec![],
+    );
+    let rep = forman_ricci_curvature(&input).unwrap();
+    let k_ab = rep.edge_curvatures[&id("ab")];
+    let expected_ab = 1.0 - 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    assert!(k_ab < 0.0, "expected negative curvature, got {k_ab}");
+    assert!(
+        ((k_ab - expected_ab) / expected_ab).abs() < 1e-12,
+        "expected {expected_ab}, got {k_ab}"
+    );
+    let k_bc = rep.edge_curvatures[&id("bc")];
+    let expected_bc = 1.0 + 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    assert!(
+        ((k_bc - expected_bc) / expected_bc).abs() < 1e-12,
+        "expected {expected_bc}, got {k_bc}"
+    );
+}

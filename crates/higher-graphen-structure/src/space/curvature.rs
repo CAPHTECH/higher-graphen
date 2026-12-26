@@ -449,8 +449,7 @@ impl<'a> FormanComplex<'a> {
             if !shared_faces.contains_key(&other) {
                 let w_other = self.e_weights[other];
                 for &v in verts {
-                    let term = exact_vertex_parallel_term(self.v_weights[v], w_e, w_other)?;
-                    sum.add(-term)?;
+                    add_vertex_parallel_terms(sum, self.v_weights[v], w_e, w_other)?;
                 }
             }
         }
@@ -458,8 +457,7 @@ impl<'a> FormanComplex<'a> {
             if !shared_vertices.contains_key(&other) {
                 let w_other = self.e_weights[other];
                 for &fi in face_indices {
-                    let term = exact_face_parallel_term(w_e, w_other, self.f_weights[fi])?;
-                    sum.add(-term)?;
+                    add_face_parallel_terms(sum, w_e, w_other, self.f_weights[fi])?;
                 }
             }
         }
@@ -552,26 +550,67 @@ fn exact_coface_term(w_e: f64, w_f: f64) -> Result<f64> {
     positive_power_term("curvature.numeric_range", 2.0 * w_e.ln() - w_f.ln())
 }
 
-fn exact_vertex_parallel_term(v_w: f64, w_e: f64, w_other: f64) -> Result<f64> {
+fn is_sterbenz_pair(a: f64, b: f64) -> bool {
+    a >= 0.5 * b && b >= 0.5 * a
+}
+
+/// Computes `sqrt(num / den) - 1 = (num - den) / (sqrt(den) * (sqrt(num) + sqrt(den)))`
+/// for near-equal Sterbenz pairs so cancellation survives inside `ExactSum`.
+fn near_equal_sqrt_ratio_delta(num: f64, den: f64) -> Option<f64> {
+    if !is_sterbenz_pair(num, den) {
+        return None;
+    }
+    let diff = num - den;
+    let s_num = num.sqrt();
+    let s_den = den.sqrt();
+    let s_sum = s_num + s_den;
+    let denom = s_den * s_sum;
+    let delta = diff / denom;
+    let ok = diff.is_normal()
+        && s_num.is_normal()
+        && s_den.is_normal()
+        && s_sum.is_normal()
+        && denom.is_normal()
+        && delta.is_normal();
+    ok.then_some(delta)
+}
+
+fn add_vertex_parallel_terms(sum: &mut ExactSum, v_w: f64, w_e: f64, w_other: f64) -> Result<()> {
     if w_e == w_other {
-        return Ok(v_w);
+        return sum.add(-v_w);
+    }
+    if let Some(delta_ratio) = near_equal_sqrt_ratio_delta(w_e, w_other) {
+        let delta = v_w * delta_ratio;
+        if delta.is_normal() {
+            sum.add(-v_w)?;
+            return sum.add(-delta);
+        }
     }
     let se = w_e.sqrt();
     let so = w_other.sqrt();
     let ratio = se / so;
     let direct = v_w * ratio;
     if se.is_normal() && so.is_normal() && ratio.is_normal() && direct.is_normal() {
-        return Ok(direct);
+        return sum.add(-direct);
     }
-    positive_power_term(
+    let term = positive_power_term(
         "curvature.numeric_range",
         v_w.ln() + 0.5 * w_e.ln() - 0.5 * w_other.ln(),
-    )
+    )?;
+    sum.add(-term)
 }
 
-fn exact_face_parallel_term(w_e: f64, w_other: f64, w_f: f64) -> Result<f64> {
+fn add_face_parallel_terms(sum: &mut ExactSum, w_e: f64, w_other: f64, w_f: f64) -> Result<()> {
     if w_e == w_other {
-        return exact_coface_term(w_e, w_f);
+        return sum.add(-exact_coface_term(w_e, w_f)?);
+    }
+    if let Some(delta_ratio) = near_equal_sqrt_ratio_delta(w_other, w_e) {
+        let base = exact_coface_term(w_e, w_f)?;
+        let delta = base * delta_ratio;
+        if base.is_normal() && delta.is_normal() {
+            sum.add(-base)?;
+            return sum.add(-delta);
+        }
     }
     let ratio = w_e / w_f;
     let se = w_e.sqrt();
@@ -584,12 +623,13 @@ fn exact_face_parallel_term(w_e: f64, w_other: f64, w_f: f64) -> Result<f64> {
         && left.is_normal()
         && direct.is_normal()
     {
-        return Ok(direct);
+        return sum.add(-direct);
     }
-    positive_power_term(
+    let term = positive_power_term(
         "curvature.numeric_range",
         1.5 * w_e.ln() + 0.5 * w_other.ln() - w_f.ln(),
-    )
+    )?;
+    sum.add(-term)
 }
 
 pub(super) fn build_witness_lists(
