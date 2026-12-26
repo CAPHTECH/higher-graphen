@@ -1,14 +1,14 @@
 //! Hodge decomposition, pure Nash enumeration, cycle witnesses, and obstructions.
 
 use super::model::{bad_field, build_strategy_graph, NormalFormGame, StrategyGraph};
-use super::validate::validate_strategy_graph;
+use super::validate::{connected_components, try_exact_potentials, validate_strategy_graph};
 use crate::obstruction::{
     Counterexample, Obstruction, ObstructionExplanation, ObstructionType, RequiredResolution,
 };
 use higher_graphen_core::{Confidence, Id, Provenance, Result, Severity, SourceKind, SourceRef};
 use higher_graphen_structure::space::{hodge_decompose_1_chains, HodgeDecompositionReport};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CYCLE_WITNESSES: usize = 16;
 
@@ -129,15 +129,25 @@ pub fn analyze_strategy_graph(
     validate_strategy_graph(graph)?;
     let (hodge, total_flow_energy, potential_closeness, scaled_pots, normalized_residual, max_abs) =
         run_scaled_hodge(graph, config)?;
-    let pot_scale = if max_abs == 0.0 { 1.0 } else { max_abs };
-    let pot_eps = if max_abs == 0.0 {
-        config.improvement_epsilon
-    } else {
-        config.improvement_epsilon / max_abs
-    };
-    let potential_maxima = find_global_maxima(&scaled_pots, pot_eps);
-    let local_potential_maxima = find_local_maxima(graph, &scaled_pots, pot_eps);
-    let potentials = build_potential_map(graph, &scaled_pots, pot_scale)?;
+    let (potentials, potential_maxima, local_potential_maxima) =
+        if let Some((exact, zm)) = try_exact_potentials(graph) {
+            let eps = config.improvement_epsilon;
+            let map = build_potential_map(graph, &zm, 1.0)?;
+            (
+                map,
+                find_global_maxima(&exact, eps),
+                find_local_maxima(graph, &exact, eps),
+            )
+        } else {
+            let scale = if max_abs == 0.0 { 1.0 } else { max_abs };
+            let eps = config.improvement_epsilon / scale;
+            let map = build_potential_map(graph, &scaled_pots, scale)?;
+            (
+                map,
+                find_global_maxima(&scaled_pots, eps),
+                find_local_maxima(graph, &scaled_pots, eps),
+            )
+        };
     let directed_adj = build_improving_adj(graph, config.improvement_epsilon);
     let pure_nash_equilibria = enumerate_pure_nash(&directed_adj);
     let pure_nash_profile_ids = pure_nash_equilibria
@@ -334,14 +344,15 @@ fn ensure_finite(val: f64, field: &str) -> Result<f64> {
 
 fn build_potential_map(
     graph: &StrategyGraph,
-    scaled_pots: &[f64],
+    pots: &[f64],
     scale: f64,
 ) -> Result<BTreeMap<Id, f64>> {
-    let mut map = BTreeMap::new();
-    for (pid, &val) in graph.profile_ids.iter().zip(scaled_pots.iter()) {
-        map.insert(pid.clone(), ensure_finite(val * scale, "game.potentials")?);
-    }
-    Ok(map)
+    graph
+        .profile_ids
+        .iter()
+        .zip(pots.iter())
+        .map(|(pid, &val)| Ok((pid.clone(), ensure_finite(val * scale, "game.potentials")?)))
+        .collect()
 }
 
 fn compute_b1(nv: usize, graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
@@ -456,38 +467,6 @@ fn update_search_direction(r: &[f64], p: &mut [f64], beta: f64) {
     for (pi, &ri) in p.iter_mut().zip(r.iter()) {
         *pi = ri + beta * *pi;
     }
-}
-
-fn connected_components(nv: usize, graph: &StrategyGraph) -> Vec<Vec<usize>> {
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
-    for edge in &graph.edges {
-        adj[edge.from_idx].push(edge.to_idx);
-        adj[edge.to_idx].push(edge.from_idx);
-    }
-    let mut visited = vec![false; nv];
-    let mut components = Vec::new();
-    for start in 0..nv {
-        if !visited[start] {
-            components.push(collect_component(start, &adj, &mut visited));
-        }
-    }
-    components
-}
-
-fn collect_component(start: usize, adj: &[Vec<usize>], visited: &mut [bool]) -> Vec<usize> {
-    let mut queue = VecDeque::from([start]);
-    let mut members = Vec::new();
-    visited[start] = true;
-    while let Some(u) = queue.pop_front() {
-        members.push(u);
-        for &v in &adj[u] {
-            if !visited[v] {
-                visited[v] = true;
-                queue.push_back(v);
-            }
-        }
-    }
-    members
 }
 
 fn project_component_zero_mean(values: &mut [f64], components: &[Vec<usize>]) {

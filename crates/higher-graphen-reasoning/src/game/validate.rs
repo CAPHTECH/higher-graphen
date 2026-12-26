@@ -5,9 +5,9 @@ use super::model::{
     MAX_LIFTED_GRAPH_BYTES,
 };
 use higher_graphen_core::{Id, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-const INTEGRABILITY_REL_TOL: f64 = 1e-9;
+const INTEGRABILITY_EPS: f64 = 64.0 * f64::EPSILON;
 
 /// Verifies that lifting a game with strategy dimensions `dims` and `player_ids`
 /// stays within [`MAX_LIFTED_GRAPH_BYTES`] before allocating 0-, 1-, or 2-cells.
@@ -369,15 +369,120 @@ fn validate_player_fibers(
 }
 
 fn check_triangle_sum(d12: f64, d23: f64, d13: f64, edge_id: &Id) -> Result<()> {
-    let scale = d12.abs().max(d23.abs()).max(d13.abs());
-    let err = (d12 + d23 - d13).abs();
-    if err > INTEGRABILITY_REL_TOL * scale {
+    let err = ((d13 - d12) - d23).abs();
+    let tol = exact_integrability_tol(d12, d23, d13);
+    if !err.is_finite() || err > tol {
         return Err(bad_field(
             "game.graph.edges",
             format!("non-integrable unilateral payoff deltas on edge {edge_id}"),
         ));
     }
     Ok(())
+}
+
+pub(crate) fn connected_components(nv: usize, graph: &StrategyGraph) -> Vec<Vec<usize>> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for edge in &graph.edges {
+        adj[edge.from_idx].push(edge.to_idx);
+        adj[edge.to_idx].push(edge.from_idx);
+    }
+    let mut visited = vec![false; nv];
+    let mut components = Vec::new();
+    for start in 0..nv {
+        if !visited[start] {
+            components.push(collect_component(start, &adj, &mut visited));
+        }
+    }
+    components
+}
+
+fn collect_component(start: usize, adj: &[Vec<usize>], visited: &mut [bool]) -> Vec<usize> {
+    let mut queue = VecDeque::from([start]);
+    let mut members = Vec::new();
+    visited[start] = true;
+    while let Some(u) = queue.pop_front() {
+        members.push(u);
+        for &v in &adj[u] {
+            if !visited[v] {
+                visited[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    members
+}
+
+/// Overflow-safe machine-precision rounding allowance for triangle/potential checks.
+pub(crate) fn exact_integrability_tol(a: f64, b: f64, d: f64) -> f64 {
+    (a.abs() * INTEGRABILITY_EPS) + (b.abs() * INTEGRABILITY_EPS) + (d.abs() * INTEGRABILITY_EPS)
+}
+
+/// Reconstructs exact physical potentials `(raw, zero_mean)` from original
+/// `payoff_delta` values via BFS when every edge matches within
+/// [`exact_integrability_tol`].
+///
+/// Returns `None` for non-exact (cyclic/harmonic) games or on non-finite sums.
+pub(crate) fn try_exact_potentials(graph: &StrategyGraph) -> Option<(Vec<f64>, Vec<f64>)> {
+    let nv = graph.profile_ids.len();
+    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nv];
+    for edge in &graph.edges {
+        adj[edge.from_idx].push((edge.to_idx, edge.payoff_delta));
+        adj[edge.to_idx].push((edge.from_idx, -edge.payoff_delta));
+    }
+    let mut phi = vec![0.0; nv];
+    let mut visited = vec![false; nv];
+    for start in 0..nv {
+        if !visited[start] && !bfs_exact_component(start, &adj, &mut visited, &mut phi) {
+            return None;
+        }
+    }
+    for edge in &graph.edges {
+        let diff = phi[edge.to_idx] - phi[edge.from_idx];
+        let err = (diff - edge.payoff_delta).abs();
+        let tol = exact_integrability_tol(phi[edge.from_idx], phi[edge.to_idx], edge.payoff_delta);
+        if !diff.is_finite() || !err.is_finite() || err > tol {
+            return None;
+        }
+    }
+    let zm = checked_zero_mean(&phi)?;
+    Some((phi, zm))
+}
+
+fn checked_zero_mean(values: &[f64]) -> Option<Vec<f64>> {
+    if values.is_empty() {
+        return Some(Vec::new());
+    }
+    let mean = values.iter().sum::<f64>() / (values.len() as f64);
+    if !mean.is_finite() {
+        return None;
+    }
+    let out: Vec<f64> = values.iter().map(|&v| v - mean).collect();
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+fn bfs_exact_component(
+    start: usize,
+    adj: &[Vec<(usize, f64)>],
+    visited: &mut [bool],
+    phi: &mut [f64],
+) -> bool {
+    let mut queue = VecDeque::from([start]);
+    visited[start] = true;
+    while let Some(u) = queue.pop_front() {
+        for &(v, delta) in &adj[u] {
+            if visited[v] {
+                continue;
+            }
+            let next = phi[u] + delta;
+            if !next.is_finite() {
+                return false;
+            }
+            visited[v] = true;
+            phi[v] = next;
+            queue.push_back(v);
+        }
+    }
+    true
 }
 
 fn validate_unilateral_change(from: &[usize], to: &[usize], edge: &DeviationEdge) -> Result<()> {

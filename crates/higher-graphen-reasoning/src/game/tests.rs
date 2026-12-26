@@ -616,6 +616,75 @@ fn exact_potential_ties_are_preserved_without_ridge_bias() {
 }
 
 #[test]
+fn scaled_exact_potential_ties_are_preserved() {
+    for scale in [1e-10, 1e10] {
+        let payoffs = vec![1.0, 1.0, 0.0, -3.0]
+            .into_iter()
+            .map(|v| vec![v * scale, v * scale])
+            .collect();
+        let game = two_player_game("space:tie_scaled", &["A0", "A1"], &["B0", "B1"], payoffs);
+        let report = analyze_game(&game).expect("report");
+        let p0 = report.potentials[&id("profile:0_0")];
+        let p1 = report.potentials[&id("profile:0_1")];
+        assert_eq!(p0, p1, "scale={scale}: p0={p0}, p1={p1}");
+        assert_eq!(report.pure_nash_equilibria, BTreeSet::from([0, 1]));
+        assert_eq!(report.potential_maxima, BTreeSet::from([0, 1]));
+        assert_eq!(report.local_potential_maxima, BTreeSet::from([0, 1]));
+    }
+    let diag = two_player_game(
+        "space:tie_diag",
+        &["A0", "A1"],
+        &["B0", "B1"],
+        vec![
+            vec![1e10, 1e10],
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            vec![1e10, 1e10],
+        ],
+    );
+    let rep = analyze_game(&diag).expect("diag report");
+    assert_eq!(rep.pure_nash_equilibria, BTreeSet::from([0, 3]));
+    assert_eq!(rep.potential_maxima, BTreeSet::from([0, 3]));
+    assert_eq!(rep.local_potential_maxima, BTreeSet::from([0, 3]));
+}
+
+#[test]
+fn integrability_rejects_large_reference_non_reference_cycle() {
+    let base_deltas = [
+        (0, 1, 1e10),
+        (0, 2, 1e10),
+        (0, 3, 1e10),
+        (1, 2, 1.0),
+        (2, 3, 1.0),
+        (1, 3, -1.0),
+    ];
+    for shift in 0..4usize {
+        let mut edges = Vec::new();
+        for (a, b, d) in base_deltas {
+            let (ra, rb) = ((a + shift) % 4, (b + shift) % 4);
+            let (from_idx, to_idx, payoff_delta) = if ra < rb { (ra, rb, d) } else { (rb, ra, -d) };
+            edges.push(DeviationEdge {
+                edge_id: id(&format!("e:{from_idx}->{to_idx}")),
+                from_idx,
+                to_idx,
+                player_idx: 0,
+                player_id: id("p0"),
+                payoff_delta,
+            });
+        }
+        let graph = StrategyGraph {
+            space_id: id("space:r4_02"),
+            num_players: 1,
+            profile_ids: (0..4).map(|i| id(&format!("p:{i}"))).collect(),
+            profiles: (0..4).map(|i| vec![i]).collect(),
+            edges,
+            faces: vec![],
+        };
+        assert!(analyze_strategy_graph(&graph, &GameAnalysisConfig::default()).is_err());
+    }
+}
+
+#[test]
 fn lifted_budget_rejects_long_player_id_payload() {
     let long_pid = Id::new("p".repeat(4096)).expect("valid long id");
     let game = NormalFormGame::new(
