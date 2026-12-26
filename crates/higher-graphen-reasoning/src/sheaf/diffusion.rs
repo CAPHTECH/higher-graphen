@@ -1,8 +1,9 @@
 //! Real-valued cellular sheaf Laplacian, damped diffusion, and Dirichlet harmonic extension.
 
 use super::diffusion_types::{
-    bad_field, certify_qr_lower_bound, checked_len, checked_vec_bytes, dot, ensure_finite,
-    scaled_norm2, validate_assignment_map, validate_config, validate_sheaf,
+    bad_field, bounded_cert_row_count, certify_qr_lower_bound, checked_len, checked_vec_bytes, dot,
+    ensure_finite, row_residual_err, scaled_norm2, validate_assignment_map, validate_config,
+    validate_sheaf, NormAccum, MAX_CERT_COLS,
 };
 pub use super::diffusion_types::{
     EdgeDisagreementWitness, RealCellularSheaf, RealEdgeRestriction, RealMatrix,
@@ -14,8 +15,6 @@ use higher_graphen_core::{Confidence, Id, Provenance, Result, Severity, SourceKi
 use std::collections::BTreeMap;
 
 const CG_BREAKDOWN_RATIO: f64 = 1e-30;
-const MAX_CERT_ROWS: usize = 256;
-const MAX_CERT_COLS: usize = 128;
 
 struct SheafLayout<'a> {
     v_offsets: BTreeMap<Id, (usize, usize)>,
@@ -225,16 +224,17 @@ fn compute_jacobi_scaling(layout: &SheafLayout<'_>, pinned: &[bool]) -> Result<J
     let n = layout.total_dim;
     let mut max_abs = vec![0.0; n];
     let mut sum_sq = vec![0.0; n];
-    let mut rows = Vec::new();
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
             let entries = edge_row_entries(layout, r, row_idx)?;
             update_col_max(&mut max_abs, &entries);
-            rows.push(entries);
         }
     }
-    for entries in &rows {
-        update_col_sum_sq(&mut sum_sq, &max_abs, entries);
+    for r in &layout.ordered_edges {
+        for row_idx in 0..r.from_matrix.rows {
+            let entries = edge_row_entries(layout, r, row_idx)?;
+            update_col_sum_sq(&mut sum_sq, &max_abs, &entries);
+        }
     }
     let mut col_norms = vec![0.0; n];
     let mut active = vec![false; n];
@@ -552,6 +552,22 @@ fn build_qr_system(
     Ok((cols, rhs))
 }
 
+fn total_residual_error_norm(layout: &SheafLayout<'_>, x: &[f64]) -> Option<f64> {
+    let mut accum = NormAccum::new();
+    for r in &layout.ordered_edges {
+        let (su, du) = layout.v_offsets[&r.from_vertex];
+        let (sv, dv) = layout.v_offsets[&r.to_vertex];
+        let xu = &x[su..su + du];
+        let xv = &x[sv..sv + dv];
+        for row_idx in 0..r.from_matrix.rows {
+            let row_u = r.from_matrix.row_slice_validated(row_idx);
+            let row_v = r.to_matrix.row_slice_validated(row_idx);
+            accum.push(row_residual_err(row_u, xu, row_v, xv)?);
+        }
+    }
+    accum.finish()
+}
+
 fn certified_energy_lower_bound(
     layout: &SheafLayout<'_>,
     x: &[f64],
@@ -563,18 +579,25 @@ fn certified_energy_lower_bound(
         .collect();
     let m = active_cols.len();
     if m == 0 {
-        return Ok(Some(dirichlet_energy));
+        let Some(delta_norm) = total_residual_error_norm(layout, x) else {
+            return Ok(None);
+        };
+        let lb_res = (dirichlet_energy.sqrt() - delta_norm).max(0.0);
+        let lb_energy = lb_res * lb_res;
+        return Ok(lb_energy.is_finite().then_some(lb_energy));
     }
-    let k: usize = layout
-        .ordered_edges
-        .iter()
-        .map(|r| r.from_matrix.rows)
-        .sum();
-    if k > MAX_CERT_ROWS || m > MAX_CERT_COLS {
+    let Some(k) = bounded_cert_row_count(layout.ordered_edges.iter().map(|r| r.from_matrix.rows))
+    else {
+        return Ok(None);
+    };
+    if m > MAX_CERT_COLS {
         return Ok(None);
     }
+    let Some(delta_norm) = total_residual_error_norm(layout, x) else {
+        return Ok(None);
+    };
     let (cols, rhs) = build_qr_system(layout, x, jacobi, &active_cols, k)?;
-    certify_qr_lower_bound(cols, rhs, m, k)
+    certify_qr_lower_bound(cols, rhs, m, k, delta_norm)
 }
 
 fn build_obstruction(

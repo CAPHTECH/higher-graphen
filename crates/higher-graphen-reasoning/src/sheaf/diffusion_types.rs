@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum byte size allowed for any single sheaf matrix or vector allocation (128 MiB).
 pub(super) const MAX_SHEAF_ALLOC_BYTES: usize = 128 * 1024 * 1024;
+pub(super) const MAX_CERT_ROWS: usize = 256;
+pub(super) const MAX_CERT_COLS: usize = 128;
 
 /// Dense row-major real matrix `R^{rows x cols}`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -81,7 +83,8 @@ impl RealMatrix {
 
     /// Creates a coordinate projection matrix selecting `row_indices` from `R^{cols}`.
     pub fn projection(cols: usize, row_indices: &[usize]) -> Result<Self> {
-        let rows = row_indices.len();
+        let rows = checked_vec_bytes::<f64>(row_indices.len(), "sheaf.matrix.projection")?;
+        let _ = checked_vec_bytes::<f64>(cols, "sheaf.matrix.projection")?;
         let mut data = vec![0.0; checked_len(rows, cols, "sheaf.matrix.projection")?];
         for (r, &c) in row_indices.iter().enumerate() {
             if c >= cols {
@@ -347,10 +350,12 @@ pub struct SheafDiffusionReport {
     pub effective_step_size: Option<f64>,
     /// Whether non-empty Dirichlet pins constrained the solve.
     pub has_pins: bool,
-    /// Conservative QR-certified lower bound on `E_min` when available (`m = 0` or full-rank QR).
+    /// Conservative numerical lower bound on `E_min` (accounting for residual-formation and QR
+    /// backward error) when available (`m = 0` or numerically full-column-rank QR within limits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certified_energy_lower_bound: Option<f64>,
-    /// Obstructions emitted only when a certified lower bound proves `E_min > obstruction_eps`.
+    /// Obstructions emitted when a converged solve has a conservative lower bound exceeding
+    /// `obstruction_eps`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obstructions: Vec<Obstruction>,
 }
@@ -604,13 +609,67 @@ fn factor_pivoted_qr(cols: &mut [Vec<f64>], rhs: &mut [f64], k: usize) -> Result
     Ok(m.min(k))
 }
 
-fn has_nonzero_tail(cols: &[Vec<f64>], rank: usize, k: usize) -> Result<bool> {
-    for col in cols.iter().skip(rank) {
-        if scaled_norm2(&col[rank..k], "sheaf.cert")? > 0.0 {
-            return Ok(true);
+pub(super) struct NormAccum {
+    max_abs: f64,
+    sum_sq: f64,
+}
+
+impl NormAccum {
+    pub(super) fn new() -> Self {
+        Self {
+            max_abs: 0.0,
+            sum_sq: 0.0,
         }
     }
-    Ok(false)
+
+    pub(super) fn push(&mut self, value: f64) {
+        let a = value.abs();
+        if a == 0.0 {
+            return;
+        }
+        if a > self.max_abs {
+            let ratio = self.max_abs / a;
+            self.sum_sq = self.sum_sq * ratio * ratio + 1.0;
+            self.max_abs = a;
+        } else {
+            let ratio = a / self.max_abs;
+            self.sum_sq += ratio * ratio;
+        }
+    }
+
+    pub(super) fn finish(self) -> Option<f64> {
+        let norm = self.max_abs * self.sum_sq.sqrt();
+        norm.is_finite().then_some(norm)
+    }
+}
+
+pub(super) fn row_residual_err(
+    row_u: &[f64],
+    x_u: &[f64],
+    row_v: &[f64],
+    x_v: &[f64],
+) -> Option<f64> {
+    let mut abs_sum = 0.0_f64;
+    for (&m, &x) in row_u.iter().zip(x_u.iter()) {
+        abs_sum += (m * x).abs();
+    }
+    for (&m, &x) in row_v.iter().zip(x_v.iter()) {
+        abs_sum += (m * x).abs();
+    }
+    let scale = row_u.len() as f64 + row_v.len() as f64 + 2.0;
+    let err = scale * f64::EPSILON * abs_sum;
+    err.is_finite().then_some(err)
+}
+
+pub(super) fn bounded_cert_row_count(row_counts: impl IntoIterator<Item = usize>) -> Option<usize> {
+    let mut total = 0usize;
+    for rows in row_counts {
+        total = total.checked_add(rows)?;
+        if total > MAX_CERT_ROWS {
+            return None;
+        }
+    }
+    Some(total)
 }
 
 pub(super) fn certify_qr_lower_bound(
@@ -618,10 +677,11 @@ pub(super) fn certify_qr_lower_bound(
     mut rhs: Vec<f64>,
     m: usize,
     k: usize,
+    delta_e_norm: f64,
 ) -> Result<Option<f64>> {
     let e_norm = scaled_norm2(&rhs, "sheaf.cert")?;
     let rank = factor_pivoted_qr(&mut cols, &mut rhs, k)?;
-    if rank < m && has_nonzero_tail(&cols, rank, k)? {
+    if rank < m {
         return Ok(None);
     }
     let Some((r_frob, inv_frob)) = r_inv_frob_norm(&cols, rank)? else {
@@ -630,10 +690,24 @@ pub(super) fn certify_qr_lower_bound(
     let q2_norm = scaled_norm2(&rhs[rank..k], "sheaf.cert")?;
     let cond = r_frob * inv_frob;
     let back_err = 64.0 * f64::EPSILON * (k + rank) as f64 * cond * e_norm;
-    if !cond.is_finite() || !back_err.is_finite() {
+    let total_err = back_err + delta_e_norm;
+    if !cond.is_finite() || !total_err.is_finite() {
         return Ok(None);
     }
-    let lb_res = (q2_norm - back_err).max(0.0);
+    let lb_res = (q2_norm - total_err).max(0.0);
     let lb_energy = lb_res * lb_res;
     Ok(lb_energy.is_finite().then_some(lb_energy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounded_cert_row_count;
+
+    #[test]
+    fn bounded_cert_row_count_rejects_overflow_and_over_limit() {
+        assert_eq!(bounded_cert_row_count([usize::MAX, 1]), None);
+        assert_eq!(bounded_cert_row_count([256]), Some(256));
+        assert_eq!(bounded_cert_row_count([256, 1]), None);
+        assert_eq!(bounded_cert_row_count([100, 156]), Some(256));
+    }
 }

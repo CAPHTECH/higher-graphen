@@ -16,19 +16,14 @@ fn eye(dim: usize) -> RealMatrix {
     RealMatrix::identity(dim).expect("identity")
 }
 
-fn edge(
-    eid: &str,
-    from: &str,
-    to: &str,
-    from_matrix: RealMatrix,
-    to_matrix: RealMatrix,
-) -> RealEdgeRestriction {
+fn edge(eid: &str, u: &str, v: &str, fu: RealMatrix, fv: RealMatrix) -> RealEdgeRestriction {
+    let (edge_id, from_vertex, to_vertex) = (id(eid), id(u), id(v));
     RealEdgeRestriction {
-        edge_id: id(eid),
-        from_vertex: id(from),
-        to_vertex: id(to),
-        from_matrix,
-        to_matrix,
+        edge_id,
+        from_vertex,
+        to_vertex,
+        from_matrix: fu,
+        to_matrix: fv,
     }
 }
 
@@ -39,47 +34,121 @@ fn assert_vec_close(actual: &[f64], expected: &[f64], tol: f64) {
     }
 }
 
+fn scale(dim: usize, f: f64) -> RealMatrix {
+    RealMatrix::scale(dim, f).expect("scale")
+}
+
+fn scalar_sheaf(space: &str, fu: f64, fv: f64) -> RealCellularSheaf {
+    sheaf_of(
+        space,
+        &[("u", 1), ("v", 1)],
+        &[("e", 1)],
+        vec![edge("e", "u", "v", scale(1, fu), scale(1, fv))],
+    )
+}
+
+fn mk_input(
+    sheaf: RealCellularSheaf,
+    initial_assignment: Map,
+    dirichlet_pins: Map,
+    config: SheafDiffusionConfig,
+) -> SheafDiffusionInput {
+    SheafDiffusionInput {
+        sheaf,
+        initial_assignment,
+        dirichlet_pins,
+        config,
+    }
+}
+
+type Map = BTreeMap<Id, Vec<f64>>;
+
+const BOTH: [SheafSolverKind; 2] = [
+    SheafSolverKind::DampedDiffusion,
+    SheafSolverKind::ConjugateGradient,
+];
+
+fn solve_cfg(
+    sheaf: RealCellularSheaf,
+    init: Map,
+    pins: Map,
+    cfg: SheafDiffusionConfig,
+) -> SheafDiffusionReport {
+    solve_sheaf_diffusion(&mk_input(sheaf, init, pins, cfg)).expect("solve")
+}
+
+fn solve_err(sheaf: RealCellularSheaf, init: Map, pins: Map, cfg: SheafDiffusionConfig) {
+    assert!(solve_sheaf_diffusion(&mk_input(sheaf, init, pins, cfg)).is_err());
+}
+
+fn pin(v: &str, vals: &[f64]) -> Map {
+    BTreeMap::from([(id(v), vals.to_vec())])
+}
+
+fn mat(rows: usize, cols: usize, data: Vec<f64>) -> RealMatrix {
+    RealMatrix::from_row_major(rows, cols, data).expect("mat")
+}
+
+fn def_cfg(solver: SheafSolverKind) -> SheafDiffusionConfig {
+    SheafDiffusionConfig {
+        solver,
+        ..SheafDiffusionConfig::default()
+    }
+}
+
+fn sheaf_of(
+    space: &str,
+    vs: &[(&str, usize)],
+    es: &[(&str, usize)],
+    restrictions: Vec<RealEdgeRestriction>,
+) -> RealCellularSheaf {
+    RealCellularSheaf {
+        space_id: id(space),
+        vertex_stalk_dims: vs.iter().map(|&(k, d)| (id(k), d)).collect(),
+        edge_stalk_dims: es.iter().map(|&(k, d)| (id(k), d)).collect(),
+        restrictions,
+    }
+}
+
 fn consistent_rotation_scaling_sheaf() -> RealCellularSheaf {
     let rot = RealMatrix::rotation_2d(2.0 * PI / 3.0).expect("rotation");
     let eye2 = eye(2);
-    let f_e1_from =
-        RealMatrix::from_row_major(2, 2, rot.data.iter().map(|v| 2.0 * v).collect()).expect("mat");
-    let f_e2_from =
-        RealMatrix::from_row_major(2, 2, rot.data.iter().map(|v| 0.5 * v).collect()).expect("mat");
-    RealCellularSheaf {
-        space_id: id("space:rot_consistent"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 2), (id("v"), 2), (id("w"), 2)]),
-        edge_stalk_dims: BTreeMap::from([(id("e1"), 2), (id("e2"), 2), (id("e3"), 2)]),
-        restrictions: vec![
+    let f_e1_from = mat(2, 2, rot.data.iter().map(|v| 2.0 * v).collect());
+    let f_e2_from = mat(2, 2, rot.data.iter().map(|v| 0.5 * v).collect());
+    sheaf_of(
+        "space:rot_consistent",
+        &[("u", 2), ("v", 2), ("w", 2)],
+        &[("e1", 2), ("e2", 2), ("e3", 2)],
+        vec![
             edge("e1", "u", "v", f_e1_from, eye2.clone()),
             edge("e2", "v", "w", f_e2_from, eye2.clone()),
             edge("e3", "w", "u", rot, eye2),
         ],
-    }
+    )
 }
 
 fn frustrated_sign_flip_triangle() -> RealCellularSheaf {
     let one = eye(1);
     let neg = RealMatrix::scale(1, -1.0).expect("neg");
-    RealCellularSheaf {
-        space_id: id("space:sign_flip"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1), (id("w"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e1"), 1), (id("e2"), 1), (id("e3"), 1)]),
-        restrictions: vec![
+    sheaf_of(
+        "space:sign_flip",
+        &[("u", 1), ("v", 1), ("w", 1)],
+        &[("e1", 1), ("e2", 1), ("e3", 1)],
+        vec![
             edge("e1", "u", "v", one.clone(), one.clone()),
             edge("e2", "v", "w", one.clone(), one.clone()),
             edge("e3", "w", "u", one, neg),
         ],
-    }
+    )
 }
 
 #[test]
 fn laplacian_is_symmetric_and_matches_dirichlet_energy() {
-    let sheaf = RealCellularSheaf {
-        space_id: id("space:lap"),
-        vertex_stalk_dims: BTreeMap::from([(id("a"), 2), (id("b"), 3)]),
-        edge_stalk_dims: BTreeMap::from([(id("e1"), 2), (id("loop"), 2)]),
-        restrictions: vec![
+    let sheaf = sheaf_of(
+        "space:lap",
+        &[("a", 2), ("b", 3)],
+        &[("e1", 2), ("loop", 2)],
+        vec![
             edge(
                 "e1",
                 "a",
@@ -87,15 +156,9 @@ fn laplacian_is_symmetric_and_matches_dirichlet_energy() {
                 RealMatrix::rotation_2d(0.7).expect("rot"),
                 RealMatrix::projection(3, &[0, 2]).expect("proj"),
             ),
-            edge(
-                "loop",
-                "a",
-                "a",
-                eye(2),
-                RealMatrix::scale(2, -1.0).expect("scale"),
-            ),
+            edge("loop", "a", "a", eye(2), scale(2, -1.0)),
         ],
-    };
+    );
     let lap = assemble_sheaf_laplacian(&sheaf).expect("laplacian");
     let n = lap.matrix.rows;
     assert_eq!(n, 5);
@@ -117,23 +180,15 @@ fn laplacian_is_symmetric_and_matches_dirichlet_energy() {
 #[test]
 fn consistent_rotation_scaling_sheaf_converges_to_zero_energy() {
     let sheaf = consistent_rotation_scaling_sheaf();
-    let pins = BTreeMap::from([(id("u"), vec![1.0, 0.0])]);
-    for solver in [
-        SheafSolverKind::DampedDiffusion,
-        SheafSolverKind::ConjugateGradient,
-    ] {
-        let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-            sheaf: sheaf.clone(),
-            initial_assignment: BTreeMap::new(),
-            dirichlet_pins: pins.clone(),
-            config: SheafDiffusionConfig {
-                solver,
-                max_iterations: 5000,
-                tolerance: 1e-10,
-                ..SheafDiffusionConfig::default()
-            },
-        })
-        .expect("solve");
+    let pins = pin("u", &[1.0, 0.0]);
+    for solver in BOTH {
+        let cfg = SheafDiffusionConfig {
+            solver,
+            max_iterations: 5000,
+            tolerance: 1e-10,
+            ..SheafDiffusionConfig::default()
+        };
+        let rep = solve_cfg(sheaf.clone(), BTreeMap::new(), pins.clone(), cfg);
         assert!(rep.converged);
         assert_eq!(rep.status, SheafSolveStatus::Converged);
         assert!(rep.dirichlet_energy < 1e-10);
@@ -159,13 +214,12 @@ fn projection_harmonic_extension_preserves_uncoupled_coordinate() {
             RealMatrix::projection(2, &[0]).expect("proj"),
         )],
     };
-    let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
+    let rep = solve_cfg(
         sheaf,
-        initial_assignment: BTreeMap::from([(id("v"), vec![99.0, 7.25])]),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![3.0, -5.0])]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .expect("solve");
+        pin("v", &[99.0, 7.25]),
+        pin("u", &[3.0, -5.0]),
+        SheafDiffusionConfig::default(),
+    );
     assert!(rep.converged);
     assert!(rep.dirichlet_energy < 1e-12);
     assert_vec_close(&rep.stalk_values[&id("v")], &[3.0, 7.25], 1e-10);
@@ -174,24 +228,16 @@ fn projection_harmonic_extension_preserves_uncoupled_coordinate() {
 #[test]
 fn frustrated_sign_flip_triangle_matches_exact_harmonic_energy_and_emits_obstruction() {
     let sheaf = frustrated_sign_flip_triangle();
-    let pins = BTreeMap::from([(id("u"), vec![1.0])]);
-    for solver in [
-        SheafSolverKind::DampedDiffusion,
-        SheafSolverKind::ConjugateGradient,
-    ] {
-        let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-            sheaf: sheaf.clone(),
-            initial_assignment: BTreeMap::new(),
-            dirichlet_pins: pins.clone(),
-            config: SheafDiffusionConfig {
-                solver,
-                max_iterations: 2000,
-                tolerance: 1e-10,
-                obstruction_eps: 1e-6,
-                ..SheafDiffusionConfig::default()
-            },
-        })
-        .expect("solve");
+    let pins = pin("u", &[1.0]);
+    for solver in BOTH {
+        let cfg = SheafDiffusionConfig {
+            solver,
+            max_iterations: 2000,
+            tolerance: 1e-10,
+            obstruction_eps: 1e-6,
+            ..SheafDiffusionConfig::default()
+        };
+        let rep = solve_cfg(sheaf.clone(), BTreeMap::new(), pins.clone(), cfg);
         assert!(rep.converged);
         assert!((rep.dirichlet_energy - 4.0 / 3.0).abs() < 1e-9);
         let lb = rep
@@ -216,270 +262,290 @@ fn frustrated_sign_flip_triangle_matches_exact_harmonic_energy_and_emits_obstruc
 
 #[test]
 fn f1_counterexamples_do_not_emit_false_failed_gluing_obstructions() {
-    // Counterexample (A): scalar identity, pin 1e12, init 0, damped 0.9 stops with E=1e4.
-    let id_sheaf = RealCellularSheaf {
-        space_id: id("space:f1a"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge("e", "u", "v", eye(1), eye(1))],
+    let cfg = SheafDiffusionConfig {
+        solver: SheafSolverKind::DampedDiffusion,
+        damping: 0.9,
+        tolerance: 1e-10,
+        ..SheafDiffusionConfig::default()
     };
-    let rep_a = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: id_sheaf,
-        initial_assignment: BTreeMap::from([(id("v"), vec![0.0])]),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1e12])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            damping: 0.9,
-            tolerance: 1e-10,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("f1a");
+    let rep_a = solve_cfg(
+        scalar_sheaf("space:f1a", 1.0, 1.0),
+        pin("v", &[0.0]),
+        pin("u", &[1e12]),
+        cfg,
+    );
     assert!(rep_a.obstructions.is_empty());
     assert_eq!(rep_a.certified_energy_lower_bound, Some(0.0));
 
-    // Counterexample (B): A = [[1, 1], [0, 1e-12]], b = (0, 1) is satisfiable with rank 2.
-    let f_u = RealMatrix::from_row_major(2, 1, vec![0.0, 1.0]).expect("fu");
-    let f_v = RealMatrix::from_row_major(2, 2, vec![1.0, 1.0, 0.0, 1e-12]).expect("fv");
-    let nearly_dep = RealCellularSheaf {
-        space_id: id("space:f1b"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 2)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 2)]),
-        restrictions: vec![edge("e", "u", "v", f_u, f_v)],
-    };
-    for solver in [
-        SheafSolverKind::DampedDiffusion,
-        SheafSolverKind::ConjugateGradient,
-    ] {
-        let rep_b = solve_sheaf_diffusion(&SheafDiffusionInput {
-            sheaf: nearly_dep.clone(),
-            initial_assignment: BTreeMap::new(),
-            dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-            config: SheafDiffusionConfig {
-                solver,
-                ..SheafDiffusionConfig::default()
-            },
-        })
-        .expect("f1b");
+    let nearly_dep = sheaf_of(
+        "space:f1b",
+        &[("u", 1), ("v", 2)],
+        &[("e", 2)],
+        vec![edge(
+            "e",
+            "u",
+            "v",
+            mat(2, 1, vec![0.0, 1.0]),
+            mat(2, 2, vec![1.0, 1.0, 0.0, 1e-12]),
+        )],
+    );
+    for solver in BOTH {
+        let rep_b = solve_cfg(
+            nearly_dep.clone(),
+            BTreeMap::new(),
+            pin("u", &[1.0]),
+            def_cfg(solver),
+        );
         assert!(rep_b.obstructions.is_empty());
+        assert!(matches!(
+            rep_b.certified_energy_lower_bound,
+            None | Some(0.0)
+        ));
     }
 }
 
 #[test]
-fn h5_and_f2_tiny_restrictions_converge_without_underflow_or_false_obstruction() {
-    let h5_sheaf = RealCellularSheaf {
-        space_id: id("space:h5"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge(
-            "e",
-            "u",
-            "v",
-            eye(1),
-            RealMatrix::scale(1, 1e-12).expect("scale"),
-        )],
-    };
-    for solver in [
-        SheafSolverKind::DampedDiffusion,
-        SheafSolverKind::ConjugateGradient,
-    ] {
-        let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-            sheaf: h5_sheaf.clone(),
-            initial_assignment: BTreeMap::new(),
-            dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-            config: SheafDiffusionConfig {
-                solver,
-                ..SheafDiffusionConfig::default()
-            },
-        })
-        .expect("h5");
-        assert!(rep.converged);
-        assert!(rep.obstructions.is_empty());
-        assert!((rep.stalk_values[&id("v")][0] - 1e12).abs() / 1e12 < 1e-9);
+fn g1_rank_deficient_qr_withholds_certificate_and_obstruction() {
+    let cases = [
+        (vec![1.0, 1.0, 1.0, 1.0 - f64::EPSILON], true),
+        (vec![1.0, 1.0, 1.0 - f64::EPSILON, 1.0], true),
+        (vec![1.0, 1.0, 1.0, 1.0 - 2.0 * f64::EPSILON], false),
+    ];
+    for (data, must_be_none) in cases {
+        let sheaf = sheaf_of(
+            "space:g1",
+            &[("u", 1), ("v", 2)],
+            &[("e", 2)],
+            vec![edge(
+                "e",
+                "u",
+                "v",
+                mat(2, 1, vec![1.0, -1.0]),
+                mat(2, 2, data),
+            )],
+        );
+        for solver in [
+            SheafSolverKind::DampedDiffusion,
+            SheafSolverKind::ConjugateGradient,
+        ] {
+            let rep = solve_cfg(
+                sheaf.clone(),
+                pin("v", &[0.0, 0.0]),
+                pin("u", &[1.0]),
+                def_cfg(solver),
+            );
+            let ok = if must_be_none {
+                rep.certified_energy_lower_bound.is_none()
+            } else {
+                matches!(rep.certified_energy_lower_bound, None | Some(0.0))
+            };
+            assert!(
+                ok,
+                "unexpected lower bound {:?}",
+                rep.certified_energy_lower_bound
+            );
+            assert!(rep.obstructions.is_empty());
+        }
     }
+}
 
-    // F2: F = 1e-200, pin u = 1.0, free v = 0.0 must not underflow A^T r to zero before scaling.
-    let tiny = RealCellularSheaf {
-        space_id: id("space:f2"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge(
-            "e",
-            "u",
-            "v",
-            RealMatrix::scale(1, 1e-200).expect("scale"),
-            RealMatrix::scale(1, 1e-200).expect("scale"),
-        )],
-    };
-    for solver in [
-        SheafSolverKind::DampedDiffusion,
-        SheafSolverKind::ConjugateGradient,
-    ] {
-        let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-            sheaf: tiny.clone(),
-            initial_assignment: BTreeMap::new(),
-            dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-            config: SheafDiffusionConfig {
-                solver,
-                ..SheafDiffusionConfig::default()
-            },
-        })
-        .expect("f2");
-        assert_eq!(rep.status, SheafSolveStatus::Converged);
-        assert!(rep.obstructions.is_empty());
-        assert!((rep.stalk_values[&id("v")][0] - 1.0).abs() < 1e-9);
+#[test]
+fn g2_residual_formation_cancellation_emits_no_false_obstruction() {
+    let f_u = mat(1, 3, vec![1e16, 1.0, -1e16]);
+    let pins = BTreeMap::from([(id("u"), vec![1.0, 1.0, 1.0]), (id("v"), vec![1.0])]);
+    let sheaf_m0 = sheaf_of(
+        "space:g2_m0",
+        &[("u", 3), ("v", 1)],
+        &[("e", 1)],
+        vec![edge("e", "u", "v", f_u.clone(), eye(1))],
+    );
+    let rep_m0 = solve_cfg(
+        sheaf_m0,
+        BTreeMap::new(),
+        pins.clone(),
+        SheafDiffusionConfig::default(),
+    );
+    assert_eq!(rep_m0.certified_energy_lower_bound, Some(0.0));
+    assert!(rep_m0.obstructions.is_empty());
+
+    let sheaf_qr = sheaf_of(
+        "space:g2_qr",
+        &[("u", 3), ("v", 1), ("w", 1)],
+        &[("e", 1), ("e1", 1), ("e2", 1)],
+        vec![
+            edge("e", "u", "v", f_u, eye(1)),
+            edge("e1", "v", "w", eye(1), eye(1)),
+            edge(
+                "e2",
+                "w",
+                "v",
+                eye(1),
+                RealMatrix::scale(1, 2.0).expect("s"),
+            ),
+        ],
+    );
+    let rep_qr = solve_cfg(
+        sheaf_qr,
+        BTreeMap::new(),
+        pins,
+        SheafDiffusionConfig::default(),
+    );
+    assert_eq!(rep_qr.certified_energy_lower_bound, Some(0.0));
+    assert!(rep_qr.obstructions.is_empty());
+}
+
+#[test]
+fn h5_and_f2_tiny_restrictions_converge_without_underflow_or_false_obstruction() {
+    let h5_sheaf = scalar_sheaf("space:h5", 1.0, 1e-12);
+    let tiny = scalar_sheaf("space:f2", 1e-200, 1e-200);
+    for solver in BOTH {
+        let rep = solve_cfg(
+            h5_sheaf.clone(),
+            BTreeMap::new(),
+            pin("u", &[1.0]),
+            def_cfg(solver),
+        );
+        assert!(rep.converged && rep.obstructions.is_empty());
+        assert!(rep.dirichlet_energy < 1e-18);
+        assert!((rep.stalk_values[&id("v")][0] - 1e12).abs() / 1e12 < 1e-9);
+
+        let rep2 = solve_cfg(
+            tiny.clone(),
+            BTreeMap::new(),
+            pin("u", &[1.0]),
+            def_cfg(solver),
+        );
+        assert_eq!(rep2.status, SheafSolveStatus::Converged);
+        assert!(rep2.obstructions.is_empty());
+        assert!((rep2.stalk_values[&id("v")][0] - 1.0).abs() < 1e-9);
     }
 }
 
 #[test]
 fn f11_status_matches_recomputed_true_residual_and_m6_rescaling_invariant() {
-    let id_sheaf = RealCellularSheaf {
-        space_id: id("space:f11"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge("e", "u", "v", eye(1), eye(1))],
+    let cfg = SheafDiffusionConfig {
+        solver: SheafSolverKind::ConjugateGradient,
+        tolerance: 0.0,
+        max_iterations: 5,
+        ..SheafDiffusionConfig::default()
     };
-    let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: id_sheaf,
-        initial_assignment: BTreeMap::from([(id("v"), vec![1e16])]),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::ConjugateGradient,
-            tolerance: 0.0,
-            max_iterations: 5,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("f11");
-    assert_eq!(rep.converged, rep.relative_residual_norm <= 0.0);
-    assert_eq!(
-        rep.status == SheafSolveStatus::Converged,
-        rep.relative_residual_norm <= 0.0
+    let rep = solve_cfg(
+        scalar_sheaf("space:f11", 1.0, 1.0),
+        pin("v", &[1e16]),
+        pin("u", &[1.0]),
+        cfg,
     );
+    assert!(rep.converged && rep.status == SheafSolveStatus::Converged);
+    assert_eq!(rep.relative_residual_norm, 0.0);
+    assert!((rep.stalk_values[&id("v")][0] - 1.0).abs() < 1e-12);
+    assert!(rep.iterations_used >= 2);
+
+    let m6 = solve_cfg(
+        scalar_sheaf("space:m6", 1e-16, 1e-16),
+        BTreeMap::new(),
+        pin("u", &[1e8]),
+        SheafDiffusionConfig::default(),
+    );
+    assert_eq!(m6.status, SheafSolveStatus::Converged);
+    assert_eq!(m6.iterations_used, 1);
+    assert!(m6.obstructions.is_empty());
+    assert!((m6.stalk_values[&id("v")][0] - 1e8).abs() / 1e8 < 1e-12);
 
     let base = frustrated_sign_flip_triangle();
-    let rep_small = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: base.clone(),
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1e-6])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            obstruction_eps: 1e-18,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("small");
-    let rep_large = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: base,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1e6])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            obstruction_eps: 1e6,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("large");
+    let cfg_s = SheafDiffusionConfig {
+        obstruction_eps: 1e-18,
+        ..def_cfg(SheafSolverKind::DampedDiffusion)
+    };
+    let cfg_l = SheafDiffusionConfig {
+        obstruction_eps: 1e6,
+        ..def_cfg(SheafSolverKind::DampedDiffusion)
+    };
+    let rep_small = solve_cfg(base.clone(), BTreeMap::new(), pin("u", &[1e-6]), cfg_s);
+    let rep_large = solve_cfg(base, BTreeMap::new(), pin("u", &[1e6]), cfg_l);
     assert_eq!(rep_small.iterations_used, rep_large.iterations_used);
     assert!((rep_small.relative_residual_norm - rep_large.relative_residual_norm).abs() < 1e-12);
 }
 
 #[test]
 fn m5_overflowing_pinned_energy_and_truncated_or_loose_runs_behave_safely() {
-    let huge = RealCellularSheaf {
-        space_id: id("space:huge"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge("e", "u", "v", eye(1), eye(1))],
-    };
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: huge,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1e200]), (id("v"), vec![0.0])]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .is_err());
+    let huge_pins = BTreeMap::from([(id("u"), vec![1e200]), (id("v"), vec![0.0])]);
+    solve_err(
+        scalar_sheaf("space:huge", 1.0, 1.0),
+        BTreeMap::new(),
+        huge_pins,
+        SheafDiffusionConfig::default(),
+    );
 
     let frust = frustrated_sign_flip_triangle();
-    let truncated = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: frust.clone(),
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            max_iterations: 0,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("truncated");
+    let c0 = SheafDiffusionConfig {
+        max_iterations: 0,
+        ..def_cfg(SheafSolverKind::DampedDiffusion)
+    };
+    let truncated = solve_cfg(frust.clone(), BTreeMap::new(), pin("u", &[1.0]), c0);
     assert_eq!(truncated.status, SheafSolveStatus::MaxIterationsReached);
-    assert!(!truncated.converged);
-    assert!(truncated.obstructions.is_empty());
+    assert!(!truncated.converged && truncated.obstructions.is_empty());
 
-    let loose = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: frust,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0])]),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            tolerance: 0.5,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("loose");
+    let c_loose = SheafDiffusionConfig {
+        tolerance: 0.5,
+        ..def_cfg(SheafSolverKind::DampedDiffusion)
+    };
+    let loose = solve_cfg(frust, BTreeMap::new(), pin("u", &[1.0]), c_loose);
     assert!(loose.converged);
-    // Certified QR lower bound is exact even with loose tolerance; it proves E_min ≈ 4/3 > 1e-6.
+    // Conservative QR lower bound accounts for rounding error even with loose tolerance.
     assert!(loose.certified_energy_lower_bound.expect("lb") > 1.3);
+    assert_eq!(loose.obstructions.len(), 1);
+    assert_eq!(
+        loose.obstructions[0].obstruction_type,
+        ObstructionType::FailedGluing
+    );
 }
 
 #[test]
 fn incompatible_rotation_cycle_and_localized_line_disagreements() {
     let rot_half_pi = RealMatrix::rotation_2d(PI / 2.0).expect("rot");
     let eye2 = eye(2);
-    let rot_sheaf = RealCellularSheaf {
-        space_id: id("space:rot_frust"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 2), (id("v"), 2), (id("w"), 2)]),
-        edge_stalk_dims: BTreeMap::from([(id("e1"), 2), (id("e2"), 2), (id("e3"), 2)]),
-        restrictions: vec![
+    let rot_sheaf = sheaf_of(
+        "space:rot_frust",
+        &[("u", 2), ("v", 2), ("w", 2)],
+        &[("e1", 2), ("e2", 2), ("e3", 2)],
+        vec![
             edge("e1", "u", "v", eye2.clone(), eye2.clone()),
             edge("e2", "v", "w", eye2.clone(), eye2.clone()),
             edge("e3", "w", "u", rot_half_pi, eye2),
         ],
-    };
-    let rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: rot_sheaf,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0, 0.0])]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .expect("solve");
-    assert!(rep.converged);
-    assert!((rep.dirichlet_energy - 2.0 / 3.0).abs() < 1e-8);
+    );
+    let rep = solve_cfg(
+        rot_sheaf,
+        BTreeMap::new(),
+        pin("u", &[1.0, 0.0]),
+        SheafDiffusionConfig::default(),
+    );
+    assert!(rep.converged && (rep.dirichlet_energy - 2.0 / 3.0).abs() < 1e-8);
     assert_eq!(rep.obstructions.len(), 1);
 
     let one = eye(1);
-    let line = RealCellularSheaf {
-        space_id: id("space:line"),
-        vertex_stalk_dims: BTreeMap::from([(id("a"), 1), (id("b"), 1), (id("c"), 1), (id("d"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("ab"), 1), (id("bc"), 1), (id("cd"), 1)]),
-        restrictions: vec![
+    let line = sheaf_of(
+        "space:line",
+        &[("a", 1), ("b", 1), ("c", 1), ("d", 1)],
+        &[("ab", 1), ("bc", 1), ("cd", 1)],
+        vec![
             edge("cd", "c", "d", one.clone(), one.clone()),
             edge("bc", "b", "c", one.clone(), one.clone()),
             edge("ab", "a", "b", one.clone(), one),
         ],
-    };
-    let line_rep = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: line,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([
-            (id("a"), vec![0.0]),
-            (id("b"), vec![0.0]),
-            (id("c"), vec![1.0]),
-            (id("d"), vec![1.0]),
-        ]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .expect("solve");
+    );
+    let line_pins = BTreeMap::from([
+        (id("a"), vec![0.0]),
+        (id("b"), vec![0.0]),
+        (id("c"), vec![1.0]),
+        (id("d"), vec![1.0]),
+    ]);
+    let line_rep = solve_cfg(
+        line,
+        BTreeMap::new(),
+        line_pins,
+        SheafDiffusionConfig::default(),
+    );
     assert_eq!(line_rep.iterations_used, 0);
     assert_eq!(line_rep.edge_disagreements[0].edge_id, id("bc"));
     assert_eq!(line_rep.obstructions[0].location_cell_ids, vec![id("bc")]);
@@ -487,54 +553,35 @@ fn incompatible_rotation_cycle_and_localized_line_disagreements() {
 
 #[test]
 fn self_loop_and_empty_sheaf_behave_cleanly() {
-    let empty = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: RealCellularSheaf {
-            space_id: id("space:empty"),
-            vertex_stalk_dims: BTreeMap::new(),
-            edge_stalk_dims: BTreeMap::new(),
-            restrictions: Vec::new(),
-        },
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig::default(),
-    })
-    .expect("empty");
-    assert!(empty.converged);
-    assert_eq!(empty.dirichlet_energy, 0.0);
+    let empty = solve_cfg(
+        sheaf_of("space:empty", &[], &[], Vec::new()),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        SheafDiffusionConfig::default(),
+    );
+    assert!(empty.converged && empty.dirichlet_energy == 0.0);
 
-    let loop_sheaf = RealCellularSheaf {
-        space_id: id("space:loop"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 2)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 2)]),
-        restrictions: vec![edge(
-            "e",
-            "u",
-            "u",
-            eye(2),
-            RealMatrix::scale(2, -1.0).expect("scale"),
-        )],
-    };
-    let unpinned = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: loop_sheaf.clone(),
-        initial_assignment: BTreeMap::from([(id("u"), vec![1.0, -2.0])]),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .expect("unpinned");
-    assert!(unpinned.converged);
+    let loop_sheaf = sheaf_of(
+        "space:loop",
+        &[("u", 2)],
+        &[("e", 2)],
+        vec![edge("e", "u", "u", eye(2), scale(2, -1.0))],
+    );
+    let unpinned = solve_cfg(
+        loop_sheaf.clone(),
+        pin("u", &[1.0, -2.0]),
+        BTreeMap::new(),
+        def_cfg(SheafSolverKind::DampedDiffusion),
+    );
+    assert!(unpinned.converged && unpinned.obstructions.is_empty());
     assert_vec_close(&unpinned.stalk_values[&id("u")], &[0.0, 0.0], 1e-9);
-    assert!(unpinned.obstructions.is_empty());
 
-    let pinned = solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: loop_sheaf,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0, 0.0])]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .expect("pinned");
+    let pinned = solve_cfg(
+        loop_sheaf,
+        BTreeMap::new(),
+        pin("u", &[1.0, 0.0]),
+        SheafDiffusionConfig::default(),
+    );
     assert!((pinned.dirichlet_energy - 4.0).abs() < 1e-12);
     assert_eq!(pinned.obstructions.len(), 1);
 }
@@ -547,100 +594,94 @@ fn h6_and_f3_byte_budget_and_validated_deserialization() {
     assert!(RealMatrix::from_row_major(2, 2, vec![1.0, 2.0]).is_err());
     assert!(RealMatrix::from_row_major(1, 1, vec![f64::NAN]).is_err());
     assert!(RealMatrix::projection(2, &[2]).is_err());
+    assert!(RealMatrix::projection(usize::MAX, &[]).is_err());
+    assert!(RealMatrix::projection(1usize << 31, &[]).is_err());
+
+    let zero_col = mat(150, 0, Vec::new());
+    let over_rows = sheaf_of(
+        "space:g5_rows",
+        &[("u", 1), ("v", 1), ("z", 0)],
+        &[("e1", 1), ("e2", 1), ("z1", 150), ("z2", 150)],
+        vec![
+            edge("e1", "u", "v", eye(1), eye(1)),
+            edge("e2", "v", "u", eye(1), scale(1, -1.0)),
+            edge("z1", "z", "z", zero_col.clone(), zero_col.clone()),
+            edge("z2", "z", "z", zero_col.clone(), zero_col),
+        ],
+    );
+    let g5_rep = solve_cfg(
+        over_rows,
+        Map::new(),
+        pin("u", &[1.0]),
+        SheafDiffusionConfig::default(),
+    );
+    assert!(g5_rep.certified_energy_lower_bound.is_none() && g5_rep.obstructions.is_empty());
 
     let huge_rows_json = format!(r#"{{"rows":{},"cols":0,"data":[]}}"#, u64::MAX);
     assert!(serde_json::from_str::<RealMatrix>(&huge_rows_json).is_err());
-    let huge_rows_mat = RealMatrix {
+    assert!(RealMatrix {
         rows: usize::MAX,
         cols: 0,
-        data: Vec::new(),
-    };
-    assert!(huge_rows_mat.apply(&[]).is_err());
-
-    let bad_json = r#"{"rows":1,"cols":1,"data":[]}"#;
-    assert!(serde_json::from_str::<RealMatrix>(bad_json).is_err());
-
-    let huge_dim_sheaf = RealCellularSheaf {
-        space_id: id("space:huge_dim"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), usize::MAX)]),
-        edge_stalk_dims: BTreeMap::new(),
-        restrictions: Vec::new(),
-    };
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: huge_dim_sheaf,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig::default(),
-    })
+        data: Vec::new()
+    }
+    .apply(&[])
     .is_err());
+    assert!(serde_json::from_str::<RealMatrix>(r#"{"rows":1,"cols":1,"data":[]}"#).is_err());
 
-    let overflow_layout = RealCellularSheaf {
-        space_id: id("space:ovf"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), usize::MAX), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::new(),
-        restrictions: Vec::new(),
-    };
-    assert!(assemble_sheaf_laplacian(&overflow_layout).is_err());
+    let huge_dim = sheaf_of("space:huge_dim", &[("u", usize::MAX)], &[], Vec::new());
+    solve_err(
+        huge_dim,
+        Map::new(),
+        Map::new(),
+        SheafDiffusionConfig::default(),
+    );
+
+    let ovf = sheaf_of("space:ovf", &[("u", usize::MAX), ("v", 1)], &[], Vec::new());
+    assert!(assemble_sheaf_laplacian(&ovf).is_err());
 }
 
 #[test]
 fn validation_rejects_bad_shapes_duplicates_unknown_vertices_and_params() {
-    let bad_shape = RealCellularSheaf {
-        space_id: id("space:bad"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 2), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![edge("e", "u", "v", eye(1), eye(1))],
-    };
+    let bad_shape = sheaf_of(
+        "space:bad",
+        &[("u", 2), ("v", 1)],
+        &[("e", 1)],
+        vec![edge("e", "u", "v", eye(1), eye(1))],
+    );
     assert!(assemble_sheaf_laplacian(&bad_shape).is_err());
 
     let one = eye(1);
-    let dup = RealCellularSheaf {
-        space_id: id("space:dup"),
-        vertex_stalk_dims: BTreeMap::from([(id("u"), 1), (id("v"), 1)]),
-        edge_stalk_dims: BTreeMap::from([(id("e"), 1)]),
-        restrictions: vec![
+    let dup = sheaf_of(
+        "space:dup",
+        &[("u", 1), ("v", 1)],
+        &[("e", 1)],
+        vec![
             edge("e", "u", "v", one.clone(), one.clone()),
             edge("e", "u", "v", one.clone(), one),
         ],
-    };
+    );
     assert!(assemble_sheaf_laplacian(&dup).is_err());
 
-    let valid = frustrated_sign_flip_triangle();
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: valid.clone(),
-        initial_assignment: BTreeMap::from([(id("missing"), vec![1.0])]),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig::default(),
-    })
-    .is_err());
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: valid.clone(),
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::from([(id("u"), vec![1.0, 2.0])]),
-        config: SheafDiffusionConfig::default(),
-    })
-    .is_err());
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: valid.clone(),
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig {
-            damping: 1.5,
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .is_err());
-    assert!(solve_sheaf_diffusion(&SheafDiffusionInput {
-        sheaf: valid,
-        initial_assignment: BTreeMap::new(),
-        dirichlet_pins: BTreeMap::new(),
-        config: SheafDiffusionConfig {
-            solver: SheafSolverKind::DampedDiffusion,
-            step_size: Some(0.0),
-            ..SheafDiffusionConfig::default()
-        },
-    })
-    .is_err());
+    let v = frustrated_sign_flip_triangle();
+    let d = SheafDiffusionConfig::default();
+    let bad_damp = SheafDiffusionConfig {
+        damping: 1.5,
+        ..d.clone()
+    };
+    let bad_step = SheafDiffusionConfig {
+        solver: SheafSolverKind::DampedDiffusion,
+        step_size: Some(0.0),
+        ..d.clone()
+    };
+    solve_err(
+        v.clone(),
+        pin("missing", &[1.0]),
+        BTreeMap::new(),
+        d.clone(),
+    );
+    solve_err(v.clone(), BTreeMap::new(), pin("u", &[1.0, 2.0]), d);
+    solve_err(v.clone(), BTreeMap::new(), BTreeMap::new(), bad_damp);
+    solve_err(v, BTreeMap::new(), BTreeMap::new(), bad_step);
 }
 
 #[test]
@@ -667,21 +708,27 @@ fn serde_roundtrip_and_determinism_under_edge_permutation() {
     let rep_rt: SheafDiffusionReport =
         serde_json::from_str(&serde_json::to_string(&rep_a).expect("ser")).expect("de");
     assert_eq!(rep_a.stalk_values, rep_rt.stalk_values);
-    assert_eq!(rep_a.solver, rep_rt.solver);
-    assert_eq!(rep_a.converged, rep_rt.converged);
-    assert_eq!(rep_a.status, rep_rt.status);
-    assert_eq!(rep_a.iterations_used, rep_rt.iterations_used);
-    assert_eq!(rep_a.has_pins, rep_rt.has_pins);
+    assert_eq!(
+        (rep_a.solver, rep_a.converged, rep_a.status),
+        (rep_rt.solver, rep_rt.converged, rep_rt.status)
+    );
+    assert_eq!(
+        (rep_a.iterations_used, rep_a.has_pins),
+        (rep_rt.iterations_used, rep_rt.has_pins)
+    );
     assert_eq!(rep_a.effective_step_size, rep_rt.effective_step_size);
     assert_eq!(rep_a.obstructions, rep_rt.obstructions);
+    let (lb_a, lb_rt) = (
+        rep_a.certified_energy_lower_bound,
+        rep_rt.certified_energy_lower_bound,
+    );
+    assert!((lb_a.expect("lb_a") - lb_rt.expect("lb_rt")).abs() < 1e-15);
     assert!((rep_a.dirichlet_energy - rep_rt.dirichlet_energy).abs() < 1e-15);
     assert!((rep_a.residual_norm - rep_rt.residual_norm).abs() < 1e-15);
     assert!((rep_a.relative_residual_norm - rep_rt.relative_residual_norm).abs() < 1e-15);
     assert_edge_witnesses_close(&rep_a, &rep_rt);
-    let unknown_cfg = serde_json::from_str::<SheafDiffusionConfig>(
-        r#"{"solver":"conjugate_gradient","extra":true}"#,
-    );
-    assert!(unknown_cfg.is_err());
+    let bad = r#"{"solver":"conjugate_gradient","extra":true}"#;
+    assert!(serde_json::from_str::<SheafDiffusionConfig>(bad).is_err());
 }
 
 fn assert_edge_witnesses_close(a: &SheafDiffusionReport, b: &SheafDiffusionReport) {
