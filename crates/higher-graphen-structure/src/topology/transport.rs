@@ -9,10 +9,12 @@
 //! `⟨P_ε*, C⟩` of the entropic coupling. This is a **biased approximation** to
 //! exact Wasserstein-1 (e.g., on a uniform 2-point space with distance `d`,
 //! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), so exact metric axioms (identity of
-//! indiscernibles and triangle inequality) are **not** guaranteed for arbitrary
-//! `epsilon > 0`. Exactness is approached only as `epsilon -> 0` within `f64`
-//! precision. Non-finite intermediate or output values fail closed with a
-//! numeric-range error.
+//! indiscernibles and triangle inequality) are **not** guaranteed for any
+//! `epsilon > 0`. Smaller `epsilon` reduces entropic bias within `f64`
+//! precision limits, but never yields an exact metric. Non-finite intermediate
+//! or output values fail closed with a numeric-range error, and subnormal
+//! `epsilon` values may lose mantissa precision when scaling internal log
+//! potentials back to `dual_u` / `dual_v`.
 
 use crate::space::{Incidence, IncidenceOrientation, SpaceReader, TraversalDirection};
 use higher_graphen_core::{CoreError, Id, Result};
@@ -22,8 +24,10 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Result of log-domain stabilized Sinkhorn entropic optimal transport.
 ///
-/// The optimal coupling satisfies `coupling[i][j] = exp((dual_u[i] + dual_v[j] - cost[i][j]) / epsilon)`
-/// on the positive-mass support of `source` and `target`.
+/// Dual potentials `dual_u` / `dual_v` satisfy
+/// `coupling[i][j] = exp((dual_u[i] + dual_v[j] - cost[i][j]) / epsilon)` on
+/// positive-mass support for normal `epsilon`; tiny subnormal `epsilon` can lose
+/// mantissa fidelity when converting internal log potentials back to `f64`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SinkhornTransportReport {
@@ -205,7 +209,21 @@ fn validate_and_normalize_weights(field: &str, weights: &[f64]) -> Result<Vec<f6
     if !sum.is_finite() || sum <= 0.0 {
         return Err(bad_field(field, "total weight must be finite and > 0"));
     }
-    Ok(weights.iter().map(|&w| w / sum).collect())
+    let mut probs = Vec::with_capacity(weights.len());
+    for &w in weights {
+        let p = w / sum;
+        if !p.is_finite() {
+            return Err(bad_field(field, "normalized weight must be finite"));
+        }
+        if w > 0.0 && p == 0.0 {
+            return Err(bad_field(
+                field,
+                "positive weight underflowed to zero during probability normalization",
+            ));
+        }
+        probs.push(p);
+    }
+    Ok(probs)
 }
 
 fn validate_cost_matrix(
@@ -611,7 +629,7 @@ fn build_weighted_adjacency(
     Ok((index, adj))
 }
 
-pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Vec<f64> {
+pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Result<Vec<f64>> {
     let mut dist = vec![f64::INFINITY; adj.len()];
     let mut heap = BinaryHeap::new();
     dist[source] = 0.0;
@@ -624,7 +642,7 @@ pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Vec<f64
             continue;
         }
         for &(v, w) in &adj[u] {
-            let next = d + w;
+            let next = ensure_finite_scalar("transport.numeric_range", d + w)?;
             if next < dist[v] {
                 dist[v] = next;
                 heap.push(MinDistEntry {
@@ -634,7 +652,7 @@ pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Vec<f64
             }
         }
     }
-    dist
+    Ok(dist)
 }
 
 fn build_ground_cost_matrix(
@@ -649,7 +667,7 @@ fn build_ground_cost_matrix(
             .get(src)
             .copied()
             .ok_or_else(|| bad_field("transport.source_weights", "missing source cell index"))?;
-        let dists = dijkstra_from(adj, src_idx);
+        let dists = dijkstra_from(adj, src_idx)?;
         let mut row = Vec::with_capacity(target_cells.len());
         for dst in target_cells {
             let dst_idx = index.get(dst).copied().ok_or_else(|| {
@@ -674,9 +692,9 @@ fn build_ground_cost_matrix(
 /// ground distances.
 ///
 /// The returned `distance` is the unregularized cost `⟨P_ε*, C⟩` of the entropic
-/// coupling and therefore carries entropic bias for `epsilon > 0`; it is not
-/// guaranteed to satisfy strict metric axioms unless `epsilon` is small relative
-/// to the ground distances.
+/// coupling and carries positive entropic bias for any `epsilon > 0`. Smaller
+/// `epsilon` reduces that bias (within `f64` precision limits), but never
+/// yields an exact metric.
 pub fn space_wasserstein_distance<R: SpaceReader + ?Sized>(
     reader: &R,
     input: &SpaceWassersteinInput,

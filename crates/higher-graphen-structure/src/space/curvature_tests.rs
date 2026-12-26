@@ -463,3 +463,102 @@ fn forman_witness_cutoff_excludes_zero_curvature_edges() {
     assert!(star.negative_bottlenecks.is_empty());
     assert!(star.positive_cores.is_empty());
 }
+
+#[test]
+fn forman_mixed_scale_face_penalty_matches_exact_log_domain_value() {
+    // F5 counterexample: filled square with mixed extreme scales.
+    // Exact penalty for e01 against opposite edge e23 is (1e-100/1e180)*sqrt(1e-100*1e240) = 1e-210.
+    // Exact F(e01) = 2*1e-220 - 1e-210 ≈ -1e-210 (old code underflowed to +2e-220).
+    let cells = vec![id("v0"), id("v1"), id("v2"), id("v3")];
+    let edges = vec![
+        edge("e01", 0, 1),
+        edge("e12", 1, 2),
+        edge("e23", 2, 3),
+        edge("e30", 3, 0),
+    ];
+    let faces = vec![OrientedFace {
+        face_id: id("sq"),
+        boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
+    }];
+    let input = FormanRicciInput::new(cells, edges, faces).with_weights(
+        vec![1e-220, 1e-220, 1e-220, 1e-220],
+        vec![1e-100, 1e-100, 1e240, 1e-100],
+        vec![1e180],
+    );
+    let rep = forman_ricci_curvature(&input).unwrap();
+    let k = rep.edge_curvatures[&id("e01")];
+    let expected = 2e-220 - 1e-210;
+    assert!(
+        ((k - expected) / expected).abs() < 1e-12,
+        "expected {expected:e}, got {k:e}"
+    );
+}
+
+#[test]
+fn forman_rejects_disconnected_and_figure_eight_closed_face_boundaries() {
+    // F6: two disconnected triangles have B1*B2 == 0 but are not a single simple polygon.
+    let disc_cells: Vec<Id> = ["a", "b", "c", "d", "e", "f"].into_iter().map(id).collect();
+    let disc_edges = vec![
+        edge("ab", 0, 1),
+        edge("bc", 1, 2),
+        edge("ca", 2, 0),
+        edge("de", 3, 4),
+        edge("ef", 4, 5),
+        edge("fd", 5, 3),
+    ];
+    let disc_face = FormanRicciInput::new(
+        disc_cells,
+        disc_edges,
+        vec![OrientedFace {
+            face_id: id("two_tris"),
+            boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&disc_face).is_err());
+
+    // F6: figure-eight sharing vertex `a` (degree 4) has B1*B2 == 0 but is not a simple polygon.
+    let fig_cells: Vec<Id> = ["a", "b", "c", "d", "e"].into_iter().map(id).collect();
+    let fig_edges = vec![
+        edge("ab", 0, 1),
+        edge("bc", 1, 2),
+        edge("ca", 2, 0),
+        edge("ad", 0, 3),
+        edge("de", 3, 4),
+        edge("ea", 4, 0),
+    ];
+    let fig_face = FormanRicciInput::new(
+        fig_cells,
+        fig_edges,
+        vec![OrientedFace {
+            face_id: id("fig8"),
+            boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&fig_face).is_err());
+}
+
+#[test]
+fn witness_tolerance_boundary_is_strict_for_both_signs() {
+    use super::curvature::{build_witness_lists, CurvatureEdgeWitness, DEFAULT_WITNESS_TOLERANCE};
+    let t = DEFAULT_WITNESS_TOLERANCE;
+    let make = |name: &str, k: f64| CurvatureEdgeWitness {
+        edge_id: id(name),
+        from_cell_id: id("u"),
+        to_cell_id: id("v"),
+        curvature: k,
+    };
+    let all = vec![
+        make("n_above", -2.0 * t),
+        make("n_at", -t),
+        make("n_below", -0.5 * t),
+        make("zero", 0.0),
+        make("p_below", 0.5 * t),
+        make("p_at", t),
+        make("p_above", 2.0 * t),
+    ];
+    let (neg, pos) = build_witness_lists(&all, 10);
+    assert_eq!(neg.len(), 1);
+    assert_eq!(neg[0].edge_id, id("n_above"));
+    assert_eq!(pos.len(), 1);
+    assert_eq!(pos[0].edge_id, id("p_above"));
+}

@@ -113,6 +113,16 @@ fn sinkhorn_stabilizes_extreme_small_epsilon_without_nan() {
     // cost / epsilon = 1000 underflows exp(-1000) in f64; verify no NaN/Inf and
     // confirm mass stays on the diagonal (non-zero marginal error, near-zero cost).
     let extreme = sinkhorn_transport(&a, &b, &cost, 0.01, 500, 1e-8).unwrap();
+    let row_err: f64 = extreme
+        .coupling
+        .iter()
+        .zip(a.iter())
+        .map(|(row, &target)| (row.iter().sum::<f64>() - target).abs())
+        .sum();
+    let col_err: f64 = (0..b.len())
+        .map(|j| (extreme.coupling.iter().map(|row| row[j]).sum::<f64>() - b[j]).abs())
+        .sum();
+    assert!((extreme.marginal_error - (row_err + col_err)).abs() < 1e-12);
     assert!(!extreme.converged);
     assert!(extreme.marginal_error > 0.5);
     assert!(extreme.transport_cost.is_finite() && extreme.transport_cost < 1e-6);
@@ -396,8 +406,59 @@ fn space_wasserstein_respects_direction_and_relation_filters() {
         .with_relation_types(["calls".to_owned()]);
     assert!(space_wasserstein_distance(&store, &rev).is_err());
 
-    let filtered = SpaceWassersteinInput::new(sp, dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
+    let filtered = SpaceWassersteinInput::new(sp.clone(), dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
         .in_direction(TraversalDirection::Outgoing)
         .with_relation_types(["other".to_owned()]);
     assert!(space_wasserstein_distance(&store, &filtered).is_err());
+
+    // F19: incoming traversal follows reverse orientation and satisfies marginals independently.
+    let inc_ok = SpaceWassersteinInput::new(sp.clone(), dist(&[("b", 1.0)]), dist(&[("a", 1.0)]))
+        .in_direction(TraversalDirection::Incoming)
+        .with_relation_types(["calls".to_owned()]);
+    let inc_rep = space_wasserstein_distance(&store, &inc_ok).unwrap();
+    assert!((inc_rep.distance - 2.5).abs() < 1e-6);
+    assert_marginals(&inc_rep.transport, &[1.0], &[1.0]);
+
+    let inc_fail = SpaceWassersteinInput::new(sp, dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
+        .in_direction(TraversalDirection::Incoming)
+        .with_relation_types(["calls".to_owned()]);
+    assert!(space_wasserstein_distance(&store, &inc_fail).is_err());
+}
+
+#[test]
+fn transport_rejects_weight_underflow_and_dijkstra_overflow() {
+    // F17: extreme dynamic range must fail closed instead of silently dropping positive support.
+    let cost = vec![vec![0.0, 1.0], vec![1.0, 0.0]];
+    assert!(sinkhorn_transport(&[1e-200, 1e200], &[0.5, 0.5], &cost, 0.5, 50, 1e-6).is_err());
+
+    // F18: overflowing shortest-path sum must report numeric_range, not "unreachable".
+    let mut store = InMemorySpaceStore::new();
+    let sp = id("space:ovf");
+    store.create_space(Space::new(sp.clone(), "ovf")).unwrap();
+    for v in ["a", "b", "c"] {
+        store
+            .insert_cell(Cell::new(id(v), sp.clone(), 0, "node"))
+            .unwrap();
+    }
+    for (eid, u, v) in [("e1", "a", "b"), ("e2", "b", "c")] {
+        store
+            .insert_incidence(
+                Incidence::new(
+                    id(eid),
+                    sp.clone(),
+                    id(u),
+                    id(v),
+                    "huge",
+                    IncidenceOrientation::Undirected,
+                )
+                .with_weight(1e308),
+            )
+            .unwrap();
+    }
+    let req = SpaceWassersteinInput::new(sp, dist(&[("a", 1.0)]), dist(&[("c", 1.0)]));
+    let err = space_wasserstein_distance(&store, &req).unwrap_err();
+    assert!(
+        err.to_string().contains("numeric_range") || err.to_string().contains("overflow"),
+        "unexpected error: {err}"
+    );
 }

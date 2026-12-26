@@ -1,4 +1,4 @@
-//! Discrete Ricci curvature over finite 2-complexes and [`SpaceReader`] graphs.
+//! Discrete Ricci curvature over finite 2-complexes and [`crate::space::SpaceReader`] graphs.
 //!
 //! Provides:
 //! - [`forman_ricci_curvature`]: Forman's combinatorial Ricci curvature (Theorem 2.2)
@@ -7,11 +7,15 @@
 //! - [`ollivier_ricci_curvature`]: Ollivier-Ricci curvature with configurable laziness
 //!   `alpha` in `[0, 1)` over shortest-path metric, reusing `topology::transport`.
 
-use super::{OrientedEdge, OrientedFace, SpaceReader};
-use crate::topology::transport::{dijkstra_from, sinkhorn_transport};
+use super::{OrientedEdge, OrientedFace};
 use higher_graphen_core::{CoreError, Id, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "curvature_ollivier.rs"]
+mod ollivier;
+
+pub use ollivier::ollivier_ricci_curvature;
 
 /// Default absolute cutoff used to classify negative bottlenecks (`< -tol`)
 /// and positive community cores (`> tol`) in curvature witness lists.
@@ -82,7 +86,7 @@ impl FormanRicciInput {
     }
 }
 
-/// Input parameters for Ollivier-Ricci curvature over a [`SpaceReader`] graph.
+/// Input parameters for Ollivier-Ricci curvature over a [`crate::space::SpaceReader`] graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OllivierRicciInput {
@@ -188,7 +192,7 @@ pub struct FormanRicciReport {
     pub positive_cores: Vec<CurvatureEdgeWitness>,
 }
 
-/// Deterministic Ollivier-Ricci curvature report over a [`SpaceReader`] graph.
+/// Deterministic Ollivier-Ricci curvature report over a [`crate::space::SpaceReader`] graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OllivierRicciReport {
@@ -290,6 +294,39 @@ fn ensure_finite(field: &str, value: f64) -> Result<f64> {
     }
 }
 
+fn verify_boundary_polygon(vertex_adj: &BTreeMap<usize, Vec<usize>>) -> Result<()> {
+    if vertex_adj.values().any(|nbrs| nbrs.len() != 2) {
+        return Err(bad_field(
+            "curvature.faces_2",
+            "face boundary must be a simple polygon (every vertex must have degree 2)",
+        ));
+    }
+    let Some(&start) = vertex_adj.keys().next() else {
+        return Ok(());
+    };
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![start];
+    while let Some(v) = stack.pop() {
+        if !visited.insert(v) {
+            continue;
+        }
+        if let Some(nbrs) = vertex_adj.get(&v) {
+            for &n in nbrs {
+                if !visited.contains(&n) {
+                    stack.push(n);
+                }
+            }
+        }
+    }
+    if visited.len() != vertex_adj.len() {
+        return Err(bad_field(
+            "curvature.faces_2",
+            "face boundary must be connected (single simple polygon)",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_face_boundary(face: &OrientedFace, edges: &[OrientedEdge]) -> Result<()> {
     if face.boundary_edges.len() < 3 {
         return Err(bad_field(
@@ -299,6 +336,7 @@ fn validate_face_boundary(face: &OrientedFace, edges: &[OrientedEdge]) -> Result
     }
     let mut seen = BTreeSet::new();
     let mut net_incidence: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut vertex_adj: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for &(ei, sign) in &face.boundary_edges {
         if ei >= edges.len() || (sign != 1 && sign != -1) {
             return Err(bad_field(
@@ -313,8 +351,12 @@ fn validate_face_boundary(face: &OrientedFace, edges: &[OrientedEdge]) -> Result
             ));
         }
         let s = i64::from(sign);
-        *net_incidence.entry(edges[ei].from_idx).or_insert(0) -= s;
-        *net_incidence.entry(edges[ei].to_idx).or_insert(0) += s;
+        let u = edges[ei].from_idx;
+        let v = edges[ei].to_idx;
+        *net_incidence.entry(u).or_insert(0) -= s;
+        *net_incidence.entry(v).or_insert(0) += s;
+        vertex_adj.entry(u).or_default().push(v);
+        vertex_adj.entry(v).or_default().push(u);
     }
     if net_incidence.values().any(|&v| v != 0) {
         return Err(bad_field(
@@ -322,7 +364,7 @@ fn validate_face_boundary(face: &OrientedFace, edges: &[OrientedEdge]) -> Result
             "face boundary is not closed (B_1 * B_2 != 0)",
         ));
     }
-    Ok(())
+    verify_boundary_polygon(&vertex_adj)
 }
 
 fn validate_faces(faces: &[OrientedFace], edges: &[OrientedEdge]) -> Result<()> {
@@ -394,30 +436,32 @@ impl<'a> FormanComplex<'a> {
                 }
             }
         }
-        let w_e = self.e_weights[ei];
-        let sqrt_we = w_e.sqrt();
-        let mut shared_faces: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut shared_faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &fi in &self.edge_faces[ei] {
-            let scaled_fw = (w_e / self.f_weights[fi]) * sqrt_we;
             for &(other, _) in &self.faces[fi].boundary_edges {
                 if other != ei {
-                    *shared_faces.entry(other).or_insert(0.0) += scaled_fw;
+                    shared_faces.entry(other).or_default().push(fi);
                 }
             }
         }
+        let ln_we = self.e_weights[ei].ln();
         let mut penalty = 0.0f64;
         for (&other, &v_sum) in &shared_vertices {
             if !shared_faces.contains_key(&other) {
-                // Distribute w_e inside: w_e * v_sum / sqrt(w_e * w_other) = v_sum * sqrt(w_e) / sqrt(w_other).
-                let term = v_sum * (sqrt_we / self.e_weights[other].sqrt());
+                // Log-domain product-ratio avoids intermediate overflow/underflow at mixed scales.
+                let log_term = v_sum.ln() + 0.5 * ln_we - 0.5 * self.e_weights[other].ln();
+                let term = positive_power_term("curvature.numeric_range", log_term)?;
                 penalty = ensure_finite("curvature.numeric_range", penalty + term)?;
             }
         }
-        for (&other, &scaled_f_sum) in &shared_faces {
+        for (&other, face_indices) in &shared_faces {
             if !shared_vertices.contains_key(&other) {
-                // Distribute w_e inside: (w_e / w_f) * sqrt(w_e) * sqrt(w_other).
-                let term = scaled_f_sum * self.e_weights[other].sqrt();
-                penalty = ensure_finite("curvature.numeric_range", penalty + term)?;
+                let ln_other = self.e_weights[other].ln();
+                for &fi in face_indices {
+                    let log_term = 1.5 * ln_we + 0.5 * ln_other - self.f_weights[fi].ln();
+                    let term = positive_power_term("curvature.numeric_range", log_term)?;
+                    penalty = ensure_finite("curvature.numeric_range", penalty + term)?;
+                }
             }
         }
         Ok(penalty)
@@ -425,10 +469,11 @@ impl<'a> FormanComplex<'a> {
 
     fn edge_curvature(&self, ei: usize) -> Result<f64> {
         let edge = &self.edges[ei];
-        let w_e = self.e_weights[ei];
+        let ln_we = self.e_weights[ei].ln();
         let mut coface_term = 0.0f64;
         for &fi in &self.edge_faces[ei] {
-            let term = (w_e / self.f_weights[fi]) * w_e;
+            let log_term = 2.0 * ln_we - self.f_weights[fi].ln();
+            let term = positive_power_term("curvature.numeric_range", log_term)?;
             coface_term = ensure_finite("curvature.numeric_range", coface_term + term)?;
         }
         let face_term = ensure_finite(
@@ -440,7 +485,12 @@ impl<'a> FormanComplex<'a> {
     }
 }
 
-fn build_witness_lists(
+fn positive_power_term(field: &str, log_value: f64) -> Result<f64> {
+    ensure_finite(field, log_value)?;
+    ensure_finite(field, log_value.exp())
+}
+
+pub(super) fn build_witness_lists(
     witnesses: &[CurvatureEdgeWitness],
     max_witnesses: usize,
 ) -> (Vec<CurvatureEdgeWitness>, Vec<CurvatureEdgeWitness>) {
@@ -521,9 +571,9 @@ fn aggregate_vertex_curvatures(
 /// Computes Forman-Ricci curvature on a finite unweighted or positively weighted
 /// graph or 2-complex (Forman 2003, Theorem 2.2).
 ///
-/// Parallel-edge terms distribute `w_e` into square-root ratios to avoid
-/// intermediate overflow/underflow at extreme weight scales. Witness lists use
-/// [`DEFAULT_WITNESS_TOLERANCE`] (`1e-9`) as their absolute cutoff.
+/// Parallel-edge and coface product-ratios are evaluated in log-magnitude space
+/// to prevent intermediate overflow/underflow across mixed weight scales.
+/// Witness lists use [`DEFAULT_WITNESS_TOLERANCE`] (`1e-9`) as their cutoff.
 pub fn forman_ricci_curvature(input: &FormanRicciInput) -> Result<FormanRicciReport> {
     ensure_unique_ids("curvature.cell_ids_0", input.cell_ids_0.iter().cloned())?;
     validate_edges(&input.edges_1, input.cell_ids_0.len())?;
@@ -575,223 +625,6 @@ pub fn forman_ricci_curvature(input: &FormanRicciInput) -> Result<FormanRicciRep
         mean_curvature,
         min_curvature,
         max_curvature,
-        negative_bottlenecks,
-        positive_cores,
-    })
-}
-
-fn validate_ollivier_params(input: &OllivierRicciInput) -> Result<()> {
-    if !input.alpha.is_finite() || !(0.0..1.0).contains(&input.alpha) {
-        return Err(bad_field(
-            "curvature.alpha",
-            "alpha must be finite and in [0.0, 1.0)",
-        ));
-    }
-    if !input.epsilon.is_finite() || input.epsilon <= 0.0 {
-        return Err(bad_field(
-            "curvature.epsilon",
-            "epsilon must be strictly positive and finite",
-        ));
-    }
-    if input.max_iter == 0 {
-        return Err(bad_field("curvature.max_iter", "max_iter must be >= 1"));
-    }
-    if !input.tolerance.is_finite() || input.tolerance < 0.0 {
-        return Err(bad_field(
-            "curvature.tolerance",
-            "tolerance must be non-negative and finite",
-        ));
-    }
-    Ok(())
-}
-
-type SimpleGraphEdge = (usize, usize, Id, f64);
-type WeightedAdjList = Vec<Vec<(usize, f64)>>;
-type LoadedSimpleGraph = (Vec<Id>, WeightedAdjList, Vec<SimpleGraphEdge>);
-
-fn register_undirected_pair(
-    pairs: &mut BTreeMap<(usize, usize), (Id, f64)>,
-    u: usize,
-    v: usize,
-    edge_id: Id,
-    weight: f64,
-) {
-    let key = if u < v { (u, v) } else { (v, u) };
-    pairs
-        .entry(key)
-        .and_modify(|existing| {
-            let better = weight < existing.1
-                || (weight.total_cmp(&existing.1) == std::cmp::Ordering::Equal
-                    && edge_id < existing.0);
-            if better {
-                *existing = (edge_id.clone(), weight);
-            }
-        })
-        .or_insert((edge_id, weight));
-}
-
-fn load_simple_undirected_graph<R: SpaceReader + ?Sized>(
-    reader: &R,
-    space_id: &Id,
-    relation_types: &[String],
-) -> Result<LoadedSimpleGraph> {
-    let cells = reader.list_cells_in_space(space_id)?;
-    let cell_ids: Vec<Id> = cells.into_iter().map(|c| c.id).collect();
-    let index: BTreeMap<Id, usize> = cell_ids
-        .iter()
-        .cloned()
-        .enumerate()
-        .map(|(i, id)| (id, i))
-        .collect();
-    let allowed: BTreeSet<&str> = relation_types.iter().map(String::as_str).collect();
-    let mut pairs: BTreeMap<(usize, usize), (Id, f64)> = BTreeMap::new();
-    for edge in reader.list_incidences_in_space(space_id)? {
-        if !allowed.is_empty() && !allowed.contains(edge.relation_type.as_str()) {
-            continue;
-        }
-        let w = edge.weight.unwrap_or(1.0);
-        if !w.is_finite() || w <= 0.0 {
-            return Err(bad_field(
-                "curvature.edge_weight",
-                "incidence weights must be strictly positive and finite",
-            ));
-        }
-        if edge.from_cell_id == edge.to_cell_id {
-            continue;
-        }
-        if let (Some(&u), Some(&v)) = (index.get(&edge.from_cell_id), index.get(&edge.to_cell_id)) {
-            register_undirected_pair(&mut pairs, u, v, edge.id, w);
-        }
-    }
-    let mut adj = vec![Vec::new(); cell_ids.len()];
-    let mut edges = Vec::with_capacity(pairs.len());
-    for ((u, v), (edge_id, w)) in pairs {
-        adj[u].push((v, w));
-        adj[v].push((u, w));
-        edges.push((u, v, edge_id, w));
-    }
-    Ok((cell_ids, adj, edges))
-}
-
-fn lazy_neighbor_measure(
-    adj: &[Vec<(usize, f64)>],
-    node: usize,
-    alpha: f64,
-) -> (Vec<usize>, Vec<f64>) {
-    let mut support: BTreeMap<usize, f64> = BTreeMap::new();
-    if alpha > 0.0 {
-        support.insert(node, alpha);
-    }
-    let deg = adj[node].len();
-    if deg > 0 {
-        let share = (1.0 - alpha) / (deg as f64);
-        for &(nbr, _) in &adj[node] {
-            *support.entry(nbr).or_insert(0.0) += share;
-        }
-    } else {
-        support.insert(node, 1.0);
-    }
-    let indices: Vec<usize> = support.keys().copied().collect();
-    let weights: Vec<f64> = support.values().copied().collect();
-    (indices, weights)
-}
-
-fn compute_edge_ollivier(
-    adj: &[Vec<(usize, f64)>],
-    dists: &[Vec<f64>],
-    u: usize,
-    v: usize,
-    input: &OllivierRicciInput,
-) -> Result<(f64, f64, bool)> {
-    let d_uv = dists[u][v];
-    if !d_uv.is_finite() || d_uv <= 0.0 {
-        return Err(bad_field(
-            "curvature.numeric_range",
-            "shortest-path edge distance must be strictly positive and finite",
-        ));
-    }
-    let (src_nodes, src_weights) = lazy_neighbor_measure(adj, u, input.alpha);
-    let (tgt_nodes, tgt_weights) = lazy_neighbor_measure(adj, v, input.alpha);
-    let cost_matrix: Vec<Vec<f64>> = src_nodes
-        .iter()
-        .map(|&si| tgt_nodes.iter().map(|&tj| dists[si][tj]).collect())
-        .collect();
-    let rep = sinkhorn_transport(
-        &src_weights,
-        &tgt_weights,
-        &cost_matrix,
-        input.epsilon,
-        input.max_iter,
-        input.tolerance,
-    )?;
-    let curvature = ensure_finite("curvature.numeric_range", 1.0 - (rep.transport_cost / d_uv))?;
-    Ok((curvature, rep.marginal_error, rep.converged))
-}
-
-/// Computes Ollivier-Ricci curvature over the simple undirected projection of a
-/// [`SpaceReader`] space using lazy random-walk measures and biased entropic
-/// Sinkhorn transport (`topology::transport::sinkhorn_transport`) over the
-/// shortest-path ground metric.
-///
-/// Projection contract:
-/// - All incidences in `space_id` matching `relation_types` (when non-empty) are
-///   treated as undirected regardless of [`super::IncidenceOrientation`].
-/// - Self-loops (`from_cell_id == to_cell_id`) are omitted.
-/// - Parallel edges between the same unordered vertex pair `{u, v}` collapse to
-///   a single representative chosen by smallest positive finite weight, then
-///   lexicographically smallest `edge_id`.
-/// - Witness lists use [`DEFAULT_WITNESS_TOLERANCE`] (`1e-9`) as their cutoff.
-pub fn ollivier_ricci_curvature<R: SpaceReader + ?Sized>(
-    reader: &R,
-    input: &OllivierRicciInput,
-) -> Result<OllivierRicciReport> {
-    if reader.get_space(&input.space_id)?.is_none() {
-        return Err(bad_field(
-            "curvature.space_id",
-            format!("space {} does not exist", input.space_id),
-        ));
-    }
-    validate_ollivier_params(input)?;
-    let (cell_ids, adj, edges) =
-        load_simple_undirected_graph(reader, &input.space_id, &input.relation_types)?;
-    let active_nodes: BTreeSet<usize> = edges.iter().flat_map(|&(u, v, _, _)| [u, v]).collect();
-    let mut dists = vec![Vec::new(); cell_ids.len()];
-    for node in active_nodes {
-        dists[node] = dijkstra_from(&adj, node);
-    }
-    let mut edge_curvatures = BTreeMap::new();
-    let mut witnesses = Vec::with_capacity(edges.len());
-    let mut values = Vec::with_capacity(edges.len());
-    let mut max_marginal_error = 0.0f64;
-    let mut all_converged = true;
-    for (u, v, edge_id, _) in edges {
-        let (k, err, conv) = compute_edge_ollivier(&adj, &dists, u, v, input)?;
-        max_marginal_error = max_marginal_error.max(err);
-        all_converged = all_converged && conv;
-        edge_curvatures.insert(edge_id.clone(), k);
-        witnesses.push(CurvatureEdgeWitness {
-            edge_id,
-            from_cell_id: cell_ids[u].clone(),
-            to_cell_id: cell_ids[v].clone(),
-            curvature: k,
-        });
-        values.push(k);
-    }
-    let vertex_curvatures = aggregate_vertex_curvatures(&cell_ids, &witnesses)?;
-    let (mean_curvature, min_curvature, max_curvature) = summarize_curvatures(&values)?;
-    let (negative_bottlenecks, positive_cores) =
-        build_witness_lists(&witnesses, input.max_witnesses);
-    Ok(OllivierRicciReport {
-        space_id: input.space_id.clone(),
-        alpha: input.alpha,
-        epsilon: input.epsilon,
-        edge_curvatures,
-        vertex_curvatures,
-        mean_curvature,
-        min_curvature,
-        max_curvature,
-        max_marginal_error,
-        all_converged,
         negative_bottlenecks,
         positive_cores,
     })
