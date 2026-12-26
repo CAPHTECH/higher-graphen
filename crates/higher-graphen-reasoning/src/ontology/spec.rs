@@ -161,7 +161,8 @@ pub struct ABoxConflict {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OntologyReport {
-    /// Reflexive-transitive subsumption closure `concept -> supersets`.
+    /// Subsumption relation `concept -> supersets` (reflexive-transitive when `!truncated`,
+    /// sound partial relation when `truncated`).
     #[serde(default)]
     pub subsumptions: BTreeMap<Id, BTreeSet<Id>>,
     /// Derived concept memberships per ABox individual `individual -> concepts`.

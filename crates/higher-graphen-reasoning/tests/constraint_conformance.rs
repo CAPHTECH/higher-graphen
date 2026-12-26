@@ -300,3 +300,94 @@ fn r2_m2_one_sided_overflow_and_excluded_bounds_are_empty() {
     assert!(d2.is_empty());
     assert!(d3.is_empty());
 }
+
+#[test]
+fn r3_high1_one_sided_singleton_extremum_disequality_wipeout() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::constraint::{
+        propagate_intervals, BoundKind, IntervalConstraint, IntervalDomain, IntervalProblem,
+        OrderOp,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let id = |s: &str| Id::new(s).expect("id");
+    let hi_single = IntervalDomain {
+        lo: Some((i64::MAX - 1, BoundKind::Closed)),
+        hi: None,
+        excluded: BTreeSet::from([i64::MAX - 1]),
+    };
+    let mut hi_doms = BTreeMap::new();
+    hi_doms.insert(id("x"), hi_single.clone());
+    hi_doms.insert(id("y"), hi_single);
+    let hi_rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains: hi_doms,
+        constraints: vec![IntervalConstraint {
+            id: id("ne"),
+            lhs: id("x"),
+            op: OrderOp::Ne,
+            rhs: id("y"),
+            source: None,
+        }],
+    })
+    .expect("ok");
+    assert!(!hi_rep.consistent);
+    assert!(!hi_rep.wiped_out_vars.is_empty());
+
+    let lo_single = IntervalDomain {
+        lo: None,
+        hi: Some((i64::MIN + 1, BoundKind::Closed)),
+        excluded: BTreeSet::from([i64::MIN + 1]),
+    };
+    let mut lo_doms = BTreeMap::new();
+    lo_doms.insert(id("x"), lo_single.clone());
+    lo_doms.insert(id("y"), lo_single);
+    let lo_rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains: lo_doms,
+        constraints: vec![IntervalConstraint {
+            id: id("ne"),
+            lhs: id("x"),
+            op: OrderOp::Ne,
+            rhs: id("y"),
+            source: None,
+        }],
+    })
+    .expect("ok");
+    assert!(!lo_rep.consistent);
+    assert!(!lo_rep.wiped_out_vars.is_empty());
+}
+
+#[test]
+fn r3_medium1_strict_self_loop_reports_order_cycle_not_ac3_wipeout() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::constraint::{
+        propagate_intervals, BoundKind, IntervalConstraint, IntervalDomain, IntervalProblem,
+        OrderOp,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let id = |s: &str| Id::new(s).expect("id");
+    let mut domains = BTreeMap::new();
+    domains.insert(
+        id("x"),
+        IntervalDomain {
+            lo: Some((0, BoundKind::Closed)),
+            hi: Some((10, BoundKind::Closed)),
+            excluded: BTreeSet::new(),
+        },
+    );
+    let rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains,
+        constraints: vec![IntervalConstraint {
+            id: id("self_lt"),
+            lhs: id("x"),
+            op: OrderOp::Lt,
+            rhs: id("x"),
+            source: None,
+        }],
+    })
+    .expect("ok");
+    assert!(!rep.consistent);
+    assert!(rep.wiped_out_vars.is_empty());
+    assert_eq!(rep.obstructions[0].id.as_str(), "obs/interval/order-cycle");
+}

@@ -309,13 +309,28 @@ fn tighten_ne_hi(target: &mut IntervalDomain, val: i64) -> (bool, bool) {
     }
 }
 
+fn singleton_value(dom: &IntervalDomain) -> Option<i64> {
+    let lo = match eff_lo(dom) {
+        EffBound::Unbounded => i64::MIN,
+        EffBound::Finite(v) => v,
+        EffBound::Overflow => return None,
+    };
+    let hi = match eff_hi(dom) {
+        EffBound::Unbounded => i64::MAX,
+        EffBound::Finite(v) => v,
+        EffBound::Overflow => return None,
+    };
+    if lo == hi {
+        Some(lo)
+    } else {
+        None
+    }
+}
+
 fn tighten_ne(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, bool) {
-    let (EffBound::Finite(ol), EffBound::Finite(oh)) = (eff_lo(other), eff_hi(other)) else {
+    let Some(ol) = singleton_value(other) else {
         return (false, is_empty_domain(target));
     };
-    if ol != oh {
-        return (false, is_empty_domain(target));
-    }
     if eff_lo(target) == EffBound::Finite(ol) {
         return tighten_ne_lo(target, ol);
     }
@@ -380,9 +395,11 @@ fn apply_self_constraints(
     constraints: &[IntervalConstraint],
     domains: &mut BTreeMap<Id, IntervalDomain>,
 ) -> BTreeSet<Id> {
+    // Route strict self-loops (`x < x`) through `detect_order_cycle_vars` so they emit
+    // negative-cycle obstructions instead of fabricated AC-3 wipeouts.
     let mut wiped = BTreeSet::new();
     for c in constraints {
-        if c.lhs == c.rhs && matches!(c.op, OrderOp::Lt | OrderOp::Ne) {
+        if c.lhs == c.rhs && c.op == OrderOp::Ne {
             if let Some(dom) = domains.get_mut(&c.lhs) {
                 mark_self_empty(dom);
                 wiped.insert(c.lhs.clone());

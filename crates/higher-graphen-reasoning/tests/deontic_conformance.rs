@@ -214,3 +214,55 @@ fn r2_h2_dominated_revision_resolves_existing_polarity_clash() {
     assert!(rep.retracted_ids.contains(&id("p_low")));
     assert!(!rep.unresolved_obstructions.is_empty());
 }
+
+#[test]
+fn r3_high2_dominated_revision_rank_matrix_keeps_single_polarity() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::deontic::{
+        revise_belief_base, BeliefBase, BeliefItem, RevisionOperation,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    for (p_rank, np_rank, expect_neg) in [(1, 2, true), (2, 2, true), (3, 2, false)] {
+        let base = BeliefBase {
+            space_id: Some(id("space/agm")),
+            items: vec![
+                BeliefItem {
+                    id: id("p_ex"),
+                    proposition: id("p"),
+                    negated: false,
+                    entrenchment: p_rank,
+                    version: 1,
+                    source: None,
+                },
+                BeliefItem {
+                    id: id("np_ex"),
+                    proposition: id("p"),
+                    negated: true,
+                    entrenchment: np_rank,
+                    version: 1,
+                    source: None,
+                },
+            ],
+        };
+        let rep = revise_belief_base(
+            &base,
+            &RevisionOperation::Revise(BeliefItem {
+                id: id("p_in"),
+                proposition: id("p"),
+                negated: false,
+                entrenchment: 1,
+                version: 2,
+                source: None,
+            }),
+            false,
+        )
+        .expect("ok");
+        let pols = &rep.polarity_index[&id("p")];
+        assert_eq!(
+            pols.len(),
+            1,
+            "ranks=({p_rank},{np_rank}) kept both polarities"
+        );
+        assert!(pols.contains(&expect_neg));
+    }
+}

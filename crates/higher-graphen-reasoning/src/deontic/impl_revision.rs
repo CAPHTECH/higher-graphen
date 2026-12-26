@@ -189,13 +189,10 @@ fn apply_revise(
     apply_active_revision(base, item, space_id, supersedes_lower_versions)
 }
 
-fn apply_dominated_revision(
+fn partition_dominated_conflict(
     base: &BeliefBase,
     item: &BeliefItem,
-    space_id: &Id,
-) -> Result<RevisionReport> {
-    // Also clean any lower-entrenchment items matching `item`'s polarity so the winning
-    // higher-entrenchment polarity does not remain paired with its opposite.
+) -> (Vec<BeliefItem>, BTreeSet<Id>, BTreeSet<Id>) {
     let max_opp = base
         .items
         .iter()
@@ -203,20 +200,40 @@ fn apply_dominated_revision(
         .map(|old| old.entrenchment)
         .max()
         .unwrap_or(0);
+    let max_same = base
+        .items
+        .iter()
+        .filter(|old| old.proposition == item.proposition && old.negated == item.negated)
+        .map(|old| old.entrenchment)
+        .max()
+        .unwrap_or(0);
+    // Keep strictly stronger polarity; on tie keep opposite (which dominates incoming `item`).
+    let keep_same = max_same > max_opp;
+    let winner_rank = max_same.max(max_opp);
     let mut items = Vec::with_capacity(base.items.len());
     let mut retracted_ids = BTreeSet::new();
     let mut superseded_ids = BTreeSet::new();
     for old in &base.items {
-        let same_lit_lower = old.proposition == item.proposition
-            && old.negated == item.negated
-            && old.entrenchment < max_opp;
-        if same_lit_lower {
+        let same_prop = old.proposition == item.proposition;
+        let is_loser = same_prop && (old.negated == item.negated) != keep_same;
+        if is_loser {
             retracted_ids.insert(old.id.clone());
-            superseded_ids.insert(old.id.clone());
+            if old.entrenchment < winner_rank {
+                superseded_ids.insert(old.id.clone());
+            }
         } else {
             items.push(old.clone());
         }
     }
+    (items, retracted_ids, superseded_ids)
+}
+
+fn apply_dominated_revision(
+    base: &BeliefBase,
+    item: &BeliefItem,
+    space_id: &Id,
+) -> Result<RevisionReport> {
+    let (items, retracted_ids, superseded_ids) = partition_dominated_conflict(base, item);
     let polarity_index = build_polarity_index(&items);
     let mut unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
     let oid = Id::new(format!(

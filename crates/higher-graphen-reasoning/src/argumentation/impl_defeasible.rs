@@ -455,7 +455,7 @@ fn record_defeasible_verdict(
             builder.space_id,
             format!("Unreconciled defeasible conflict on atom {atom}"),
             format!(
-                "Competing defeasible rules derive both {atom} and ¬{atom} without decisive superiority"
+                "Atom {atom} is unresolved due to competing rules, an undefeated defeater, or an oscillation cycle"
             ),
             Severity::Medium,
         )?);

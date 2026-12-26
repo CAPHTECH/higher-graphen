@@ -190,7 +190,7 @@ pub struct IntervalProblem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntervalReport {
-    /// True when no variable domain wiped out under AC-3 propagation.
+    /// True when no order-cycle contradiction or AC-3 domain wipeout was detected.
     pub consistent: bool,
     /// Tightened domains keyed by variable ID.
     #[serde(default)]
