@@ -603,121 +603,8 @@ fn forman_preserves_exact_cancellation_for_g3_counterexamples() {
     }
 }
 
-#[test]
-fn forman_avoids_subnormal_intermediate_and_intra_group_cancellation() {
-    // R4-03: filled square where direct (w_e/w_f)*sqrt(w_e) hits a subnormal intermediate.
-    let sq_cells = vec![id("v0"), id("v1"), id("v2"), id("v3")];
-    let sq_edges = vec![
-        edge("e01", 0, 1),
-        edge("e12", 1, 2),
-        edge("e23", 2, 3),
-        edge("e30", 3, 0),
-    ];
-    let sq_faces = vec![OrientedFace {
-        face_id: id("sq"),
-        boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
-    }];
-    let subnormal_sq = FormanRicciInput::new(sq_cells, sq_edges, sq_faces).with_weights(
-        vec![2e-209, 2e-209, 2e-209, 2e-209],
-        vec![1e-100, 1e-100, 1e230, 1e-100],
-        vec![3e173],
-    );
-    let rep_sq = forman_ricci_curvature(&subnormal_sq).unwrap();
-    let k01 = rep_sq.edge_curvatures[&id("e01")];
-    let expected_sq = 4e-209 - (1e-208 / 3.0);
-    assert!(k01 > 0.0, "expected positive curvature, got {k01:e}");
-    assert!(
-        ((k01 - expected_sq) / expected_sq).abs() < 1e-12,
-        "expected {expected_sq:e}, got {k01:e}"
-    );
-
-    // R4-04: 3-vertex path a-b-c with unit edges, w_a=w_c=1, w_b=1e20 -> exact F(ab) = 1.0.
-    let path_cells = vec![id("a"), id("b"), id("c")];
-    let path_edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
-    let path = FormanRicciInput::new(path_cells, path_edges, vec![]).with_weights(
-        vec![1.0, 1e20, 1.0],
-        vec![1.0, 1.0],
-        vec![],
-    );
-    let rep_path = forman_ricci_curvature(&path).unwrap();
-    for &k in rep_path.edge_curvatures.values() {
-        assert_eq!(k, 1.0, "expected exact 1.0, got {k:e}");
-    }
-}
-
-#[test]
-fn forman_near_equal_weights_preserve_small_sqrt_ratio_difference() {
-    // R5-04: path a-b-c with w_a=w_c=1, w_b=1e20, w_ab=1+eps, w_bc=1.
-    // Exact F(ab) = 1 - 1e20 * eps / (1 + sqrt(1 + eps)) ≈ -11101.230246251565.
-    let cells = vec![id("a"), id("b"), id("c")];
-    let edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
-    let input = FormanRicciInput::new(cells, edges, vec![]).with_weights(
-        vec![1.0, 1e20, 1.0],
-        vec![1.0 + f64::EPSILON, 1.0],
-        vec![],
-    );
-    let rep = forman_ricci_curvature(&input).unwrap();
-    let k_ab = rep.edge_curvatures[&id("ab")];
-    let expected_ab = 1.0 - 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
-    assert!(k_ab < 0.0, "expected negative curvature, got {k_ab}");
-    assert!(
-        ((k_ab - expected_ab) / expected_ab).abs() < 1e-12,
-        "expected {expected_ab}, got {k_ab}"
-    );
-    let k_bc = rep.edge_curvatures[&id("bc")];
-    let expected_bc = 1.0 + 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
-    assert!(
-        ((k_bc - expected_bc) / expected_bc).abs() < 1e-12,
-        "expected {expected_bc}, got {k_bc}"
-    );
-
-    // R6-02(A): subnormal exact Sterbenz diff at min normal scale 2^-1022.
-    let min_norm = f64::MIN_POSITIVE;
-    let sub_diff = f64::from_bits(1);
-    let low_input = FormanRicciInput::new(
-        vec![id("a"), id("b"), id("c")],
-        vec![edge("ab", 0, 1), edge("bc", 1, 2)],
-        vec![],
-    )
-    .with_weights(
-        vec![1.0, 1e20, 1.0],
-        vec![min_norm + sub_diff, min_norm],
-        vec![],
-    );
-    let low_rep = forman_ricci_curvature(&low_input).unwrap();
-    let k_low = low_rep.edge_curvatures[&id("ab")];
-    assert!(
-        ((k_low - expected_ab) / expected_ab).abs() < 1e-12,
-        "2^-1022 scale expected {expected_ab}, got {k_low}"
-    );
-
-    // R6-02(B): huge scale 2^1023 where sqrt(y) * (sqrt(x) + sqrt(y)) overflows.
-    let huge = 2.0_f64.powi(1023);
-    let high_input = FormanRicciInput::new(
-        vec![id("a"), id("b"), id("c")],
-        vec![edge("ab", 0, 1), edge("bc", 1, 2)],
-        vec![],
-    )
-    .with_weights(
-        vec![1.0, 1e20, 1.0],
-        vec![huge * (1.0 + f64::EPSILON), huge],
-        vec![],
-    );
-    let high_rep = forman_ricci_curvature(&high_input).unwrap();
-    let k_high = high_rep.edge_curvatures[&id("ab")];
-    assert!(
-        ((k_high - expected_ab) / expected_ab).abs() < 1e-12,
-        "2^1023 scale expected {expected_ab}, got {k_high}"
-    );
-}
-
-#[test]
-fn forman_filled_square_near_equal_face_parallel_preserves_precision() {
-    // R6-02(C): filled square near-equal face-parallel term.
-    let w_e = 1e20_f64;
-    let w_other = w_e * (1.0 + f64::EPSILON);
-    let t = (w_other - w_e) / w_e;
-    let sq_input = FormanRicciInput::new(
+fn filled_square_input(vw: [f64; 4], ew: [f64; 4], fw: f64) -> FormanRicciInput {
+    FormanRicciInput::new(
         vec![id("v0"), id("v1"), id("v2"), id("v3")],
         vec![
             edge("e01", 0, 1),
@@ -730,16 +617,105 @@ fn forman_filled_square_near_equal_face_parallel_preserves_precision() {
             boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
         }],
     )
-    .with_weights(
-        vec![1.0, 1.0, 1.0, 1.0],
-        vec![w_e, w_e, w_other, w_e],
-        vec![w_e],
-    );
-    let sq_rep = forman_ricci_curvature(&sq_input).unwrap();
-    let k01 = sq_rep.edge_curvatures[&id("e01")];
-    let expected_sq = 2.0 - w_e * t / (1.0 + (1.0 + t).sqrt());
+    .with_weights(vw.to_vec(), ew.to_vec(), vec![fw])
+}
+
+fn path3_input(vw: [f64; 3], ew: [f64; 2]) -> FormanRicciInput {
+    FormanRicciInput::new(
+        vec![id("a"), id("b"), id("c")],
+        vec![edge("ab", 0, 1), edge("bc", 1, 2)],
+        vec![],
+    )
+    .with_weights(vw.to_vec(), ew.to_vec(), vec![])
+}
+
+#[test]
+fn forman_avoids_subnormal_intermediate_and_intra_group_cancellation() {
+    // R4-03: filled square where direct (w_e/w_f)*sqrt(w_e) hits a subnormal intermediate.
+    let subnormal_sq = filled_square_input([2e-209; 4], [1e-100, 1e-100, 1e230, 1e-100], 3e173);
+    let k01 = forman_ricci_curvature(&subnormal_sq)
+        .unwrap()
+        .edge_curvatures[&id("e01")];
+    let expected_sq = 4e-209 - (1e-208 / 3.0);
+    assert!(k01 > 0.0, "expected positive curvature, got {k01:e}");
     assert!(
         ((k01 - expected_sq) / expected_sq).abs() < 1e-12,
-        "filled square near-equal expected {expected_sq}, got {k01}"
+        "expected {expected_sq:e}, got {k01:e}"
     );
+    // R4-04: 3-vertex path a-b-c with unit edges, w_a=w_c=1, w_b=1e20 -> exact F(ab) = 1.0.
+    let rep_path = forman_ricci_curvature(&path3_input([1.0, 1e20, 1.0], [1.0, 1.0])).unwrap();
+    for &k in rep_path.edge_curvatures.values() {
+        assert_eq!(k, 1.0, "expected exact 1.0, got {k:e}");
+    }
+}
+
+#[test]
+fn forman_near_equal_weights_preserve_small_sqrt_ratio_difference() {
+    // R5-04: path a-b-c with w_a=w_c=1, w_b=1e20, w_ab=1+eps, w_bc=1.
+    let rep =
+        forman_ricci_curvature(&path3_input([1.0, 1e20, 1.0], [1.0 + f64::EPSILON, 1.0])).unwrap();
+    let k_ab = rep.edge_curvatures[&id("ab")];
+    let expected_ab = 1.0 - 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    let expected_bc = 1.0 + 1e20 * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    assert!(k_ab < 0.0 && ((k_ab - expected_ab) / expected_ab).abs() < 1e-12);
+    assert!(((rep.edge_curvatures[&id("bc")] - expected_bc) / expected_bc).abs() < 1e-12);
+    // R6-02(A): subnormal exact Sterbenz diff at min normal scale 2^-1022.
+    let min_norm = f64::MIN_POSITIVE;
+    let low_rep = forman_ricci_curvature(&path3_input(
+        [1.0, 1e20, 1.0],
+        [min_norm + f64::from_bits(1), min_norm],
+    ))
+    .unwrap();
+    assert!(((low_rep.edge_curvatures[&id("ab")] - expected_ab) / expected_ab).abs() < 1e-12);
+    // R6-02(B): huge scale 2^1023 where sqrt(y) * (sqrt(x) + sqrt(y)) overflows.
+    let huge = 2.0_f64.powi(1023);
+    let high_rep = forman_ricci_curvature(&path3_input(
+        [1.0, 1e20, 1.0],
+        [huge * (1.0 + f64::EPSILON), huge],
+    ))
+    .unwrap();
+    assert!(((high_rep.edge_curvatures[&id("ab")] - expected_ab) / expected_ab).abs() < 1e-12);
+}
+
+#[test]
+fn forman_filled_square_near_equal_face_parallel_preserves_precision() {
+    // R6-02(C): filled square near-equal face-parallel term.
+    let w_e = 1e20_f64;
+    let w_other = w_e * (1.0 + f64::EPSILON);
+    let t = (w_other - w_e) / w_e;
+    let sq_rep = forman_ricci_curvature(&filled_square_input(
+        [1.0; 4],
+        [w_e, w_e, w_other, w_e],
+        w_e,
+    ))
+    .unwrap();
+    let k01 = sq_rep.edge_curvatures[&id("e01")];
+    let expected_sq = 2.0 - w_e * t / (1.0 + (1.0 + t).sqrt());
+    assert!(((k01 - expected_sq) / expected_sq).abs() < 1e-12);
+}
+
+#[test]
+fn forman_preserves_subnormal_final_weighted_delta_for_path_and_square() {
+    // R7-03(A): 3-vertex path where weighted delta = 2^-974 * 2^-53 = 2^-1027 (subnormal).
+    let w_v_end = f64::MIN_POSITIVE / 64.0;
+    let w_b = 2.0_f64.powi(-974);
+    let k_ab = forman_ricci_curvature(&path3_input(
+        [w_v_end, w_b, w_v_end],
+        [1.0 + f64::EPSILON, 1.0],
+    ))
+    .unwrap()
+    .edge_curvatures[&id("ab")];
+    let expected_ab = w_v_end - w_b * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    assert!(k_ab < 0.0 && ((k_ab - expected_ab) / expected_ab).abs() < 1e-12);
+    // R7-03(B): filled square where face-parallel weighted delta = 2^-974 * 2^-53 = 2^-1027.
+    let w_v_sq = f64::MIN_POSITIVE / 128.0;
+    let k01 = forman_ricci_curvature(&filled_square_input(
+        [w_v_sq; 4],
+        [w_b, w_b, w_b * (1.0 + f64::EPSILON), w_b],
+        w_b,
+    ))
+    .unwrap()
+    .edge_curvatures[&id("e01")];
+    let expected_sq = 2.0 * w_v_sq - w_b * f64::EPSILON / (1.0 + (1.0 + f64::EPSILON).sqrt());
+    assert!(k01 < 0.0 && ((k01 - expected_sq) / expected_sq).abs() < 1e-12);
 }

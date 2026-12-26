@@ -578,7 +578,7 @@ fn add_vertex_parallel_terms(sum: &mut ExactSum, v_w: f64, w_e: f64, w_other: f6
     }
     if let Some(delta_ratio) = near_equal_sqrt_ratio_delta(w_e, w_other) {
         let delta = v_w * delta_ratio;
-        if delta.is_normal() {
+        if delta.is_finite() && delta != 0.0 {
             sum.add(-v_w)?;
             return sum.add(-delta);
         }
@@ -604,7 +604,7 @@ fn add_face_parallel_terms(sum: &mut ExactSum, w_e: f64, w_other: f64, w_f: f64)
     if let Some(delta_ratio) = near_equal_sqrt_ratio_delta(w_other, w_e) {
         let base = exact_coface_term(w_e, w_f)?;
         let delta = base * delta_ratio;
-        if base.is_normal() && delta.is_normal() {
+        if base.is_normal() && delta.is_finite() && delta != 0.0 {
             sum.add(-base)?;
             return sum.add(-delta);
         }
