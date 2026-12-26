@@ -1,0 +1,51 @@
+{
+  "schema": "highergraphen.primitive.catalog.v1",
+  "envelope_schema": "highergraphen.primitive.envelope.v1",
+  "error_schema": "highergraphen.primitive.error.v1",
+  "supports_compact": true,
+  "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]",
+  "primitives": [
+    {
+      "name": "sat",
+      "category": "nl_logic",
+      "modes": ["analyze", "solve", "mus", "mcs"],
+      "summary": "Deterministic DPLL CNF SAT solver with exact MUS core and unreviewed MCS repairs.",
+      "schema_command": "highergraphen schema sat"
+    },
+    {
+      "name": "argumentation",
+      "category": "nl_logic",
+      "modes": ["framework", "defeasible"],
+      "summary": "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic.",
+      "schema_command": "highergraphen schema argumentation"
+    },
+    {
+      "name": "ontology",
+      "category": "nl_logic",
+      "modes": ["classify"],
+      "summary": "Polynomial-time EL_bot description logic TBox subsumption, ABox consistency, and minimal justifications.",
+      "schema_command": "highergraphen schema ontology"
+    },
+    {
+      "name": "deontic",
+      "category": "nl_logic",
+      "modes": ["check", "revise"],
+      "summary": "Conditional O/P/F norm conflict checker (P(a) & P(~a) is consistent) and versioned entrenchment AGM belief revision.",
+      "schema_command": "highergraphen schema deontic"
+    },
+    {
+      "name": "constraint",
+      "category": "nl_logic",
+      "modes": ["difference", "interval", "allen"],
+      "summary": "Exact i64 difference constraints (lhs - rhs <= bound with negative-cycle witness), AC-3 interval CSP, and Allen 13-relation PC-2.",
+      "schema_command": "highergraphen schema constraint"
+    },
+    {
+      "name": "voi",
+      "category": "evidence_opt",
+      "modes": ["multi_claim"],
+      "summary": "Multi-claim Value of Information ranking candidate questions/observations by expected uncertainty reduction minus cost.",
+      "schema_command": "highergraphen schema voi"
+    }
+  ]
+}

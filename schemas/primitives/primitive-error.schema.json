@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "highergraphen.primitive.error.v1",
+  "title": "HigherGraphen Primitive Error v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "error_code",
+    "primitive",
+    "message",
+    "hint",
+    "schema_command"
+  ],
+  "properties": {
+    "schema": {
+      "const": "highergraphen.primitive.error.v1"
+    },
+    "error_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "primitive": {
+      "type": "string",
+      "minLength": 1
+    },
+    "field_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hint": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schema_command": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

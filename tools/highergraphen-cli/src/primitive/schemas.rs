@@ -1,0 +1,356 @@
+//! LLM-friendly catalog, complete input contracts, and runnable examples for the 6 pilot primitives.
+
+use super::{CATALOG_SCHEMA_ID, ENVELOPE_SCHEMA_ID, ERROR_SCHEMA_ID};
+use serde_json::{json, Value};
+
+pub(crate) fn catalog_json() -> Value {
+    json!({
+        "schema": CATALOG_SCHEMA_ID,
+        "envelope_schema": ENVELOPE_SCHEMA_ID,
+        "error_schema": ERROR_SCHEMA_ID,
+        "supports_compact": true,
+        "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]",
+        "primitives": [
+            {
+                "name": "sat",
+                "category": "nl_logic",
+                "modes": ["analyze", "solve", "mus", "mcs"],
+                "summary": "Deterministic DPLL CNF SAT solver with exact MUS core and unreviewed MCS repairs.",
+                "schema_command": "highergraphen schema sat"
+            },
+            {
+                "name": "argumentation",
+                "category": "nl_logic",
+                "modes": ["framework", "defeasible"],
+                "summary": "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic.",
+                "schema_command": "highergraphen schema argumentation"
+            },
+            {
+                "name": "ontology",
+                "category": "nl_logic",
+                "modes": ["classify"],
+                "summary": "Polynomial-time EL_bot description logic TBox subsumption, ABox consistency, and minimal justifications.",
+                "schema_command": "highergraphen schema ontology"
+            },
+            {
+                "name": "deontic",
+                "category": "nl_logic",
+                "modes": ["check", "revise"],
+                "summary": "Conditional O/P/F norm conflict checker (P(a) & P(~a) is consistent) and versioned entrenchment AGM belief revision.",
+                "schema_command": "highergraphen schema deontic"
+            },
+            {
+                "name": "constraint",
+                "category": "nl_logic",
+                "modes": ["difference", "interval", "allen"],
+                "summary": "Exact i64 difference constraints (lhs - rhs <= bound with negative-cycle witness), AC-3 interval CSP, and Allen 13-relation PC-2.",
+                "schema_command": "highergraphen schema constraint"
+            },
+            {
+                "name": "voi",
+                "category": "evidence_opt",
+                "modes": ["multi_claim"],
+                "summary": "Multi-claim Value of Information ranking candidate questions/observations by expected uncertainty reduction minus cost.",
+                "schema_command": "highergraphen schema voi"
+            }
+        ]
+    })
+}
+
+pub(crate) fn schema_for(name: &str) -> Option<Value> {
+    match name {
+        "sat" => Some(schema_sat()),
+        "argumentation" => Some(schema_argumentation()),
+        "ontology" => Some(schema_ontology()),
+        "deontic" => Some(schema_deontic()),
+        "constraint" => Some(schema_constraint()),
+        "voi" => Some(schema_voi()),
+        _ => None,
+    }
+}
+
+fn schema_sat() -> Value {
+    json!({
+        "primitive": "sat",
+        "description": "Checks propositional CNF satisfiability. Default mode 'analyze' returns SAT witness or UNSAT + exact MUS + unreviewed MCS repairs.",
+        "modes": ["analyze", "solve", "mus", "mcs"],
+        "notes": [
+            "Clause IDs must be unique. Unknown fields are rejected.",
+            "Set hard=true on mandatory rules that MCS repair may not drop.",
+            "MCS candidates are returned in top-level unreviewed_candidates (not duplicated inside result.mcs)."
+        ],
+        "input_schema": {
+            "mode": "optional: 'analyze' (default) | 'solve' | 'mus' | 'mcs'",
+            "formula": {
+                "space_id": "optional string Id",
+                "clauses": [{
+                    "id": "string Id (unique)",
+                    "literals": [{ "variable": "string Id", "negated": "bool" }],
+                    "hard": "optional bool (default false)"
+                }]
+            },
+            "options": { "max_conflicts": "usize (default 100000)", "max_mcs": "usize (default 16)" }
+        },
+        "example_input": {
+            "mode": "analyze",
+            "formula": {
+                "space_id": "demo",
+                "clauses": [
+                    { "id": "c1", "literals": [{ "variable": "a", "negated": false }] },
+                    { "id": "c2", "literals": [{ "variable": "a", "negated": true }] }
+                ]
+            }
+        }
+    })
+}
+
+fn schema_argumentation() -> Value {
+    json!({
+        "primitive": "argumentation",
+        "description": "Analyzes Dung abstract argumentation frameworks or priority-aware defeasible rule/exception/counter-exception theories.",
+        "modes": ["framework", "defeasible"],
+        "notes": [
+            "In 'defeasible' mode: rule strength is 'strict' | 'defeasible' | 'defeater'.",
+            "Declare overrides via superiorities: [{ superior: rule_id, inferior: rule_id }].",
+            "Counter-exceptions reinstate consistent base rules: only actually overridden rules appear in overridden_rules.",
+            "Pass --compact to omit empty extension/obstruction collections."
+        ],
+        "input_schema": {
+            "mode=framework": {
+                "mode": "framework",
+                "framework": {
+                    "space_id": "optional string Id",
+                    "arguments": [{ "id": "string Id", "label": "optional string" }],
+                    "attacks": [{ "attacker": "string Id", "target": "string Id" }],
+                    "preferences": [{ "preferred": "string Id", "less_preferred": "string Id" }]
+                }
+            },
+            "mode=defeasible": {
+                "mode": "defeasible",
+                "theory": {
+                    "space_id": "optional string Id",
+                    "facts": [{ "atom": "string Id", "negated": "bool" }],
+                    "rules": [{
+                        "id": "string Id (unique)",
+                        "strength": "'strict' | 'defeasible' | 'defeater'",
+                        "antecedents": [{ "atom": "string Id", "negated": "bool" }],
+                        "consequent": { "atom": "string Id", "negated": "bool" }
+                    }],
+                    "superiorities": [{ "superior": "rule Id", "inferior": "rule Id" }]
+                }
+            }
+        },
+        "example_input": {
+            "mode": "defeasible",
+            "theory": {
+                "facts": [{ "atom": "bird", "negated": false }, { "atom": "penguin", "negated": false }],
+                "rules": [
+                    {
+                        "id": "r_bird",
+                        "strength": "defeasible",
+                        "antecedents": [{ "atom": "bird", "negated": false }],
+                        "consequent": { "atom": "flies", "negated": false }
+                    },
+                    {
+                        "id": "r_penguin",
+                        "strength": "defeasible",
+                        "antecedents": [{ "atom": "penguin", "negated": false }],
+                        "consequent": { "atom": "flies", "negated": true }
+                    }
+                ],
+                "superiorities": [{ "superior": "r_penguin", "inferior": "r_bird" }]
+            }
+        }
+    })
+}
+
+fn schema_ontology() -> Value {
+    json!({
+        "primitive": "ontology",
+        "description": "Polynomial-time EL_bot description logic classifier detecting unsatisfiable concepts, ABox conflicts, and minimal justification axiom sets.",
+        "modes": ["classify"],
+        "notes": [
+            "All axiom and assertion IDs must be unique across tbox and abox.",
+            "Pass --compact to omit result.subsumptions and result.individual_types (recorded in information_loss).",
+            "Every TBoxAxiomKind and ABoxAssertion variant is externally tagged snake_case."
+        ],
+        "input_schema": {
+            "ontology": {
+                "space_id": "optional string Id",
+                "tbox": [{ "id": "string Id", "kind": "TBoxAxiomKind" }],
+                "abox": ["ABoxAssertion"]
+            },
+            "tbox_axiom_kinds": {
+                "sub_class_of": { "sub_class_of": { "sub": "Id", "sup": "Id" } },
+                "conjunction_sub_class_of": { "conjunction_sub_class_of": { "left": "Id", "right": "Id", "sup": "Id" } },
+                "sub_class_of_exists": { "sub_class_of_exists": { "sub": "Id", "role": "Id", "filler": "Id" } },
+                "exists_sub_class_of": { "exists_sub_class_of": { "role": "Id", "filler": "Id", "sup": "Id" } },
+                "role_inclusion": { "role_inclusion": { "sub_role": "Id", "sup_role": "Id" } },
+                "disjoint": { "disjoint": { "left": "Id", "right": "Id" } }
+            },
+            "abox_assertions": {
+                "concept_assertion": { "concept_assertion": { "id": "Id", "individual": "Id", "concept": "Id" } },
+                "role_assertion": { "role_assertion": { "id": "Id", "role": "Id", "subject": "Id", "object": "Id" } }
+            },
+            "options": { "max_steps": "usize (default 100000)" }
+        },
+        "example_input": {
+            "ontology": {
+                "tbox": [
+                    { "id": "a1", "kind": { "sub_class_of": { "sub": "dog", "sup": "mammal" } } },
+                    { "id": "a2", "kind": { "disjoint": { "left": "mammal", "right": "reptile" } } }
+                ],
+                "abox": [
+                    { "concept_assertion": { "id": "f1", "individual": "fido", "concept": "dog" } }
+                ]
+            }
+        }
+    })
+}
+
+fn schema_deontic() -> Value {
+    json!({
+        "primitive": "deontic",
+        "description": "Checks conditional O/P/F normative conflicts (preserving P(a) & P(~a)) and applies entrenchment/version-ordered AGM belief revision.",
+        "modes": ["check", "revise"],
+        "notes": [
+            "DeonticModality: 'obligation' | 'permission' | 'prohibition'.",
+            "Field naming note: 'check' uses target:{action,negated}, effective_version, and context.supersedes_lower_versions; 'revise' uses proposition, negated, version, and top-level supersedes_lower_versions.",
+            "All RevisionOperation variants (expand, contract, revise) are externally tagged snake_case."
+        ],
+        "input_schema": {
+            "mode=check": {
+                "mode": "check",
+                "norms": [{
+                    "id": "Id", "scope": "Id", "conditions": ["Id"],
+                    "modality": "'obligation' | 'permission' | 'prohibition'",
+                    "target": { "action": "Id", "negated": "bool" },
+                    "entrenchment": "u32", "effective_version": "u64"
+                }],
+                "context": {
+                    "active_conditions": ["Id"],
+                    "violated_norm_ids": ["Id"],
+                    "supersedes_lower_versions": "bool"
+                }
+            },
+            "mode=revise": {
+                "mode": "revise",
+                "base": { "items": [{ "id": "Id", "proposition": "Id", "negated": "bool", "entrenchment": "u32", "version": "u64" }] },
+                "operation_variants": {
+                    "expand": { "expand": { "id": "Id", "proposition": "Id", "negated": "bool", "entrenchment": "u32", "version": "u64" } },
+                    "contract": { "contract": { "proposition": "Id", "negated": "bool" } },
+                    "revise": { "revise": { "id": "Id", "proposition": "Id", "negated": "bool", "entrenchment": "u32", "version": "u64" } }
+                },
+                "supersedes_lower_versions": "optional bool (default true)"
+            }
+        },
+        "example_input": {
+            "mode": "check",
+            "norms": [
+                {
+                    "id": "n1", "scope": "service", "conditions": ["eu"],
+                    "modality": "permission", "target": { "action": "export_csv", "negated": false },
+                    "entrenchment": 1, "effective_version": 1
+                },
+                {
+                    "id": "n2", "scope": "service", "conditions": ["eu"],
+                    "modality": "permission", "target": { "action": "export_csv", "negated": true },
+                    "entrenchment": 1, "effective_version": 1
+                }
+            ],
+            "context": { "active_conditions": ["eu"], "supersedes_lower_versions": false }
+        }
+    })
+}
+
+fn schema_constraint() -> Value {
+    json!({
+        "primitive": "constraint",
+        "description": "Exact integer difference constraints (lhs - rhs <= upper_bound), AC-3 interval CSP with exclusions, and Allen 13-relation PC-2 temporal algebra.",
+        "modes": ["difference", "interval", "allen"],
+        "notes": [
+            "For 'difference': encode `a >= b + 10` as `b - a <= -10` (lhs='b', rhs='a', upper_bound=-10).",
+            "For 'allen': pass relation names such as ['before', 'meets']. Pass --compact to omit result.tightened.",
+            "AllenBase names: before, after, meets, met_by, overlaps, overlapped_by, starts, started_by, during, contains, finishes, finished_by, equals."
+        ],
+        "input_schema": {
+            "mode=difference": {
+                "mode": "difference",
+                "system": {
+                    "constraints": [{ "id": "Id", "lhs": "Id", "rhs": "Id", "upper_bound": "i64" }]
+                }
+            },
+            "mode=interval": {
+                "mode": "interval",
+                "problem": {
+                    "domains": { "var_id": { "lo": "[i64, 'closed'|'open']?", "hi": "[i64, 'closed'|'open']?", "excluded": ["i64"] } },
+                    "constraints": [{ "id": "Id", "lhs": "Id", "op": "'eq'|'ne'|'lt'|'le'|'gt'|'ge'", "rhs": "Id" }]
+                }
+            },
+            "mode=allen": {
+                "mode": "allen",
+                "network": {
+                    "intervals": ["Id"],
+                    "edges": [{ "id": "Id", "from": "Id", "to": "Id", "relations": ["AllenBase"] }]
+                }
+            }
+        },
+        "example_input": {
+            "mode": "difference",
+            "system": {
+                "constraints": [
+                    { "id": "c1", "lhs": "b", "rhs": "a", "upper_bound": 5 },
+                    { "id": "c2", "lhs": "a", "rhs": "b", "upper_bound": -2 }
+                ]
+            }
+        }
+    })
+}
+
+fn schema_voi() -> Value {
+    json!({
+        "primitive": "voi",
+        "description": "Ranks candidate observation actions / clarifying questions by multi-claim expected uncertainty reduction minus shared cost.",
+        "modes": ["multi_claim"],
+        "notes": [
+            "Confidence values must be in [0.0, 1.0]. posterior_confidence drives current_uncertainty.",
+            "expected_evidence_kind is optional (defaults to 'observation').",
+            "Multi-claim actions charge shared cost once in result.aggregate_action_scores; per-claim claim_reports show unallocated full bundle cost.",
+            "Pass --compact to omit result.claim_reports (significantly smaller JSON, recorded in information_loss)."
+        ],
+        "input_schema": {
+            "claims": [{
+                "claim_id": "Id",
+                "prior_confidence": "f64 [0..1]",
+                "posterior_confidence": "f64 [0..1]",
+                "uncertainty_measure": "'binary_entropy' | 'decision_threshold_distance'"
+            }],
+            "actions": [{
+                "id": "Id",
+                "target_claim_ids": ["Id"],
+                "expected_evidence_kind": "optional string (default 'observation')",
+                "estimated_cost": "f64 >= 0",
+                "expected_posterior_confidence": "optional f64 [0..1]"
+            }],
+            "options": {
+                "cost_normalizer": "f64 > 0 (default 1.0)",
+                "cost_budget": "optional f64 >= 0",
+                "decision_threshold": "f64 [0..1] (default 0.5)",
+                "max_recommended_actions": "optional usize"
+            }
+        },
+        "example_input": {
+            "claims": [
+                { "claim_id": "c1", "prior_confidence": 0.5, "posterior_confidence": 0.5, "uncertainty_measure": "binary_entropy" }
+            ],
+            "actions": [
+                {
+                    "id": "q1",
+                    "target_claim_ids": ["c1"],
+                    "estimated_cost": 0.1,
+                    "expected_posterior_confidence": 0.95
+                }
+            ]
+        }
+    })
+}

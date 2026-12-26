@@ -22,6 +22,9 @@ impl Command {
 
         match root.to_str() {
             Some("version") | Some("--version") | Some("-V") => Self::parse_version(args),
+            Some("catalog") => Self::parse_catalog(args),
+            Some("schema") => Self::parse_schema(args),
+            Some("primitive") => Self::parse_primitive(args),
             Some("architecture") => Self::parse_architecture(args),
             Some("feed") => Self::parse_feed(args),
             Some("ddd") => Self::parse_ddd(args),
@@ -536,6 +539,89 @@ impl Command {
             reason: required_option(options.reason, "--reason <text> is required")?,
             reviewed_at: options.reviewed_at,
             output: options.output,
+        })
+    }
+
+    fn parse_catalog(args: impl Iterator<Item = OsString>) -> Result<Self, CliError> {
+        let mut output = None;
+        let mut args = args;
+        while let Some(arg) = args.next() {
+            if arg == "--format" {
+                let fmt = required_segment(&mut args, "--format")?;
+                if fmt != "json" {
+                    return Err(CliError::usage(
+                        "only --format json is supported for catalog",
+                    ));
+                }
+            } else if arg == "--output" {
+                output = Some(PathBuf::from(required_segment(&mut args, "--output")?));
+            } else {
+                return Err(CliError::usage(format!(
+                    "unsupported argument {arg:?} for catalog"
+                )));
+            }
+        }
+        Ok(Self::Catalog { output })
+    }
+
+    fn parse_schema(mut args: impl Iterator<Item = OsString>) -> Result<Self, CliError> {
+        let primitive = required_segment(&mut args, "primitive name")?
+            .to_str()
+            .ok_or_else(|| CliError::usage("primitive name must be valid UTF-8"))?
+            .to_owned();
+        let mut output = None;
+        while let Some(arg) = args.next() {
+            if arg == "--format" {
+                let fmt = required_segment(&mut args, "--format")?;
+                if fmt != "json" {
+                    return Err(CliError::usage(
+                        "only --format json is supported for schema",
+                    ));
+                }
+            } else if arg == "--output" {
+                output = Some(PathBuf::from(required_segment(&mut args, "--output")?));
+            } else {
+                return Err(CliError::usage(format!(
+                    "unsupported argument {arg:?} for schema"
+                )));
+            }
+        }
+        Ok(Self::Schema { primitive, output })
+    }
+
+    fn parse_primitive(mut args: impl Iterator<Item = OsString>) -> Result<Self, CliError> {
+        let primitive = required_segment(&mut args, "primitive name")?
+            .to_str()
+            .ok_or_else(|| CliError::usage("primitive name must be valid UTF-8"))?
+            .to_owned();
+        let mut input = None;
+        let mut output = None;
+        let mut compact = false;
+        while let Some(arg) = args.next() {
+            if arg == "--input" {
+                input = Some(PathBuf::from(required_segment(&mut args, "--input")?));
+            } else if arg == "--output" {
+                output = Some(PathBuf::from(required_segment(&mut args, "--output")?));
+            } else if arg == "--compact" {
+                compact = true;
+            } else if arg == "--format" {
+                let fmt = required_segment(&mut args, "--format")?;
+                if fmt != "json" {
+                    return Err(CliError::usage(
+                        "only --format json is supported for primitive",
+                    ));
+                }
+            } else {
+                return Err(CliError::usage(format!(
+                    "unsupported argument {arg:?} for primitive"
+                )));
+            }
+        }
+        Ok(Self::PrimitiveRun {
+            primitive,
+            input,
+            output,
+            compact,
         })
     }
 }

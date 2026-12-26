@@ -26,6 +26,7 @@ pub(crate) enum CliError {
     TestSemanticsGap(String),
     RustTestSemantics(String),
     SemanticProofArtifact(String),
+    PrimitiveJson(String),
     Output(std::io::Error),
 }
 
@@ -36,6 +37,13 @@ impl CliError {
 
     pub(crate) fn write_output(error: std::io::Error) -> Self {
         Self::Output(error)
+    }
+
+    pub(crate) fn input_contract(path: &std::path::Path, reason: impl Into<String>) -> Self {
+        Self::InputContract {
+            path: path.to_owned(),
+            reason: reason.into(),
+        }
     }
 }
 
@@ -104,6 +112,7 @@ impl fmt::Display for CliError {
             Self::SemanticProofArtifact(message) => {
                 write!(formatter, "failed to build semantic proof input: {message}")
             }
+            Self::PrimitiveJson(json) => write!(formatter, "{json}"),
             Self::Output(error) => write!(formatter, "failed to write output: {error}"),
         }
     }

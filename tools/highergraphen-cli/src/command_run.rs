@@ -51,6 +51,9 @@ impl Command {
     pub(crate) fn run_json(&self) -> Result<String, CliError> {
         match self {
             Self::Version => unreachable!("version command is handled before JSON execution"),
+            Self::Catalog { .. } | Self::Schema { .. } | Self::PrimitiveRun { .. } => {
+                crate::primitive::dispatch(self)
+            }
             Self::ArchitectureSmokeDirectDbAccess { .. }
             | Self::ArchitectureInputLift { .. }
             | Self::FeedReaderRun { .. }
@@ -687,7 +690,7 @@ fn snapshot_from_report_value(
     value: &Value,
 ) -> Result<CompletionReviewSnapshot, CliError> {
     let candidates = dig_json(value, &["result", "completion_candidates"])
-        .ok_or_else(|| input_contract(path, "missing result.completion_candidates"))?;
+        .ok_or_else(|| CliError::input_contract(path, "missing result.completion_candidates"))?;
     let completion_candidates =
         serde_json::from_value(candidates.clone()).map_err(|source| CliError::InputParse {
             path: path.to_owned(),
@@ -720,11 +723,11 @@ fn required_json_string(
 ) -> Result<String, CliError> {
     match dig_json(value, json_path) {
         Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.clone()),
-        Some(_) => Err(input_contract(
+        Some(_) => Err(CliError::input_contract(
             input_path,
             format!("{} must be a non-empty string", json_path.join(".")),
         )),
-        None => Err(input_contract(
+        None => Err(CliError::input_contract(
             input_path,
             format!("missing {}", json_path.join(".")),
         )),
@@ -738,21 +741,14 @@ fn required_json_u32(
 ) -> Result<u32, CliError> {
     match dig_json(value, json_path).and_then(Value::as_u64) {
         Some(number) => u32::try_from(number).map_err(|_| {
-            input_contract(
+            CliError::input_contract(
                 input_path,
                 format!("{} must fit in u32", json_path.join(".")),
             )
         }),
-        None => Err(input_contract(
+        None => Err(CliError::input_contract(
             input_path,
             format!("{} must be a non-negative integer", json_path.join(".")),
         )),
-    }
-}
-
-fn input_contract(path: &Path, reason: impl Into<String>) -> CliError {
-    CliError::InputContract {
-        path: path.to_owned(),
-        reason: reason.into(),
     }
 }
