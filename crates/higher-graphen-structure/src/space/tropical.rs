@@ -718,8 +718,8 @@ fn min_karp_ratio_for_vertex(
 ) -> Result<Option<RationalMean>> {
     let n = table.n;
     let mut min_ratio: Option<RationalMean> = None;
-    for k in 0..n {
-        let Some(dk) = table.dist[k][v] else {
+    for (k, row) in table.dist.iter().enumerate().take(n) {
+        let Some(dk) = row[v] else {
             continue;
         };
         let diff = dn
