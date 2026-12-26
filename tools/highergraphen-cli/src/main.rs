@@ -7,6 +7,7 @@ mod command_parse;
 mod command_run;
 mod pr_review_git;
 mod pr_review_structural;
+mod primitive;
 mod rust_test_semantics;
 mod semantic_proof_artifact;
 mod semantic_proof_attach_artifact;
@@ -26,6 +27,9 @@ use std::{env, ffi::OsString, fs, process::ExitCode};
 pub(crate) const USAGE: &str = "usage:
   highergraphen version
   highergraphen --version
+  highergraphen catalog --format json [--output <path>]
+  highergraphen schema <primitive> --format json [--output <path>]
+  highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]
   highergraphen architecture smoke direct-db-access --format json [--output <path>]
   highergraphen architecture input lift --input <path> --format json [--output <path>]
   highergraphen feed reader run --input <path> --format json [--output <path>]

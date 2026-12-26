@@ -1,0 +1,40 @@
+{
+  "schema": "highergraphen.primitive.envelope.v1",
+  "primitive": "sat",
+  "mode": "analyze",
+  "status": "obstructed",
+  "proof_determinism": "exact",
+  "candidate_review_status": "unreviewed",
+  "summary": "UNSAT: MUS has 2 clause(s); enumerated 2 unreviewed MCS repair(s).",
+  "result": {
+    "sat": {
+      "verdict": "unsat",
+      "conflicts": 1,
+      "decisions": 0
+    },
+    "mus": {
+      "clause_ids": ["c1", "c2"]
+    },
+    "mcs": {
+      "satisfiable": false,
+      "truncated": false
+    }
+  },
+  "obstructions": [
+    {
+      "id": "sat/mus",
+      "obstruction_type": "constraint_unsatisfied",
+      "severity": "high"
+    }
+  ],
+  "unreviewed_candidates": [
+    {
+      "relax_clause_ids": ["c1"],
+      "review_status": "unreviewed"
+    },
+    {
+      "relax_clause_ids": ["c2"],
+      "review_status": "unreviewed"
+    }
+  ]
+}

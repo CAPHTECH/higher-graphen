@@ -1,0 +1,343 @@
+//! AI-friendly JSON CLI surface for pilot reasoning primitives.
+//!
+//! Provides `catalog`, `schema <primitive>`, and `primitive <name>` commands
+//! with a unified, deduplicated response envelope, optional `--compact` mode,
+//! and self-repairable JSON error diagnostics.
+
+mod constraint_voi;
+mod logic;
+mod schemas;
+
+use crate::{cli_error::CliError, command::Command};
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+pub(crate) const CATALOG_SCHEMA_ID: &str = "highergraphen.primitive.catalog.v1";
+pub(crate) const ENVELOPE_SCHEMA_ID: &str = "highergraphen.primitive.envelope.v1";
+pub(crate) const ERROR_SCHEMA_ID: &str = "highergraphen.primitive.error.v1";
+
+pub(crate) const PILOT_PRIMITIVES: &[&str] = &[
+    "sat",
+    "argumentation",
+    "ontology",
+    "deontic",
+    "constraint",
+    "voi",
+];
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PrimitiveEnvelope {
+    pub(crate) schema: &'static str,
+    pub(crate) primitive: &'static str,
+    pub(crate) mode: &'static str,
+    pub(crate) status: &'static str,
+    pub(crate) proof_determinism: &'static str,
+    pub(crate) candidate_review_status: &'static str,
+    pub(crate) summary: String,
+    pub(crate) result: Value,
+    pub(crate) obstructions: Vec<Value>,
+    pub(crate) unreviewed_candidates: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) information_loss: Option<Value>,
+}
+
+impl PrimitiveEnvelope {
+    pub(crate) fn new(
+        primitive: &'static str,
+        mode: &'static str,
+        status: &'static str,
+        proof_determinism: &'static str,
+        summary: impl Into<String>,
+        result: Value,
+    ) -> Self {
+        Self {
+            schema: ENVELOPE_SCHEMA_ID,
+            primitive,
+            mode,
+            status,
+            proof_determinism,
+            candidate_review_status: "none",
+            summary: summary.into(),
+            result,
+            obstructions: Vec::new(),
+            unreviewed_candidates: Vec::new(),
+            information_loss: None,
+        }
+    }
+
+    pub(crate) fn with_obstructions(mut self, obstructions: Vec<Value>) -> Self {
+        self.obstructions = obstructions
+            .into_iter()
+            .map(clean_obstruction_value)
+            .collect();
+        if !self.obstructions.is_empty() {
+            self.candidate_review_status = "unreviewed";
+        }
+        self
+    }
+
+    pub(crate) fn with_unreviewed(mut self, candidates: Vec<Value>) -> Self {
+        self.unreviewed_candidates = candidates;
+        if !self.unreviewed_candidates.is_empty() {
+            self.candidate_review_status = "unreviewed";
+        }
+        self
+    }
+
+    pub(crate) fn with_information_loss(mut self, omitted_fields: Vec<&'static str>) -> Self {
+        if !omitted_fields.is_empty() {
+            self.information_loss = Some(json!({
+                "compact": true,
+                "omitted_fields": omitted_fields,
+            }));
+        }
+        self
+    }
+}
+
+pub(crate) fn dispatch(command: &Command) -> Result<String, CliError> {
+    match command {
+        Command::Catalog { .. } => run_catalog(),
+        Command::Schema { primitive, .. } => run_schema(primitive),
+        Command::PrimitiveRun {
+            primitive,
+            input,
+            compact,
+            ..
+        } => run_primitive(primitive, input.as_deref(), *compact),
+        _ => unreachable!("non-primitive command passed to primitive::dispatch"),
+    }
+}
+
+pub(crate) fn run_catalog() -> Result<String, CliError> {
+    let payload = schemas::catalog_json();
+    serialize_value(&payload, "catalog")
+}
+
+pub(crate) fn run_schema(name: &str) -> Result<String, CliError> {
+    let payload = schemas::schema_for(name).ok_or_else(|| {
+        primitive_error(
+            name,
+            "unknown_primitive",
+            format!("unknown primitive {name:?}"),
+            None,
+            format!(
+                "supported primitives: {}; run `highergraphen catalog --format json`",
+                PILOT_PRIMITIVES.join(", ")
+            ),
+        )
+    })?;
+    serialize_value(&payload, name)
+}
+
+pub(crate) fn run_primitive(
+    name: &str,
+    input: Option<&Path>,
+    compact: bool,
+) -> Result<String, CliError> {
+    if !PILOT_PRIMITIVES.contains(&name) {
+        return Err(primitive_error(
+            name,
+            "unknown_primitive",
+            format!("unknown primitive {name:?}"),
+            None,
+            format!(
+                "supported primitives: {}; run `highergraphen catalog --format json`",
+                PILOT_PRIMITIVES.join(", ")
+            ),
+        ));
+    }
+
+    let raw = read_input_text(name, input)?;
+    let envelope = match name {
+        "sat" => logic::run_sat(&raw, compact)?,
+        "argumentation" => logic::run_argumentation(&raw, compact)?,
+        "ontology" => logic::run_ontology(&raw, compact)?,
+        "deontic" => logic::run_deontic(&raw, compact)?,
+        "constraint" => constraint_voi::run_constraint(&raw, compact)?,
+        "voi" => constraint_voi::run_voi(&raw, compact)?,
+        _ => unreachable!("checked against PILOT_PRIMITIVES"),
+    };
+
+    let value = to_json_value(name, &envelope)?;
+    serialize_value(&value, name)
+}
+
+pub(crate) fn parse_input<T: DeserializeOwned>(primitive: &str, raw: &str) -> Result<T, CliError> {
+    serde_json::from_str(raw).map_err(|error| {
+        let message = error.to_string();
+        let field_path = extract_field_path(&message);
+        primitive_error(
+            primitive,
+            "invalid_input_json",
+            message,
+            field_path,
+            format!(
+                "check required fields and types via `highergraphen schema {primitive}` (unknown fields are rejected)"
+            ),
+        )
+    })
+}
+
+pub(crate) fn domain_error(primitive: &str, message: impl Into<String>) -> CliError {
+    let message = message.into();
+    primitive_error(
+        primitive,
+        "domain_validation_error",
+        message,
+        None,
+        format!("verify IDs, bounds, and constraints against `highergraphen schema {primitive}`"),
+    )
+}
+
+pub(crate) fn primitive_error(
+    primitive: &str,
+    error_code: &str,
+    message: impl Into<String>,
+    field_path: Option<String>,
+    hint: impl Into<String>,
+) -> CliError {
+    let mut payload = json!({
+        "schema": ERROR_SCHEMA_ID,
+        "error_code": error_code,
+        "primitive": primitive,
+        "message": message.into(),
+        "hint": hint.into(),
+        "schema_command": format!("highergraphen schema {primitive}"),
+    });
+    if let (Some(path), Some(obj)) = (field_path, payload.as_object_mut()) {
+        obj.insert("field_path".to_owned(), Value::String(path));
+    }
+    CliError::PrimitiveJson(payload.to_string())
+}
+
+pub(crate) fn to_json_value<T: Serialize>(primitive: &str, value: &T) -> Result<Value, CliError> {
+    serde_json::to_value(value).map_err(|error| {
+        primitive_error(
+            primitive,
+            "serialization_error",
+            error.to_string(),
+            None,
+            "internal serialization failed",
+        )
+    })
+}
+
+pub(crate) fn to_value_vec<T: Serialize>(
+    primitive: &str,
+    items: &[T],
+) -> Result<Vec<Value>, CliError> {
+    items
+        .iter()
+        .map(|item| to_json_value(primitive, item))
+        .collect()
+}
+
+pub(crate) fn strip_object_field(value: &mut Value, field: &str) -> bool {
+    value
+        .as_object_mut()
+        .and_then(|obj| obj.remove(field))
+        .is_some()
+}
+
+pub(crate) fn strip_empty_arrays_and_objects(value: &mut Value, omitted: &mut Vec<&'static str>) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    let removable = [
+        "admissible_extensions",
+        "complete_extensions",
+        "preferred_extensions",
+        "stable_extensions",
+        "individual_types",
+    ];
+    for key in removable {
+        if let Some(entry) = obj.get(key) {
+            let empty_arr = entry.as_array().is_some_and(Vec::is_empty);
+            let empty_obj = entry.as_object().is_some_and(serde_json::Map::is_empty);
+            if empty_arr || empty_obj {
+                obj.remove(key);
+                omitted.push(key);
+            }
+        }
+    }
+}
+
+fn clean_obstruction_value(mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        for key in [
+            "location_cell_ids",
+            "location_context_ids",
+            "related_morphisms",
+        ] {
+            let is_empty = obj
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty);
+            if is_empty {
+                obj.remove(key);
+            }
+        }
+    }
+    value
+}
+
+fn extract_field_path(message: &str) -> Option<String> {
+    for marker in ["unknown field `", "missing field `"] {
+        if let Some(rest) = message.split(marker).nth(1) {
+            if let Some(field) = rest.split('`').next() {
+                if !field.is_empty() {
+                    return Some(field.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn read_input_text(primitive: &str, input: Option<&Path>) -> Result<String, CliError> {
+    match input {
+        None => read_stdin(primitive),
+        Some(path) if path.as_os_str() == "-" => read_stdin(primitive),
+        Some(path) => fs::read_to_string(path).map_err(|error| {
+            primitive_error(
+                primitive,
+                "input_read_error",
+                format!("failed to read {}: {error}", path.display()),
+                None,
+                "pass a readable file path via --input <path>, or omit --input to read JSON from stdin",
+            )
+        }),
+    }
+}
+
+fn read_stdin(primitive: &str) -> Result<String, CliError> {
+    let mut buffer = String::new();
+    io::stdin().read_to_string(&mut buffer).map_err(|error| {
+        primitive_error(
+            primitive,
+            "stdin_read_error",
+            format!("failed to read stdin: {error}"),
+            None,
+            "pipe valid UTF-8 JSON into stdin or pass --input <path>",
+        )
+    })?;
+    Ok(buffer)
+}
+
+fn serialize_value(value: &Value, primitive: &str) -> Result<String, CliError> {
+    serde_json::to_string_pretty(value).map_err(|error| {
+        primitive_error(
+            primitive,
+            "serialization_error",
+            error.to_string(),
+            None,
+            "internal serialization failed",
+        )
+    })
+}

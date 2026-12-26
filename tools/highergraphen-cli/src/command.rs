@@ -13,6 +13,19 @@ pub(crate) enum OutputFormat {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Version,
+    Catalog {
+        output: Option<PathBuf>,
+    },
+    Schema {
+        primitive: String,
+        output: Option<PathBuf>,
+    },
+    PrimitiveRun {
+        primitive: String,
+        input: Option<PathBuf>,
+        output: Option<PathBuf>,
+        compact: bool,
+    },
     ArchitectureSmokeDirectDbAccess {
         output: Option<PathBuf>,
     },
@@ -180,7 +193,10 @@ impl Command {
     pub(crate) fn output(&self) -> Option<&PathBuf> {
         match self {
             Self::Version => None,
-            Self::ArchitectureSmokeDirectDbAccess { output }
+            Self::Catalog { output }
+            | Self::Schema { output, .. }
+            | Self::PrimitiveRun { output, .. }
+            | Self::ArchitectureSmokeDirectDbAccess { output }
             | Self::ArchitectureInputLift { output, .. }
             | Self::FeedReaderRun { output, .. }
             | Self::DddInputFromCaseSpace { output, .. }

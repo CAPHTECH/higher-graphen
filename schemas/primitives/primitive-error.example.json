@@ -1,0 +1,9 @@
+{
+  "schema": "highergraphen.primitive.error.v1",
+  "error_code": "invalid_input_json",
+  "primitive": "sat",
+  "field_path": "bad_field",
+  "message": "unknown field `bad_field`, expected one of `mode`, `formula`, `options` at line 1 column 12",
+  "hint": "check required fields and types via `highergraphen schema sat` (unknown fields are rejected)",
+  "schema_command": "highergraphen schema sat"
+}

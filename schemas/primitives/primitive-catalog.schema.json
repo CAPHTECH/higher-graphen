@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "highergraphen.primitive.catalog.v1",
+  "title": "HigherGraphen Primitive Catalog v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "envelope_schema",
+    "error_schema",
+    "supports_compact",
+    "invocation",
+    "primitives"
+  ],
+  "properties": {
+    "schema": {
+      "const": "highergraphen.primitive.catalog.v1"
+    },
+    "envelope_schema": {
+      "const": "highergraphen.primitive.envelope.v1"
+    },
+    "error_schema": {
+      "const": "highergraphen.primitive.error.v1"
+    },
+    "supports_compact": {
+      "type": "boolean"
+    },
+    "invocation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "primitives": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "category",
+          "modes",
+          "summary",
+          "schema_command"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "modes": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "schema_command": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

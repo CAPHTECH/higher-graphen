@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "highergraphen.primitive.envelope.v1",
+  "title": "HigherGraphen Primitive Envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "primitive",
+    "mode",
+    "status",
+    "proof_determinism",
+    "candidate_review_status",
+    "summary",
+    "result",
+    "obstructions",
+    "unreviewed_candidates"
+  ],
+  "properties": {
+    "schema": {
+      "const": "highergraphen.primitive.envelope.v1"
+    },
+    "primitive": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": ["consistent", "obstructed", "unknown"]
+    },
+    "proof_determinism": {
+      "type": "string",
+      "enum": ["exact", "bounded"]
+    },
+    "candidate_review_status": {
+      "type": "string",
+      "enum": ["none", "unreviewed"]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "result": {},
+    "obstructions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "unreviewed_candidates": {
+      "type": "array",
+      "items": {}
+    },
+    "information_loss": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compact", "omitted_fields"],
+      "properties": {
+        "compact": {
+          "type": "boolean"
+        },
+        "omitted_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}
