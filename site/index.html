@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HigherGraphen — Mathematical Structure Substrate for AI Agents</title>
+  <meta name="description" content="HigherGraphen is a pure-Rust, AI-native higher-structure framework exposing cell complexes, sheaf cohomology, formal logic, optimal transport, causal inference, and optimization as deterministic primitives.">
+  <meta property="og:title" content="HigherGraphen v0.19.0">
+  <meta property="og:description" content="A pure-Rust mathematical structure substrate for AI agents — keeping AI inferences Unreviewed and verifying consistency deterministically.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://caphtech.github.io/higher-graphen/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="favicon.svg" alt="HigherGraphen logo">
+        <span>HigherGraphen</span>
+        <span class="version-pill">v0.19.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#paradigm" data-en="Paradigm" data-ja="思想">Paradigm</a>
+        <a href="#primitives" data-en="Primitives" data-ja="数理プリミティブ">Primitives</a>
+        <a href="#architecture" data-en="Architecture" data-ja="構成">Architecture</a>
+        <a href="#examples" data-en="Examples" data-ja="事例">Examples</a>
+        <a href="#quickstart" data-en="Quickstart" data-ja="導入">Quickstart</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="ja">日本語</button>
+        </div>
+        <a class="nav-gh" href="https://github.com/CAPHTECH/higher-graphen" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div>
+            <div class="eyebrow" data-en="Pure Rust · AI-Native Higher-Structure Substrate" data-ja="Pure Rust · AI ネイティブ高次構造基盤">Pure Rust · AI-Native Higher-Structure Substrate</div>
+            <h1>
+              <span data-en="Give AI agents " data-ja="AI エージェントに">Give AI agents </span><span class="accent" data-en="mathematical structure" data-ja="厳密な数理構造">mathematical structure</span><span data-en=", not guesswork." data-ja="を。">, not guesswork.</span>
+            </h1>
+            <p class="hero-lead" data-en="HigherGraphen generalizes ordinary graphs into spaces, contexts, sheaf cohomology, formal logic, optimal transport, and constrained optimization — separating deterministic verification from unreviewed AI proposals." data-ja="HigherGraphen は通常のグラフを空間・文脈・層コホモロジー・形式論理・最適輸送・最適化へと一般化します。AI の推論は Unreviewed 候補に留め、整合性や制約の検証は決定論的な数理エンジンで担います。">HigherGraphen generalizes ordinary graphs into spaces, contexts, sheaf cohomology, formal logic, optimal transport, and constrained optimization — separating deterministic verification from unreviewed AI proposals.</p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="#quickstart" data-en="Get Started" data-ja="クイックスタート">Get Started</a>
+              <a class="btn btn-secondary" href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.19.0" target="_blank" rel="noopener" data-en="Release v0.19.0" data-ja="リリース v0.19.0">Release v0.19.0</a>
+              <a class="btn btn-secondary" href="https://crates.io/crates/higher-graphen-reasoning" target="_blank" rel="noopener">crates.io</a>
+            </div>
+          </div>
+
+          <div class="graph-card" aria-label="Interactive HigherGraphen concept diagram">
+            <svg class="graph-svg" viewBox="0 0 420 260" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <polygon points="82,66 218,46 196,158 70,152" fill="#14B8A6" fill-opacity="0.10" stroke="#14B8A6" stroke-width="1.2" stroke-dasharray="4 3"/>
+              <polygon points="218,46 346,84 328,198 196,158" fill="#38BDF8" fill-opacity="0.09" stroke="#38BDF8" stroke-width="1.2" stroke-dasharray="4 3"/>
+              <line x1="82" y1="66" x2="218" y2="46" stroke="#2DD4BF" stroke-width="2" stroke-opacity="0.7"/>
+              <line x1="218" y1="46" x2="346" y2="84" stroke="#38BDF8" stroke-width="2" stroke-opacity="0.7"/>
+              <line x1="218" y1="46" x2="196" y2="158" stroke="#F59E0B" stroke-width="2.2"/>
+              <line x1="196" y1="158" x2="328" y2="198" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 3"/>
+              <line x1="70" y1="152" x2="196" y2="158" stroke="#94A3B8" stroke-width="1.5"/>
+              <line x1="196" y1="158" x2="218" y2="226" stroke="#2DD4BF" stroke-width="1.8"/>
+              <line x1="328" y1="198" x2="218" y2="226" stroke="#38BDF8" stroke-width="1.8"/>
+
+              <g class="hg-node active" data-concept="space" tabindex="0">
+                <circle class="ring" cx="82" cy="66" r="22" stroke="#2DD4BF" stroke-width="1.6"/>
+                <circle cx="82" cy="66" r="14" fill="#0D9488"/>
+                <text x="82" y="40" text-anchor="middle" fill="#E2E8F0" font-size="11" font-family="ui-monospace, monospace">Space / Context</text>
+              </g>
+              <g class="hg-node" data-concept="logic" tabindex="0">
+                <circle class="ring" cx="218" cy="46" r="22" stroke="#38BDF8" stroke-width="1.6"/>
+                <circle cx="218" cy="46" r="14" fill="#0284C7"/>
+                <text x="218" y="21" text-anchor="middle" fill="#E2E8F0" font-size="11" font-family="ui-monospace, monospace">Sheaf / Logic</text>
+              </g>
+              <g class="hg-node" data-concept="obstruction" tabindex="0">
+                <circle class="ring" cx="196" cy="158" r="23" stroke="#F59E0B" stroke-width="1.8"/>
+                <circle cx="196" cy="158" r="15" fill="#D97706"/>
+                <text x="148" y="182" text-anchor="middle" fill="#FDE68A" font-size="11" font-family="ui-monospace, monospace">Obstruction</text>
+              </g>
+              <g class="hg-node" data-concept="candidate" tabindex="0">
+                <circle class="ring" cx="328" cy="198" r="22" stroke="#F59E0B" stroke-width="1.6" stroke-dasharray="3 2"/>
+                <circle cx="328" cy="198" r="13" fill="#1E3352" stroke="#F59E0B" stroke-width="2"/>
+                <text x="328" y="232" text-anchor="middle" fill="#FDE68A" font-size="10.5" font-family="ui-monospace, monospace">Unreviewed</text>
+              </g>
+              <g class="hg-node" data-concept="projection" tabindex="0">
+                <circle class="ring" cx="346" cy="84" r="21" stroke="#2DD4BF" stroke-width="1.6"/>
+                <circle cx="346" cy="84" r="13" fill="#0F766E"/>
+                <text x="346" y="59" text-anchor="middle" fill="#E2E8F0" font-size="11" font-family="ui-monospace, monospace">Projection</text>
+              </g>
+              <circle cx="70" cy="152" r="6" fill="#64748B"/>
+              <circle cx="218" cy="226" r="6" fill="#14B8A6"/>
+            </svg>
+            <div class="graph-inspector" id="graph-inspector">
+              <div class="graph-inspector-title">
+                <span id="inspector-title">Space &amp; Context</span>
+                <span data-en="Click node" data-ja="ノードをクリック">Click node</span>
+              </div>
+              <p class="graph-inspector-desc" id="inspector-desc">A bounded world (codebase, spec corpus, incident, curriculum) partitioned into local contexts with explicit vocabularies and rules.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric">
+            <span class="metric-value">v0.19.0</span>
+            <span class="metric-label" data-en="Latest crates.io release" data-ja="crates.io 最新版">Latest crates.io release</span>
+          </div>
+          <div class="metric">
+            <span class="metric-value">9 crates</span>
+            <span class="metric-label" data-en="8 libraries + CLI binary" data-ja="ライブラリ 8 + CLI">8 libraries + CLI binary</span>
+          </div>
+          <div class="metric">
+            <span class="metric-value">16 primitives</span>
+            <span class="metric-label" data-en="Pure Rust math &amp; logic" data-ja="Pure Rust 数理・論理">Pure Rust math &amp; logic</span>
+          </div>
+          <div class="metric">
+            <span class="metric-value">unsafe = forbid</span>
+            <span class="metric-label" data-en="Strict workspace lints" data-ja="厳格な安全制約">Strict workspace lints</span>
+          </div>
+          <div class="metric">
+            <span class="metric-value">Apache-2.0</span>
+            <span class="metric-label" data-en="Permissive OSS license" data-ja="オープンソースライセンス">Permissive OSS license</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="paradigm" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-en="Core Paradigm" data-ja="コア思想">Core Paradigm</div>
+          <h2 data-en="Deterministic structure beneath AI workflows" data-ja="AI ワークフローを支える決定論的な構造層">Deterministic structure beneath AI workflows</h2>
+          <p class="section-desc" data-en="LLMs excel at extracting local facts from text and code, but struggle with long-range global consistency. HigherGraphen separates extraction from verification so nothing silently becomes accepted truth." data-ja="LLM は局所的な解釈が得意な一方、文書やコードをまたぐ大域的な整合性検証は苦手です。HigherGraphen は抽出と検証を分離し、AI の提案が黙って確定事実へ昇格することを防ぎます。">LLMs excel at extracting local facts from text and code, but struggle with long-range global consistency. HigherGraphen separates extraction from verification so nothing silently becomes accepted truth.</p>
+        </div>
+
+        <div class="split-grid">
+          <div class="card">
+            <span class="badge badge-teal" data-en="Deterministic Core" data-ja="決定論コア">Deterministic Core</span>
+            <h3 data-en="Verify with exact proofs &amp; witnesses" data-ja="証明と証跡で厳密に検証">Verify with exact proofs &amp; witnesses</h3>
+            <p data-en="Every solver emits reproducible outputs using ordered maps, checked arithmetic, explicit bounds, and machine-readable Obstruction records carrying concrete witnesses (MUS cores, negative cycles, frustrated sheaf cycles)." data-ja="全ソルバが順序付きマップ・オーバーフロー検査付き演算・明示的な打ち切り境界で再現可能に動作し、MUS・負閉路・層フラストレーション閉路などの具体的な証跡付き Obstruction を返します。">Every solver emits reproducible outputs using ordered maps, checked arithmetic, explicit bounds, and machine-readable Obstruction records carrying concrete witnesses (MUS cores, negative cycles, frustrated sheaf cycles).</p>
+          </div>
+          <div class="card card-amber">
+            <span class="badge badge-amber">ReviewStatus::Unreviewed</span>
+            <h3 data-en="Explicit trust boundary" data-ja="明示的な信頼境界">Explicit trust boundary</h3>
+            <p data-en="AI-extracted rules, MCS repair options, and inferred correspondences always enter as Unreviewed candidates. Promotion to Accepted requires explicit review and provenance — never silent automation." data-ja="AI 抽出ルール・MCS 修復候補・推論された対応関係は必ず Unreviewed 候補として扱われます。Accepted への昇格には明示的なレビューと出典情報が必須です。">AI-extracted rules, MCS repair options, and inferred correspondences always enter as Unreviewed candidates. Promotion to Accepted requires explicit review and provenance — never silent automation.</p>
+          </div>
+        </div>
+
+        <div class="concepts-grid">
+          <div class="concept-chip"><code>Space</code><span data-en="Bounded structural world" data-ja="分析対象の有限空間">Bounded structural world</span></div>
+          <div class="concept-chip"><code>Cell</code><span data-en="Entity, edge, or constraint" data-ja="要素・関係・制約">Entity, edge, or constraint</span></div>
+          <div class="concept-chip"><code>Complex</code><span data-en="Higher-order incidences" data-ja="高次の接続構造">Higher-order incidences</span></div>
+          <div class="concept-chip"><code>Context</code><span data-en="Local rule scope" data-ja="局所ルールの適用範囲">Local rule scope</span></div>
+          <div class="concept-chip"><code>Morphism</code><span data-en="Lift, map, or compare" data-ja="構造を保つ写像・変換">Lift, map, or compare</span></div>
+          <div class="concept-chip"><code>Invariant</code><span data-en="Preserved property" data-ja="変更をまたぐ不変条件">Preserved property</span></div>
+          <div class="concept-chip"><code>Obstruction</code><span data-en="Witnessed blocker" data-ja="証跡つきの障害・矛盾">Witnessed blocker</span></div>
+          <div class="concept-chip"><code>CompletionCandidate</code><span data-en="Unreviewed proposal" data-ja="未レビューの補完候補">Unreviewed proposal</span></div>
+          <div class="concept-chip"><code>Projection</code><span data-en="Loss-declared view" data-ja="情報損失を明示した投影">Loss-declared view</span></div>
+          <div class="concept-chip"><code>InterpretationPackage</code><span data-en="Domain semantic adapter" data-ja="ドメイン意味論パッケージ">Domain semantic adapter</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="primitives" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-en="Mathematical Catalog" data-ja="数理カタログ">Mathematical Catalog</div>
+          <h2 data-en="16 composable mathematical primitives" data-ja="組み合わせて使える 16 の数理プリミティブ">16 composable mathematical primitives</h2>
+          <p class="section-desc" data-en="Zero external math bloat. Built with pure Rust inside the workspace, linted with unsafe_code = forbid, and verified with property-based tests and adversarial reviews." data-ja="外部の数理ライブラリ依存なし。Pure Rust で実装され、unsafe_code = forbid・property-based テスト・敵対的レビューで品質を担保しています。">Zero external math bloat. Built with pure Rust inside the workspace, linted with unsafe_code = forbid, and verified with property-based tests and adversarial reviews.</p>
+        </div>
+
+        <div class="filter-bar" role="tablist" aria-label="Filter primitives">
+          <button type="button" class="filter-btn active" data-filter="all" data-en="All (16)" data-ja="すべて (16)">All (16)</button>
+          <button type="button" class="filter-btn" data-filter="nl" data-en="NL &amp; Logic · v0.19 (5)" data-ja="自然言語・論理 · v0.19 (5)">NL &amp; Logic · v0.19 (5)</button>
+          <button type="button" class="filter-btn" data-filter="geo" data-en="Geometry &amp; Topology (4)" data-ja="幾何・位相 (4)">Geometry &amp; Topology (4)</button>
+          <button type="button" class="filter-btn" data-filter="dyn" data-en="Graphs &amp; Dynamics (4)" data-ja="グラフ・力学 (4)">Graphs &amp; Dynamics (4)</button>
+          <button type="button" class="filter-btn" data-filter="opt" data-en="Evidence &amp; Optimization (3)" data-ja="証拠・最適化 (3)">Evidence &amp; Optimization (3)</button>
+        </div>
+
+        <div class="primitives-grid">
+          <article class="prim-card" data-category="nl">
+            <div class="prim-top"><span class="badge badge-teal">v0.19</span><span class="prim-mod">reasoning::argumentation</span></div>
+            <h3 data-en="Dung Argumentation &amp; Defeasible Logic" data-ja="Dung 議論フレームワーク &amp; 非単調論理">Dung Argumentation &amp; Defeasible Logic</h3>
+            <p data-en="Grounded, admissible, complete, preferred, and stable extensions plus rule-exception-counterexception chains and oscillation ambiguity detection." data-ja="Grounded / Preferred / Stable 拡張と「原則・例外・再例外」の優先度付き解決、振動閉路の曖昧性検出。">Grounded, admissible, complete, preferred, and stable extensions plus rule-exception-counterexception chains and oscillation ambiguity detection.</p>
+          </article>
+
+          <article class="prim-card" data-category="nl">
+            <div class="prim-top"><span class="badge badge-teal">v0.19</span><span class="prim-mod">reasoning::sat</span></div>
+            <h3 data-en="Propositional SAT, MUS &amp; MCS" data-ja="命題 SAT・MUS / MCS 抽出">Propositional SAT, MUS &amp; MCS</h3>
+            <p data-en="Deterministic DPLL solver with exact deletion-based minimal unsatisfiable subsets (MUS) and bounded MARCO minimal correction subsets (MCS)." data-ja="決定論的 DPLL ソルバに加え、極小矛盾コア（MUS）と Unreviewed 極小修復候補（MCS）を抽出。">Deterministic DPLL solver with exact deletion-based minimal unsatisfiable subsets (MUS) and bounded MARCO minimal correction subsets (MCS).</p>
+          </article>
+
+          <article class="prim-card" data-category="nl">
+            <div class="prim-top"><span class="badge badge-teal">v0.19</span><span class="prim-mod">reasoning::constraint</span></div>
+            <h3 data-en="Difference CSP, Intervals &amp; Allen Algebra" data-ja="差分制約・区間 CSP・Allen 時間代数">Difference CSP, Intervals &amp; Allen Algebra</h3>
+            <p data-en="Translation-invariant i64/i128 difference constraints, AC-3 intervals with interior exclusions and cycle detection, plus 13×13 Allen PC-2." data-ja="平行移動不変な差分制約・負閉路証跡、除外値と順序閉路に対応した AC-3、Allen 13×13 時間区間代数（PC-2）。">Translation-invariant i64/i128 difference constraints, AC-3 intervals with interior exclusions and cycle detection, plus 13×13 Allen PC-2.</p>
+          </article>
+
+          <article class="prim-card" data-category="nl">
+            <div class="prim-top"><span class="badge badge-teal">v0.19</span><span class="prim-mod">reasoning::ontology</span></div>
+            <h3 data-en="EL⊥ Description Logic Classifier" data-ja="EL⊥ 記述論理分類器">EL⊥ Description Logic Classifier</h3>
+            <p data-en="Polynomial-time TBox subsumption, existential bottom propagation, ABox consistency, and deletion-minimized justification witnesses." data-ja="多項式時間の TBox 包摂閉包・存在量化を通した ⊥ 伝播・ABox 整合性・極小正当化公理トレース。">Polynomial-time TBox subsumption, existential bottom propagation, ABox consistency, and deletion-minimized justification witnesses.</p>
+          </article>
+
+          <article class="prim-card" data-category="nl">
+            <div class="prim-top"><span class="badge badge-teal">v0.19</span><span class="prim-mod">reasoning::deontic</span></div>
+            <h3 data-en="Deontic Logic &amp; AGM Revision" data-ja="義務論理 (O/P/F) &amp; AGM 信念改訂">Deontic Logic &amp; AGM Revision</h3>
+            <p data-en="Conditional Obligation/Permission/Prohibition conflict checking (preserving P(a) ∧ P(¬a)) and entrenchment/version-ordered AGM revision." data-ja="条件付き義務・許可・禁止の衝突検知（P(a)∧P(¬a) は許容）と確固度・版順の AGM 信念改訂。">Conditional Obligation/Permission/Prohibition conflict checking (preserving P(a) ∧ P(¬a)) and entrenchment/version-ordered AGM revision.</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">structure::curvature</span></div>
+            <h3 data-en="Forman &amp; Ollivier-Ricci Curvature" data-ja="Forman / Ollivier-Ricci 曲率">Forman &amp; Ollivier-Ricci Curvature</h3>
+            <p data-en="Exact Shewchuk Forman-Ricci curvature on graphs and 2-complexes plus Ollivier-Ricci curvature to spot bottlenecks and fragile bridges." data-ja="グラフおよび 2-複体上の厳密 Forman 曲率と Ollivier-Ricci 曲率で橋・境界ボトルネックを検出。">Exact Shewchuk Forman-Ricci curvature on graphs and 2-complexes plus Ollivier-Ricci curvature to spot bottlenecks and fragile bridges.</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">topology::transport</span></div>
+            <h3 data-en="Sinkhorn Optimal Transport" data-ja="Sinkhorn 最適輸送">Sinkhorn Optimal Transport</h3>
+            <p data-en="Log-domain stabilized optimal transport and Wasserstein distance over SpaceReader metrics for comparing distributions and structures." data-ja="対数領域安定化 Sinkhorn 法と空間 Wasserstein 距離で分布・構造間の差分を定量比較。">Log-domain stabilized optimal transport and Wasserstein distance over SpaceReader metrics for comparing distributions and structures.</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::sheaf</span></div>
+            <h3 data-en="Sheaf Cohomology &amp; Diffusion" data-ja="層（Sheaf）コホモロジー &amp; 拡散">Sheaf Cohomology &amp; Diffusion</h3>
+            <p data-en="Exact F₂ coboundary cohomology, typed effect/layer/lock sheaves, and real-valued Dirichlet harmonization to localize global inconsistencies." data-ja="厳密 F₂ コホモロジー、型付き影響/レイヤ/ロック層、実数 Dirichlet 拡散で局所矛盾を特定。">Exact F₂ coboundary cohomology, typed effect/layer/lock sheaves, and real-valued Dirichlet harmonization to localize global inconsistencies.</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::spectral</span></div>
+            <h3 data-en="Spectral &amp; Hodge Decomposition" data-ja="スペクトル &amp; Hodge 分解">Spectral &amp; Hodge Decomposition</h3>
+            <p data-en="Laplacian spectra and discrete Hodge decomposition splitting flows into gradient, harmonic, and curl (cyclic) components." data-ja="ラプラシアンスペクトル解析と離散 Hodge 分解により、流れを勾配・調和・循環（curl）成分へ分離。">Laplacian spectra and discrete Hodge decomposition splitting flows into gradient, harmonic, and curl (cyclic) components.</p>
+          </article>
+
+          <article class="prim-card" data-category="dyn">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::petri</span></div>
+            <h3 data-en="Petri Nets &amp; Coverability" data-ja="ペトリネット &amp; 被覆性解析">Petri Nets &amp; Coverability</h3>
+            <p data-en="Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses." data-ja="Karp-Miller 被覆性解析、厳密 i128 P/T 不変量、デッドロック・餓死・非有界証跡の抽出。">Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses.</p>
+          </article>
+
+          <article class="prim-card" data-category="dyn">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">structure::tropical</span></div>
+            <h3 data-en="Tropical (Max-Plus) &amp; DAG Critical Path" data-ja="Tropical (Max-Plus) &amp; DAG 臨界経路">Tropical (Max-Plus) &amp; DAG Critical Path</h3>
+            <p data-en="Exact rational Karp maximum cycle mean for throughput ceilings plus DAG critical path, slack, and sole-bottleneck sensitivity." data-ja="厳密有理 Karp 最大閉路平均（スループット上限）および DAG クリティカルパス・単独ボトルネック特定。">Exact rational Karp maximum cycle mean for throughput ceilings plus DAG critical path, slack, and sole-bottleneck sensitivity.</p>
+          </article>
+
+          <article class="prim-card" data-category="dyn">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::game</span></div>
+            <h3 data-en="Game Theory &amp; Exact Kronecker Hodge" data-ja="ゲーム理論 &amp; 厳密 Kronecker Hodge">Game Theory &amp; Exact Kronecker Hodge</h3>
+            <p data-en="N-player normal-form games lifted to 2-complexes with pure-Rust BigUint/BigInt ANOVA Hodge pseudoinverse and Nash/best-response cycles." data-ja="N プレイヤー正規形ゲームの 2-複体リフト、BigUint/BigInt 厳密擬似逆行列、Nash・最良応答閉路検出。">N-player normal-form games lifted to 2-complexes with pure-Rust BigUint/BigInt ANOVA Hodge pseudoinverse and Nash/best-response cycles.</p>
+          </article>
+
+          <article class="prim-card" data-category="dyn">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::fca / egraph / dbsp</span></div>
+            <h3 data-en="FCA, e-graph &amp; DBSP Incremental" data-ja="FCA 概念束・e-graph・DBSP 増分計算">FCA, e-graph &amp; DBSP Incremental</h3>
+            <p data-en="Ganter NextClosure concept lattices, congruence-closure e-graphs for equivalence candidates, and Z-set DBSP incremental view maintenance." data-ja="Ganter NextClosure 概念束、等値候補を扱う e-graph、Z-set DBSP 増分ビュー更新。">Ganter NextClosure concept lattices, congruence-closure e-graphs for equivalence candidates, and Z-set DBSP incremental view maintenance.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">evidence::causal / confidence</span></div>
+            <h3 data-en="Causal Inference &amp; Bayes Ledger" data-ja="因果推論 &amp; Bayes 信頼度台帳">Causal Inference &amp; Bayes Ledger</h3>
+            <p data-en="Distinguishes correlation from intervention, detects unadjusted confounders, and tracks likelihood ratios without auto-accepting claims." data-ja="相関と介入を区別し、未調整交絡を Obstruction として検出。尤度比と証拠台帳を管理。">Distinguishes correlation from intervention, detects unadjusted confounders, and tracks likelihood ratios without auto-accepting claims.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::uncertainty</span></div>
+            <h3 data-en="Multi-Claim Value of Information" data-ja="多主張 情報価値（VOI）">Multi-Claim Value of Information</h3>
+            <p data-en="Binary-entropy expected information gain minus shared observation cost to pick the highest-leverage next question or check." data-ja="二値エントロピー期待情報利得から観測コストを差し引き、次に聞くべき最良の観測・質問を選定。">Binary-entropy expected information gain minus shared observation cost to pick the highest-leverage next question or check.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::optimization</span></div>
+            <h3 data-en="Submodular Knapsack &amp; Pareto" data-ja="Submodular ナップサック &amp; Pareto">Submodular Knapsack &amp; Pareto</h3>
+            <p data-en="Lazy greedy (CELF) submodular maximization with budget and partition-matroid group caps, plus non-dominated Pareto frontiers." data-ja="予算・グループ上限付き劣モジュラ最大化（重複回避）と非劣 Pareto フロンティア抽出。">Lazy greedy (CELF) submodular maximization with budget and partition-matroid group caps, plus non-dominated Pareto frontiers.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-en="Workspace Architecture" data-ja="ワークスペース構成">Workspace Architecture</div>
+          <h2 data-en="Strict 8-crate layered dependency order" data-ja="厳格な単方向 8 クレート + CLI 構成">Strict 8-crate layered dependency order</h2>
+          <p class="section-desc" data-en="Enforced mechanically in CI by scripts/check-static-limits.py — zero reverse edges, max 700 logical lines per file, max 80 per function, max 12 decision points." data-ja="scripts/check-static-limits.py により CI で機械的に強制（逆向き依存ゼロ、1 ファイル 700 論理行以内、1 関数 80 行・分岐 12 以下）。">Enforced mechanically in CI by scripts/check-static-limits.py — zero reverse edges, max 700 logical lines per file, max 80 per function, max 12 decision points.</p>
+        </div>
+
+        <div class="layers-stack">
+          <div class="layer-row"><span class="layer-num">LAYER 0</span><span class="layer-name">higher-graphen-core</span><span class="layer-desc" data-en="IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts" data-ja="ID・Confidence・ReviewStatus・Provenance・SourceRef・対応契約">IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 1</span><span class="layer-name">higher-graphen-structure</span><span class="layer-desc" data-en="Space, Cell, Complex, FCA, e-graph, DBSP, curvature, optimal transport, spectral, tropical DAG" data-ja="Space・Cell・Complex・FCA・e-graph・DBSP・曲率・最適輸送・スペクトル・Tropical DAG">Space, Cell, Complex, FCA, e-graph, DBSP, curvature, optimal transport, spectral, tropical DAG</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 2</span><span class="layer-name">higher-graphen-projection</span><span class="layer-desc" data-en="Loss-declared views for humans, AI agents, audits, and external consumers" data-ja="人間・AI・監査向けに情報損失を明示した Projection">Loss-declared views for humans, AI agents, audits, and external consumers</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 3</span><span class="layer-name">higher-graphen-evidence</span><span class="layer-desc" data-en="Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters" data-ja="証拠台帳・Bayes 尤度・因果交絡評価・証明器アダプタ">Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 4</span><span class="layer-name">higher-graphen-reasoning</span><span class="layer-desc" data-en="Obstruction, Completion, Sheaf, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic" data-ja="Obstruction・Completion・Sheaf・Petri・Game・VOI・Submodular + v0.19 の 5 論理モジュール">Obstruction, Completion, Sheaf, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 5</span><span class="layer-name">higher-graphen-store-sqlite</span><span class="layer-desc" data-en="Transactional SQLite persistence, schema migrations, materialized reachability views" data-ja="SQLite 永続化・スキーマ移行・マテリアライズド到達性ビュー">Transactional SQLite persistence, schema migrations, materialized reachability views</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 6</span><span class="layer-name">higher-graphen-interpretation</span><span class="layer-desc" data-en="InterpretationPackage contracts mapping product domains onto the core substrate" data-ja="ドメイン意味論をコア構造へ写像する InterpretationPackage">InterpretationPackage contracts mapping product domains onto the core substrate</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 7</span><span class="layer-name">higher-graphen-runtime</span><span class="layer-desc" data-en="Bounded workflow runners, PR review, semantic proof, and test-gap pipelines" data-ja="ワークフロー実行・PR レビュー・意味証明・テストギャップ検査">Bounded workflow runners, PR review, semantic proof, and test-gap pipelines</span></div>
+          <div class="layer-row"><span class="layer-num">TOOL</span><span class="layer-name">highergraphen-cli</span><span class="layer-desc" data-en="Installable CLI binary exposing JSON-contract workflows and report validation" data-ja="JSON 契約ワークフローとレポート検証を提供する CLI バイナリ">Installable CLI binary exposing JSON-contract workflows and report validation</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="examples" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-en="Live Examples &amp; Ecosystem" data-ja="活用事例 &amp; エコシステム">Live Examples &amp; Ecosystem</div>
+          <h2 data-en="Real outputs from five primitives wired together" data-ja="5 つのプリミティブを繋いだ実動出力">Real outputs from five primitives wired together</h2>
+          <p class="section-desc" data-en="examples/skillmap runs with zero new external dependencies, composing FCA, exact Bayesian multi-claim VOI, Noisy-AND updates, Tropical DAG critical path, and Submodular review packing." data-ja="examples/skillmap は外部依存ゼロで動作し、FCA・多主張 VOI・Noisy-AND Bayes・Tropical DAG・Submodular ナップサックを 1 本の CLI に繋いだショーケースです。">examples/skillmap runs with zero new external dependencies, composing FCA, exact Bayesian multi-claim VOI, Noisy-AND updates, Tropical DAG critical path, and Submodular review packing.</p>
+        </div>
+
+        <div class="showcase-grid">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="terminal-dots"><span></span><span></span><span></span></div>
+              <span>cargo run -q -p skillmap-tutor -- demo --goal async_borrows</span>
+            </div>
+            <pre><span class="tok-teal">[1/4 FCA]</span> 12 skills -&gt; 11 concepts, 15 Hasse edges, 3 equiv groups
+<span class="tok-teal">[2/4 VOI + Bayes]</span> Adaptive diagnostic (auto-stops when net VOI &lt;= 0):
+  Q5: q_pin_01       VOI=0.282 net=0.182 =&gt; <span class="tok-amber">WRONG</span>
+      pin_unpin:0.50-&gt;0.17  async_borrows:0.50-&gt;0.40
+  Q8: q_var_01       VOI=0.258 net=0.147 =&gt; <span class="tok-amber">WRONG</span>
+      nll_reborrow:<span class="tok-sky">0.89-&gt;0.83</span>  variance_subtyping:<span class="tok-amber">0.50-&gt;0.22</span>
+
+<span class="tok-teal">[3/4] Tropical DAG Learning Plan -&gt; async_borrows (threshold 0.75)</span>
+  Minimum time-to-goal (makespan): <span class="tok-sky">35 min</span>
+  Critical path: interior_mut -&gt; variance_subtyping -&gt; hrtb -&gt; async_borrows
+  Sole bottlenecks: async_borrows, hrtb, interior_mut, variance_subtyping
+
+  skill                     p   rem  window  slack  role
+  nll_reborrow           0.83    0m  0.. 0m     1m  <span class="tok-dim">done</span>
+  variance_subtyping     0.22   15m  1..16m     0m  <span class="tok-amber">SOLE_BOTTLENECK</span>
+  pin_unpin              0.15   17m  1..18m     6m  <span class="tok-dim">slack</span>
+  hrtb                   0.42    8m 16..24m     0m  <span class="tok-amber">SOLE_BOTTLENECK</span>
+  async_borrows          0.40   11m 24..35m     0m  <span class="tok-amber">SOLE_BOTTLENECK</span>
+
+<span class="tok-teal">[4/4] Submodular Review Bundle (18 / 25 min, gain=2.561)</span>
+  1. Advanced Lifetime Clinic: Variance + HRTB + Pin (18m)</pre>
+          </div>
+
+          <div class="ecosystem-list">
+            <a class="eco-card" href="https://github.com/CAPHTECH/higher-graphen/tree/main/examples/skillmap" target="_blank" rel="noopener">
+              <div class="eco-card-head">
+                <h3>examples/skillmap</h3>
+                <span class="badge badge-teal" style="margin-bottom:0">CLI</span>
+              </div>
+              <p data-en="Adaptive Rust learning coach diagnosing weak prerequisites without blaming mastered skills, computing shortest time-to-goal, and packing non-redundant review bundles." data-ja="既習スキルを巻き添えにせず弱点を切り分け、目標までの最短所要時間と重複なし復習メニューを算出する適応学習 CLI。">Adaptive Rust learning coach diagnosing weak prerequisites without blaming mastered skills, computing shortest time-to-goal, and packing non-redundant review bundles.</p>
+            </a>
+
+            <a class="eco-card" href="https://github.com/CAPHTECH/higher-graphen/blob/main/crates/higher-graphen-reasoning/tests/nl_consistency_composition.rs" target="_blank" rel="noopener">
+              <div class="eco-card-head">
+                <h3>nl_consistency_composition</h3>
+                <span class="badge badge-teal" style="margin-bottom:0">v0.19</span>
+              </div>
+              <p data-en="End-to-end multi-document refund &amp; SLA verification composing ontology, argumentation, constraint, SAT (MUS/MCS), and deontic/AGM revision." data-ja="オントロジー・議論フレームワーク・制約充足・SAT（MUS/MCS）・義務論理/AGM 改訂の 5 モジュールを繋ぐ返金/SLA 仕様書整合性テスト。">End-to-end multi-document refund &amp; SLA verification composing ontology, argumentation, constraint, SAT (MUS/MCS), and deontic/AGM revision.</p>
+            </a>
+
+            <a class="eco-card" href="https://github.com/CAPHTECH/codegraphen" target="_blank" rel="noopener">
+              <div class="eco-card-head">
+                <h3>CAPHTECH/codegraphen</h3>
+                <span class="badge badge-slate" style="margin-bottom:0">Sister OSS</span>
+              </div>
+              <p data-en="Code knowledge graph &amp; architectural audit engine built on HigherGraphen with LSP precision, sheaf layer checks, and diff-impact analysis." data-ja="HigherGraphen を基盤に構築されたコード知識グラフ・アーキテクチャ監査エンジン。">Code knowledge graph &amp; architectural audit engine built on HigherGraphen with LSP precision, sheaf layer checks, and diff-impact analysis.</p>
+            </a>
+
+            <a class="eco-card" href="https://caphtech.github.io/xiryu/" target="_blank" rel="noopener">
+              <div class="eco-card-head">
+                <h3>CAPHTECH/xiryu</h3>
+                <span class="badge badge-slate" style="margin-bottom:0">Formal Oracle</span>
+              </div>
+              <p data-en="Formal verification oracle pairing cleanly with HigherGraphen evidence ledgers through stable JSON contracts and Unreviewed boundaries." data-ja="安定した JSON 契約と Unreviewed 境界で HigherGraphen の証拠台帳と疎結合に連携する形式検証オラクル。">Formal verification oracle pairing cleanly with HigherGraphen evidence ledgers through stable JSON contracts and Unreviewed boundaries.</p>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker" data-en="Quickstart" data-ja="導入ガイド">Quickstart</div>
+          <h2 data-en="Start using HigherGraphen in seconds" data-ja="すぐに使い始める">Start using HigherGraphen in seconds</h2>
+          <p class="section-desc" data-en="Add only the crate layer you need from crates.io, or run the included examples and CLI directly from the repository." data-ja="crates.io から必要なレイヤのクレートだけを追加するか、リポジトリ内のサンプル・CLI をそのまま実行できます。">Add only the crate layer you need from crates.io, or run the included examples and CLI directly from the repository.</p>
+        </div>
+
+        <div class="code-shell">
+          <div class="code-tabs">
+            <div class="tab-group" role="tablist">
+              <button type="button" class="tab-btn active" data-tab="tab-cargo">Cargo.toml</button>
+              <button type="button" class="tab-btn" data-tab="tab-skillmap">SkillMap Demo</button>
+              <button type="button" class="tab-btn" data-tab="tab-nl">NL Consistency</button>
+              <button type="button" class="tab-btn" data-tab="tab-cli">CLI</button>
+            </div>
+            <button type="button" class="copy-btn" id="copy-code-btn" data-en="Copy" data-ja="コピー">Copy</button>
+          </div>
+          <pre class="code-panel active" id="tab-cargo">[dependencies]
+higher-graphen-core = "0.19.0"
+higher-graphen-structure = "0.19.0"
+higher-graphen-evidence = "0.19.0"
+higher-graphen-reasoning = "0.19.0"</pre>
+          <pre class="code-panel" id="tab-skillmap">git clone https://github.com/CAPHTECH/higher-graphen.git
+cd higher-graphen
+cargo run -q -p skillmap-tutor -- map --goal async_borrows
+cargo run -q -p skillmap-tutor -- demo --goal async_borrows --minutes 25</pre>
+          <pre class="code-panel" id="tab-nl">use higher_graphen_reasoning::sat::{enumerate_mcs, extract_mus, CnfFormula, SatOptions};
+use higher_graphen_reasoning::constraint::{solve_difference_constraints, DifferenceSystem};
+use higher_graphen_reasoning::deontic::{check_deontic_norms, DeonticContext};
+
+// 1. Minimal unsatisfiable clause core (MUS) + Unreviewed repair options (MCS)
+let mus = extract_mus(&amp;formula, &amp;SatOptions::default())?;
+let mcs = enumerate_mcs(&amp;formula, &amp;SatOptions::default())?;
+
+// 2. Exact i64/i128 deadline/SLA difference constraints + negative-cycle witness
+let diff = solve_difference_constraints(&amp;difference_system)?;
+
+// 3. Deontic O/P/F conflicts with explicit version supersession
+let report = check_deontic_norms(&amp;norms, &amp;DeonticContext::default())?;</pre>
+          <pre class="code-panel" id="tab-cli">cargo install highergraphen-cli --locked
+highergraphen --version</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>© 2026 CAPH TECH Inc. · Licensed under Apache-2.0</div>
+      <div class="footer-links">
+        <a href="https://github.com/CAPHTECH/higher-graphen" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.19.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/CAPHTECH/higher-graphen/blob/main/RELEASE_NOTES.md" target="_blank" rel="noopener">Release Notes</a>
+        <a href="https://crates.io/crates/higher-graphen-reasoning" target="_blank" rel="noopener">crates.io</a>
+        <a href="https://docs.rs/higher-graphen-reasoning" target="_blank" rel="noopener">docs.rs</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
