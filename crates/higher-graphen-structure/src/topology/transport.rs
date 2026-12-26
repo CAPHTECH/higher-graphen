@@ -1,8 +1,18 @@
 //! Entropic optimal transport (log-domain stabilized Sinkhorn) and graph Wasserstein distance.
 //!
-//! Provides deterministic, overflow-safe Sinkhorn optimal transport over finite
-//! discrete distributions and shortest-path Wasserstein-1 distance over any
+//! Provides deterministic log-domain Sinkhorn optimal transport over finite
+//! discrete distributions and shortest-path entropic transport cost over any
 //! [`SpaceReader`].
+//!
+//! Note: [`SinkhornTransportReport::transport_cost`] and
+//! [`SpaceWassersteinReport::distance`] return the unregularized cost
+//! `⟨P_ε*, C⟩` of the entropic coupling. This is a **biased approximation** to
+//! exact Wasserstein-1 (e.g., on a uniform 2-point space with distance `d`,
+//! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), so exact metric axioms (identity of
+//! indiscernibles and triangle inequality) are **not** guaranteed for arbitrary
+//! `epsilon > 0`. Exactness is approached only as `epsilon -> 0` within `f64`
+//! precision. Non-finite intermediate or output values fail closed with a
+//! numeric-range error.
 
 use crate::space::{Incidence, IncidenceOrientation, SpaceReader, TraversalDirection};
 use higher_graphen_core::{CoreError, Id, Result};
@@ -101,7 +111,11 @@ impl SpaceWassersteinInput {
     }
 }
 
-/// Output report for Sinkhorn-regularized Wasserstein distance over a space.
+/// Output report for Sinkhorn-regularized entropic transport over a space.
+///
+/// `distance` equals `transport.transport_cost` (the unregularized cost of the
+/// entropic coupling), which is a biased approximation to exact Wasserstein-1
+/// and does not strictly satisfy metric axioms for arbitrary `epsilon > 0`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpaceWassersteinReport {
@@ -115,7 +129,7 @@ pub struct SpaceWassersteinReport {
     pub cost_matrix: Vec<Vec<f64>>,
     /// Entropic optimal transport solution.
     pub transport: SinkhornTransportReport,
-    /// Approximated Wasserstein-1 distance (`transport.transport_cost`).
+    /// Biased entropic approximation to Wasserstein-1 (`transport.transport_cost`).
     pub distance: f64,
 }
 
@@ -259,19 +273,33 @@ fn active_support(probs: &[f64]) -> (Vec<usize>, Vec<f64>) {
     (indices, log_probs)
 }
 
+fn ensure_finite_scalar(field: &str, value: f64) -> Result<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(bad_field(
+            field,
+            "numeric range overflow produced non-finite value",
+        ))
+    }
+}
+
 fn update_log_u(
     u_tilde: &mut [f64],
     v_tilde: &[f64],
     log_a: &[f64],
     scaled_cost: &[Vec<f64>],
     scratch: &mut [f64],
-) {
+) -> Result<()> {
     for (i, u_i) in u_tilde.iter_mut().enumerate() {
         for (j, slot) in scratch.iter_mut().enumerate() {
-            *slot = v_tilde[j] - scaled_cost[i][j];
+            *slot =
+                ensure_finite_scalar("transport.numeric_range", v_tilde[j] - scaled_cost[i][j])?;
         }
-        *u_i = log_a[i] - logsumexp(scratch);
+        let lse = ensure_finite_scalar("transport.numeric_range", logsumexp(scratch))?;
+        *u_i = ensure_finite_scalar("transport.numeric_range", log_a[i] - lse)?;
     }
+    Ok(())
 }
 
 fn update_log_v(
@@ -280,24 +308,34 @@ fn update_log_v(
     log_b: &[f64],
     scaled_cost: &[Vec<f64>],
     scratch: &mut [f64],
-) {
+) -> Result<()> {
     for (j, v_j) in v_tilde.iter_mut().enumerate() {
         for (i, slot) in scratch.iter_mut().enumerate() {
-            *slot = u_tilde[i] - scaled_cost[i][j];
+            *slot =
+                ensure_finite_scalar("transport.numeric_range", u_tilde[i] - scaled_cost[i][j])?;
         }
-        *v_j = log_b[j] - logsumexp(scratch);
+        let lse = ensure_finite_scalar("transport.numeric_range", logsumexp(scratch))?;
+        *v_j = ensure_finite_scalar("transport.numeric_range", log_b[j] - lse)?;
     }
+    Ok(())
 }
 
-fn center_potentials(u_tilde: &mut [f64], v_tilde: &mut [f64]) {
-    let sum: f64 = u_tilde.iter().copied().sum();
-    let shift = sum / (u_tilde.len() as f64);
+fn center_potentials(u_tilde: &mut [f64], v_tilde: &mut [f64]) -> Result<()> {
+    let mut min_u = f64::INFINITY;
+    let mut max_u = f64::NEG_INFINITY;
+    for &u_i in u_tilde.iter() {
+        min_u = min_u.min(u_i);
+        max_u = max_u.max(u_i);
+    }
+    // Halving before addition prevents overflow for finite extremes such as 1e308.
+    let shift = ensure_finite_scalar("transport.numeric_range", 0.5 * min_u + 0.5 * max_u)?;
     for u_i in u_tilde.iter_mut() {
-        *u_i -= shift;
+        *u_i = ensure_finite_scalar("transport.numeric_range", *u_i - shift)?;
     }
     for v_j in v_tilde.iter_mut() {
-        *v_j += shift;
+        *v_j = ensure_finite_scalar("transport.numeric_range", *v_j + shift)?;
     }
+    Ok(())
 }
 
 fn compute_marginal_error(
@@ -306,14 +344,18 @@ fn compute_marginal_error(
     scaled_cost: &[Vec<f64>],
     a: &[f64],
     b: &[f64],
-) -> f64 {
+) -> Result<f64> {
     let m = u_tilde.len();
     let n = v_tilde.len();
     let mut row_sums = vec![0.0f64; m];
     let mut col_sums = vec![0.0f64; n];
     for i in 0..m {
         for j in 0..n {
-            let p = (u_tilde[i] + v_tilde[j] - scaled_cost[i][j]).exp();
+            let log_p = ensure_finite_scalar(
+                "transport.numeric_range",
+                u_tilde[i] + v_tilde[j] - scaled_cost[i][j],
+            )?;
+            let p = ensure_finite_scalar("transport.numeric_range", log_p.exp())?;
             row_sums[i] += p;
             col_sums[j] += p;
         }
@@ -328,7 +370,7 @@ fn compute_marginal_error(
         .zip(b.iter())
         .map(|(s, target)| (s - target).abs())
         .sum();
-    row_err + col_err
+    ensure_finite_scalar("transport.numeric_range", row_err + col_err)
 }
 
 struct SinkhornSolution<'a> {
@@ -345,38 +387,48 @@ struct SinkhornSolution<'a> {
     converged: bool,
 }
 
-fn expand_sinkhorn_report(sol: SinkhornSolution<'_>) -> SinkhornTransportReport {
+fn expand_sinkhorn_report(sol: SinkhornSolution<'_>) -> Result<SinkhornTransportReport> {
     let mut coupling = vec![vec![0.0f64; sol.full_n]; sol.full_m];
     let mut dual_u = vec![0.0f64; sol.full_m];
     let mut dual_v = vec![0.0f64; sol.full_n];
     let mut transport_cost = 0.0f64;
     for (ai, &i) in sol.src_idx.iter().enumerate() {
-        dual_u[i] = sol.epsilon * sol.u_tilde[ai];
+        dual_u[i] = ensure_finite_scalar("transport.dual_u", sol.epsilon * sol.u_tilde[ai])?;
         for (bj, &j) in sol.tgt_idx.iter().enumerate() {
-            let p = (sol.u_tilde[ai] + sol.v_tilde[bj] - sol.cost_matrix[i][j] / sol.epsilon).exp();
+            let log_p = ensure_finite_scalar(
+                "transport.coupling",
+                sol.u_tilde[ai] + sol.v_tilde[bj] - sol.cost_matrix[i][j] / sol.epsilon,
+            )?;
+            let p = ensure_finite_scalar("transport.coupling", log_p.exp())?;
             coupling[i][j] = p;
-            transport_cost += p * sol.cost_matrix[i][j];
+            transport_cost = ensure_finite_scalar(
+                "transport.transport_cost",
+                transport_cost + p * sol.cost_matrix[i][j],
+            )?;
         }
     }
     for (bj, &j) in sol.tgt_idx.iter().enumerate() {
-        dual_v[j] = sol.epsilon * sol.v_tilde[bj];
+        dual_v[j] = ensure_finite_scalar("transport.dual_v", sol.epsilon * sol.v_tilde[bj])?;
     }
-    SinkhornTransportReport {
+    let marginal_error = ensure_finite_scalar("transport.marginal_error", sol.marginal_error)?;
+    Ok(SinkhornTransportReport {
         coupling,
         transport_cost,
-        marginal_error: sol.marginal_error,
+        marginal_error,
         iterations: sol.iterations,
         converged: sol.converged,
         dual_u,
         dual_v,
-    }
+    })
 }
 
 /// Computes log-domain stabilized Sinkhorn entropic optimal transport between two
 /// discrete non-negative weight vectors.
 ///
 /// Weights are validated to be non-empty, finite, non-negative, and strictly positive
-/// in total mass, then normalized to probability distributions.
+/// in total mass, then normalized to probability distributions. Note that the returned
+/// `transport_cost` is the unregularized cost `⟨P_ε*, C⟩` of the entropic coupling,
+/// which carries positive self-transport bias for `epsilon > 0`.
 pub fn sinkhorn_transport(
     source: &[f64],
     target: &[f64],
@@ -416,23 +468,23 @@ pub fn sinkhorn_transport(
             &log_a,
             &scaled_cost,
             &mut row_scratch,
-        );
+        )?;
         update_log_v(
             &mut v_tilde,
             &u_tilde,
             &log_b,
             &scaled_cost,
             &mut col_scratch,
-        );
-        center_potentials(&mut u_tilde, &mut v_tilde);
-        marginal_error = compute_marginal_error(&u_tilde, &v_tilde, &scaled_cost, &a_act, &b_act);
+        )?;
+        center_potentials(&mut u_tilde, &mut v_tilde)?;
+        marginal_error = compute_marginal_error(&u_tilde, &v_tilde, &scaled_cost, &a_act, &b_act)?;
         iterations = iter;
         if marginal_error <= tolerance {
             converged = true;
             break;
         }
     }
-    Ok(expand_sinkhorn_report(SinkhornSolution {
+    expand_sinkhorn_report(SinkhornSolution {
         full_m: a.len(),
         full_n: b.len(),
         src_idx: &src_idx,
@@ -444,7 +496,7 @@ pub fn sinkhorn_transport(
         marginal_error,
         iterations,
         converged,
-    }))
+    })
 }
 
 fn validate_space_weights(
@@ -617,8 +669,14 @@ fn build_ground_cost_matrix(
     Ok(cost_matrix)
 }
 
-/// Computes Sinkhorn-regularized Wasserstein-1 distance between two weighted cell
-/// distributions over a [`SpaceReader`] using shortest-path ground distances.
+/// Computes a Sinkhorn-regularized entropic approximation to Wasserstein-1 distance
+/// between two weighted cell distributions over a [`SpaceReader`] using shortest-path
+/// ground distances.
+///
+/// The returned `distance` is the unregularized cost `⟨P_ε*, C⟩` of the entropic
+/// coupling and therefore carries entropic bias for `epsilon > 0`; it is not
+/// guaranteed to satisfy strict metric axioms unless `epsilon` is small relative
+/// to the ground distances.
 pub fn space_wasserstein_distance<R: SpaceReader + ?Sized>(
     reader: &R,
     input: &SpaceWassersteinInput,

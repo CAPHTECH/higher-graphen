@@ -110,10 +110,12 @@ fn sinkhorn_stabilizes_extreme_small_epsilon_without_nan() {
     let a = [0.5, 0.5];
     let b = [0.2, 0.8];
     let cost = vec![vec![0.0, 10.0], vec![10.0, 0.0]];
-    // cost / epsilon = 1000 underflows exp(-1000) in f64; verify no NaN or Inf.
+    // cost / epsilon = 1000 underflows exp(-1000) in f64; verify no NaN/Inf and
+    // confirm mass stays on the diagonal (non-zero marginal error, near-zero cost).
     let extreme = sinkhorn_transport(&a, &b, &cost, 0.01, 500, 1e-8).unwrap();
-    assert!(extreme.transport_cost.is_finite());
-    assert!(extreme.marginal_error.is_finite());
+    assert!(!extreme.converged);
+    assert!(extreme.marginal_error > 0.5);
+    assert!(extreme.transport_cost.is_finite() && extreme.transport_cost < 1e-6);
     assert!(extreme.dual_u.iter().all(|v| v.is_finite()));
     assert!(extreme.dual_v.iter().all(|v| v.is_finite()));
     assert!(extreme
@@ -134,7 +136,7 @@ fn sinkhorn_stabilizes_extreme_small_epsilon_without_nan() {
 }
 
 #[test]
-fn space_wasserstein_satisfies_metric_axioms_and_matches_line_distance() {
+fn space_wasserstein_approximates_line_metric_within_entropic_tolerance() {
     let store = line_store(5);
     let sp = id("space:line");
     let mu = dist(&[("v0", 0.5), ("v1", 0.5)]);
@@ -295,4 +297,107 @@ fn space_wasserstein_uses_weighted_shortest_paths_and_rejects_bad_weights() {
     let missing_space =
         SpaceWassersteinInput::new(id("space:none"), dist(&[("a", 1.0)]), dist(&[("c", 1.0)]));
     assert!(space_wasserstein_distance(&store, &missing_space).is_err());
+
+    let neg_w = SpaceWassersteinInput::new(sp.clone(), dist(&[("a", -1.0)]), dist(&[("c", 1.0)]));
+    assert!(space_wasserstein_distance(&store, &neg_w).is_err());
+    let nan_w =
+        SpaceWassersteinInput::new(sp.clone(), dist(&[("a", f64::NAN)]), dist(&[("c", 1.0)]));
+    assert!(space_wasserstein_distance(&store, &nan_w).is_err());
+
+    store
+        .insert_incidence(
+            Incidence::new(
+                id("e_neg"),
+                sp.clone(),
+                id("a"),
+                id("b"),
+                "bad",
+                IncidenceOrientation::Undirected,
+            )
+            .with_weight(-2.0),
+        )
+        .unwrap();
+    let bad_edge = SpaceWassersteinInput::new(sp, dist(&[("a", 1.0)]), dist(&[("b", 1.0)]));
+    assert!(space_wasserstein_distance(&store, &bad_edge).is_err());
+}
+
+#[test]
+fn sinkhorn_handles_h7_numeric_extremes_and_reports_entropic_self_bias() {
+    // H7 trigger 1: at 1e308 with eps=1.0, IEEE-754 loses ln(2) ULP precision and
+    // must fail closed with a numeric-range error rather than returning NaN/Inf.
+    let big = sinkhorn_transport(
+        &[0.5, 0.5],
+        &[1.0],
+        &[vec![1e308], vec![1e308]],
+        1.0,
+        50,
+        1e-9,
+    );
+    assert!(big.is_err());
+
+    // H7 trigger 2: epsilon = f64::MAX overflows physical dual potentials to -inf.
+    let inf_dual = sinkhorn_transport(
+        &[0.5, 0.5],
+        &[0.5, 0.5],
+        &[vec![0.0, 0.0], vec![0.0, 0.0]],
+        f64::MAX,
+        50,
+        1e-9,
+    );
+    assert!(inf_dual.is_err());
+
+    // M3: exact entropic self-transport bias d / (1 + exp(d / eps)) on 2-point uniform space.
+    let d = 0.05;
+    let eps = 0.05;
+    let bias_rep = sinkhorn_transport(
+        &[0.5, 0.5],
+        &[0.5, 0.5],
+        &[vec![0.0, d], vec![d, 0.0]],
+        eps,
+        200,
+        1e-12,
+    )
+    .unwrap();
+    let expected_bias = d / (1.0 + (d / eps).exp());
+    assert!((bias_rep.transport_cost - expected_bias).abs() < 1e-12);
+}
+
+#[test]
+fn space_wasserstein_respects_direction_and_relation_filters() {
+    let mut store = InMemorySpaceStore::new();
+    let sp = id("space:dir");
+    store.create_space(Space::new(sp.clone(), "dir")).unwrap();
+    for v in ["a", "b"] {
+        store
+            .insert_cell(Cell::new(id(v), sp.clone(), 0, "node"))
+            .unwrap();
+    }
+    store
+        .insert_incidence(
+            Incidence::new(
+                id("e_call"),
+                sp.clone(),
+                id("a"),
+                id("b"),
+                "calls",
+                IncidenceOrientation::Directed,
+            )
+            .with_weight(2.5),
+        )
+        .unwrap();
+    let fwd = SpaceWassersteinInput::new(sp.clone(), dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
+        .in_direction(TraversalDirection::Outgoing)
+        .with_relation_types(["calls".to_owned()]);
+    let rep = space_wasserstein_distance(&store, &fwd).unwrap();
+    assert!((rep.distance - 2.5).abs() < 1e-6);
+
+    let rev = SpaceWassersteinInput::new(sp.clone(), dist(&[("b", 1.0)]), dist(&[("a", 1.0)]))
+        .in_direction(TraversalDirection::Outgoing)
+        .with_relation_types(["calls".to_owned()]);
+    assert!(space_wasserstein_distance(&store, &rev).is_err());
+
+    let filtered = SpaceWassersteinInput::new(sp, dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
+        .in_direction(TraversalDirection::Outgoing)
+        .with_relation_types(["other".to_owned()]);
+    assert!(space_wasserstein_distance(&store, &filtered).is_err());
 }

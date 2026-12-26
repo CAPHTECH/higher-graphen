@@ -340,4 +340,126 @@ fn forman_rejects_duplicates_and_bad_faces() {
         vec![],
     );
     assert!(forman_ricci_curvature(&bad_len).is_err());
+
+    // M1: duplicate face_id, < 3 edges, and unclosed boundary (B_1 * B_2 != 0).
+    let tri_edges = vec![edge("e01", 0, 1), edge("e12", 1, 2), edge("e20", 2, 0)];
+    let tri_cells = vec![id("v0"), id("v1"), id("v2")];
+    let single_edge_face = FormanRicciInput::new(
+        tri_cells.clone(),
+        tri_edges.clone(),
+        vec![OrientedFace {
+            face_id: id("f1"),
+            boundary_edges: vec![(0, 1)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&single_edge_face).is_err());
+
+    let unclosed = FormanRicciInput::new(
+        tri_cells.clone(),
+        tri_edges.clone(),
+        vec![OrientedFace {
+            face_id: id("f_open"),
+            boundary_edges: vec![(0, 1), (1, 1), (2, -1)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&unclosed).is_err());
+
+    let dup_face_id = FormanRicciInput::new(
+        tri_cells,
+        tri_edges,
+        vec![
+            OrientedFace {
+                face_id: id("f_dup"),
+                boundary_edges: vec![(0, 1), (1, 1), (2, 1)],
+            },
+            OrientedFace {
+                face_id: id("f_dup"),
+                boundary_edges: vec![(0, -1), (2, -1), (1, -1)],
+            },
+        ],
+    );
+    assert!(forman_ricci_curvature(&dup_face_id).is_err());
+}
+
+#[test]
+fn forman_extreme_edge_weights_avoid_overflow_and_underflow() {
+    let cells = vec![id("a"), id("b"), id("c")];
+    let edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
+    for scale in [1e200, 1e-200] {
+        let input = FormanRicciInput::new(cells.clone(), edges.clone(), vec![]).with_weights(
+            vec![1.0, 1.0, 1.0],
+            vec![scale, scale],
+            vec![],
+        );
+        let rep = forman_ricci_curvature(&input).unwrap();
+        for &k in rep.edge_curvatures.values() {
+            assert!((k - 1.0).abs() < 1e-12, "scale={scale}, got {k}");
+        }
+        assert!((rep.mean_curvature - 1.0).abs() < 1e-12);
+        assert!(rep.vertex_curvatures.values().all(|v| v.is_finite()));
+    }
+    let tri_edges = vec![edge("e01", 0, 1), edge("e12", 1, 2), edge("e20", 2, 0)];
+    let tri_faces = vec![OrientedFace {
+        face_id: id("f"),
+        boundary_edges: vec![(0, 1), (1, 1), (2, 1)],
+    }];
+    let scaled_tri = FormanRicciInput::new(cells, tri_edges, tri_faces).with_weights(
+        vec![1.0, 1.0, 1.0],
+        vec![1e200, 1e200, 1e200],
+        vec![1e200],
+    );
+    let rep = forman_ricci_curvature(&scaled_tri).unwrap();
+    assert!(rep.edge_curvatures.values().all(|v| v.is_finite()));
+}
+
+#[test]
+fn ollivier_projection_handles_directed_parallel_and_self_loops() {
+    let mut store = InMemorySpaceStore::new();
+    let sp = id("space:proj");
+    store.create_space(Space::new(sp.clone(), "proj")).unwrap();
+    for v in ["a", "b", "c"] {
+        store
+            .insert_cell(Cell::new(id(v), sp.clone(), 0, "node"))
+            .unwrap();
+    }
+    // Directed edges + parallel edges (min weight & id tie-break) + self-loop.
+    for (eid, u, v, w, orient) in [
+        ("loop", "a", "a", 1.0, IncidenceOrientation::Undirected),
+        ("ab_heavy", "a", "b", 5.0, IncidenceOrientation::Directed),
+        ("ab_z", "b", "a", 1.0, IncidenceOrientation::Directed),
+        ("ab_a", "a", "b", 1.0, IncidenceOrientation::Directed),
+        ("bc", "b", "c", 1.0, IncidenceOrientation::Directed),
+        ("ca", "c", "a", 1.0, IncidenceOrientation::Directed),
+    ] {
+        store
+            .insert_incidence(
+                Incidence::new(id(eid), sp.clone(), id(u), id(v), "rel", orient).with_weight(w),
+            )
+            .unwrap();
+    }
+    let rep =
+        ollivier_ricci_curvature(&store, &OllivierRicciInput::new(sp).with_alpha(0.0)).unwrap();
+    assert_eq!(rep.edge_curvatures.len(), 3);
+    assert!(!rep.edge_curvatures.contains_key(&id("loop")));
+    assert!(rep.edge_curvatures.contains_key(&id("ab_a")));
+    assert!(!rep.edge_curvatures.contains_key(&id("ab_z")));
+    assert!(!rep.edge_curvatures.contains_key(&id("ab_heavy")));
+    for &k in rep.edge_curvatures.values() {
+        assert!((k - 0.5).abs() < 1e-2, "triangle curvature got {k}");
+    }
+}
+
+#[test]
+fn forman_witness_cutoff_excludes_zero_curvature_edges() {
+    let cells = vec![id("a"), id("b"), id("c")];
+    let edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
+    let rep = forman_ricci_curvature(&FormanRicciInput::new(cells, edges, vec![])).unwrap();
+    // Each edge on P3 has F = 2 - 1 = 1.0 (> DEFAULT_WITNESS_TOLERANCE); add star with F = 0.0.
+    assert!((rep.edge_curvatures[&id("ab")] - 1.0).abs() < 1e-12);
+    let star_cells = vec![id("r"), id("x"), id("y"), id("z")];
+    let star_edges = vec![edge("rx", 0, 1), edge("ry", 0, 2), edge("rz", 0, 3)];
+    let star =
+        forman_ricci_curvature(&FormanRicciInput::new(star_cells, star_edges, vec![])).unwrap();
+    assert!(star.negative_bottlenecks.is_empty());
+    assert!(star.positive_cores.is_empty());
 }
