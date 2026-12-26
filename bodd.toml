@@ -1,0 +1,42 @@
+# Boundary-Driven Development (BoDD) manifest for Issues #18-#22.
+# Persistent boundaries are read-only during Phase B; volatile impl_*.rs files
+# are resettable via reset_impl.sh and regenerated from scratch in Phase B.
+
+lang = "rust"
+
+[boundary]
+spec_paths = [
+  "crates/higher-graphen-reasoning/src/argumentation/mod.rs",
+  "crates/higher-graphen-reasoning/src/argumentation/spec.rs",
+  "crates/higher-graphen-reasoning/src/argumentation/conformance.rs",
+  "crates/higher-graphen-reasoning/src/sat/mod.rs",
+  "crates/higher-graphen-reasoning/src/sat/spec.rs",
+  "crates/higher-graphen-reasoning/src/sat/conformance.rs",
+  "crates/higher-graphen-reasoning/src/constraint/mod.rs",
+  "crates/higher-graphen-reasoning/src/constraint/spec.rs",
+  "crates/higher-graphen-reasoning/src/constraint/conformance.rs",
+  "crates/higher-graphen-reasoning/src/ontology/mod.rs",
+  "crates/higher-graphen-reasoning/src/ontology/spec.rs",
+  "crates/higher-graphen-reasoning/src/ontology/conformance.rs",
+  "crates/higher-graphen-reasoning/src/deontic/mod.rs",
+  "crates/higher-graphen-reasoning/src/deontic/spec.rs",
+  "crates/higher-graphen-reasoning/src/deontic/conformance.rs",
+  "crates/higher-graphen-reasoning/tests/*_conformance.rs",
+]
+
+[volatile]
+impl_paths = [
+  "crates/higher-graphen-reasoning/src/argumentation/impl_*.rs",
+  "crates/higher-graphen-reasoning/src/sat/impl_*.rs",
+  "crates/higher-graphen-reasoning/src/constraint/impl_*.rs",
+  "crates/higher-graphen-reasoning/src/ontology/impl_*.rs",
+  "crates/higher-graphen-reasoning/src/deontic/impl_*.rs",
+]
+
+[commands]
+lint = "cargo clippy -p higher-graphen-reasoning --all-targets --locked -- -D warnings && python3 scripts/check-static-limits.py"
+test = "cargo test -p higher-graphen-reasoning --all-targets --locked"
+
+[gates]
+codegraph_scope = "slice"
+skip_codegraph = false
