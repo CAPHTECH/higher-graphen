@@ -1,0 +1,51 @@
+# Formal safety model for HigherGraphen v0.16.0:
+# 1. Three-state watermark freshness (Fresh / ContextChanged / Stale) fails closed.
+# 2. Functorial drift commutativity emits Unreviewed obstructions on asymmetric edits.
+# 3. Priority-aware materialized reachability satisfies has_priority -> reachable.
+
+mode induction
+steps 3
+
+var req_ok
+var ctx_ok
+var proof_granted
+var src_changed
+var tgt_changed
+var drift_obs
+var drift_accepted
+var edge_def
+var edge_pos
+var reachable
+var has_priority
+
+init not req_ok and not ctx_ok and not proof_granted
+init not src_changed and not tgt_changed and not drift_obs and not drift_accepted
+init not edge_def and not edge_pos and not reachable and not has_priority
+
+# 1. Three-state freshness: proof granted only when BOTH required and context-hint match.
+action mark_fresh: not req_ok and not ctx_ok => next.req_ok and next.ctx_ok and next.proof_granted
+action ctx_drift: ctx_ok => not next.ctx_ok and not next.proof_granted
+action req_stale: req_ok => not next.req_ok and not next.proof_granted
+
+# 2. Functorial drift: asymmetric change emits Unreviewed obstruction; symmetric clears it.
+action edit_src_only: not src_changed and not tgt_changed and not drift_accepted => next.src_changed and next.drift_obs
+action edit_tgt_only: not src_changed and not tgt_changed and not drift_accepted => next.tgt_changed and next.drift_obs
+action align_both: drift_obs => next.src_changed and next.tgt_changed and not next.drift_obs
+
+# 3. Priority-aware materialized reachability.
+action add_def_edge: not edge_def => next.edge_def and next.reachable and next.has_priority
+action add_pos_edge: not edge_pos => next.edge_pos and next.reachable
+action del_def_edge: edge_def => not next.edge_def and not next.has_priority and (next.reachable <-> edge_pos)
+action del_pos_edge: edge_pos => not next.edge_pos and (next.reachable <-> edge_def)
+
+# Invariant 1: Proof tier never granted on ContextChanged or Stale.
+invariant proof_granted -> (req_ok and ctx_ok)
+
+# Invariant 2: Functorial drift obstructions are never auto-accepted and track asymmetry.
+invariant drift_obs -> not drift_accepted
+invariant ((src_changed and not tgt_changed) or (tgt_changed and not src_changed)) -> drift_obs
+
+# Invariant 3: Priority flag strictly implies reachability and matches definite edge presence.
+invariant has_priority -> reachable
+invariant has_priority <-> edge_def
+invariant reachable <-> (edge_def or edge_pos)

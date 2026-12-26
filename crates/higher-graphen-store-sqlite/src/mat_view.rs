@@ -22,14 +22,23 @@ pub struct MaterializedReachSpec {
     /// Relation types traversed by this view; empty means all relation types.
     #[serde(default)]
     pub relation_types: Vec<String>,
+    /// Relation types considered high-priority/definite for `has_priority` tracking; empty treats all traversed edges as priority.
+    #[serde(default)]
+    pub priority_relation_types: Vec<String>,
     /// When set, only source cells carrying this context populate rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_context_id: Option<Id>,
+    /// When non-empty, only source cells whose `cell_type` matches an entry populate rows.
+    #[serde(default)]
+    pub source_cell_types: Vec<String>,
     /// Target cells carrying any of these contexts are excluded from rows.
     #[serde(default)]
     pub exclude_target_contexts: Vec<Id>,
     /// Maximum hop depth maintained for shortest-path reachability (`>= 1`).
     pub max_depth: usize,
+    /// Optional cap on visited nodes per source cell during bounded BFS (`>= 1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_visited_per_source: Option<usize>,
 }
 
 impl MaterializedReachSpec {
@@ -40,9 +49,12 @@ impl MaterializedReachSpec {
             view_id: view_id.into(),
             space_id,
             relation_types: Vec::new(),
+            priority_relation_types: Vec::new(),
             source_context_id: None,
+            source_cell_types: Vec::new(),
             exclude_target_contexts: Vec::new(),
             max_depth,
+            max_visited_per_source: None,
         }
     }
 
@@ -53,10 +65,24 @@ impl MaterializedReachSpec {
         self
     }
 
+    /// Marks the specified relation types as priority/definite for `has_priority` tracking.
+    #[must_use]
+    pub fn with_priority_relation_types(mut self, priority_relation_types: Vec<String>) -> Self {
+        self.priority_relation_types = priority_relation_types;
+        self
+    }
+
     /// Restricts materialized source rows to cells carrying `context_id`.
     #[must_use]
     pub fn with_source_context(mut self, context_id: Id) -> Self {
         self.source_context_id = Some(context_id);
+        self
+    }
+
+    /// Restricts materialized source rows to cells matching one of `cell_types`.
+    #[must_use]
+    pub fn with_source_cell_types(mut self, cell_types: Vec<String>) -> Self {
+        self.source_cell_types = cell_types;
         self
     }
 
@@ -67,56 +93,89 @@ impl MaterializedReachSpec {
         self
     }
 
+    /// Sets an upper bound on visited nodes per source cell during BFS (`>= 1`).
+    #[must_use]
+    pub fn with_max_visited_per_source(mut self, cap: usize) -> Self {
+        self.max_visited_per_source = Some(cap);
+        self
+    }
+
     /// Validates and canonicalizes this view specification.
     pub fn normalized(&self) -> Result<Self> {
         let view_id = normalize_required("view_id", self.view_id.clone())?;
         if self.max_depth == 0 {
             return Err(malformed("max_depth", "must be at least 1"));
         }
-        let mut rels: BTreeSet<String> = BTreeSet::new();
-        for raw in &self.relation_types {
-            rels.insert(normalize_required("relation_types", raw.clone())?);
+        if self.max_visited_per_source == Some(0) {
+            return Err(malformed("max_visited_per_source", "must be at least 1"));
         }
+        let relation_types = normalize_string_set("relation_types", &self.relation_types)?;
+        let priority_relation_types =
+            normalize_string_set("priority_relation_types", &self.priority_relation_types)?;
+        let source_cell_types = normalize_string_set("source_cell_types", &self.source_cell_types)?;
         let mut excluded = unique_ids(self.exclude_target_contexts.clone());
         excluded.sort();
         Ok(Self {
             view_id,
             space_id: self.space_id.clone(),
-            relation_types: rels.into_iter().collect(),
+            relation_types,
+            priority_relation_types,
             source_context_id: self.source_context_id.clone(),
+            source_cell_types,
             exclude_target_contexts: excluded,
             max_depth: self.max_depth,
+            max_visited_per_source: self.max_visited_per_source,
         })
     }
+}
+
+fn normalize_string_set(field: &str, values: &[String]) -> Result<Vec<String>> {
+    let mut set = BTreeSet::new();
+    for raw in values {
+        set.insert(normalize_required(field, raw.clone())?);
+    }
+    Ok(set.into_iter().collect())
 }
 
 pub(crate) fn register_view(conn: &Connection, spec: &MaterializedReachSpec) -> Result<usize> {
     let sp_pk = require_space_pk(conn, &spec.space_id)?;
     let norm = spec.normalized()?;
     let rels_json = to_json("register_view.relation_types", &norm.relation_types)?;
+    let prio_json = to_json(
+        "register_view.priority_relation_types",
+        &norm.priority_relation_types,
+    )?;
+    let src_types_json = to_json("register_view.source_cell_types", &norm.source_cell_types)?;
     let excl_json = to_json(
         "register_view.exclude_target_contexts",
         &norm.exclude_target_contexts,
     )?;
     conn.prepare_cached(
         "INSERT INTO hg_mat_views (
-            space_pk, view_id, relation_types_json, source_context_id,
-            exclude_target_contexts_json, max_depth
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            space_pk, view_id, relation_types_json, priority_relation_types_json,
+            source_context_id, source_cell_types_json, exclude_target_contexts_json,
+            max_depth, max_visited_per_source
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(space_pk, view_id) DO UPDATE SET
             relation_types_json = excluded.relation_types_json,
+            priority_relation_types_json = excluded.priority_relation_types_json,
             source_context_id = excluded.source_context_id,
+            source_cell_types_json = excluded.source_cell_types_json,
             exclude_target_contexts_json = excluded.exclude_target_contexts_json,
-            max_depth = excluded.max_depth",
+            max_depth = excluded.max_depth,
+            max_visited_per_source = excluded.max_visited_per_source",
     )
     .map_err(|err| sql_err("register_view.prepare", err))?
     .execute(params![
         sp_pk,
         norm.view_id,
         rels_json,
+        prio_json,
         norm.source_context_id.as_ref().map(Id::as_str),
+        src_types_json,
         excl_json,
         norm.max_depth as i64,
+        norm.max_visited_per_source.map(|v| v as i64),
     ])
     .map_err(|err| sql_err("register_view.exec", err))?;
     rebuild_view_rows(conn, sp_pk, &norm)
@@ -146,16 +205,16 @@ pub(crate) fn list_views(conn: &Connection, space_id: &Id) -> Result<Vec<Materia
     list_views_by_space_pk(conn, space_id, sp_pk)
 }
 
+const VIEW_SELECT: &str = "SELECT view_id, relation_types_json, priority_relation_types_json, source_context_id, source_cell_types_json, exclude_target_contexts_json, max_depth, max_visited_per_source FROM hg_mat_views";
+
 pub(crate) fn list_views_by_space_pk(
     conn: &Connection,
     space_id: &Id,
     sp_pk: i64,
 ) -> Result<Vec<MaterializedReachSpec>> {
+    let sql = format!("{VIEW_SELECT} WHERE space_pk = ?1 ORDER BY view_id");
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT view_id, relation_types_json, source_context_id, exclude_target_contexts_json, max_depth
-             FROM hg_mat_views WHERE space_pk = ?1 ORDER BY view_id",
-        )
+        .prepare_cached(&sql)
         .map_err(|err| sql_err("list_views.prepare", err))?;
     let mut rows = stmt
         .query(params![sp_pk])
@@ -173,11 +232,9 @@ fn get_view(
     space_id: &Id,
     view_id: &str,
 ) -> Result<Option<MaterializedReachSpec>> {
+    let sql = format!("{VIEW_SELECT} WHERE space_pk = ?1 AND view_id = ?2");
     let mut stmt = conn
-        .prepare_cached(
-            "SELECT view_id, relation_types_json, source_context_id, exclude_target_contexts_json, max_depth
-             FROM hg_mat_views WHERE space_pk = ?1 AND view_id = ?2",
-        )
+        .prepare_cached(&sql)
         .map_err(|err| sql_err("get_view.prepare", err))?;
     let mut rows = stmt
         .query(params![sp_pk, view_id])
@@ -191,19 +248,22 @@ fn get_view(
 fn decode_view_row(space_id: &Id, row: &rusqlite::Row<'_>) -> Result<MaterializedReachSpec> {
     let view_id: String = row.get(0).map_err(|err| sql_err("view.id", err))?;
     let rels_json: String = row.get(1).map_err(|err| sql_err("view.rels", err))?;
-    let src_ctx_raw: Option<String> = row.get(2).map_err(|err| sql_err("view.src_ctx", err))?;
-    let excl_json: String = row.get(3).map_err(|err| sql_err("view.excl", err))?;
-    let max_depth: i64 = row.get(4).map_err(|err| sql_err("view.depth", err))?;
-    let relation_types: Vec<String> = from_json("decode_view.rels", &rels_json)?;
-    let exclude_target_contexts: Vec<Id> = from_json("decode_view.excl", &excl_json)?;
-    let source_context_id = src_ctx_raw.map(Id::new).transpose()?;
+    let prio_json: String = row.get(2).map_err(|err| sql_err("view.prio", err))?;
+    let src_ctx_raw: Option<String> = row.get(3).map_err(|err| sql_err("view.src_ctx", err))?;
+    let src_types_json: String = row.get(4).map_err(|err| sql_err("view.src_types", err))?;
+    let excl_json: String = row.get(5).map_err(|err| sql_err("view.excl", err))?;
+    let max_depth: i64 = row.get(6).map_err(|err| sql_err("view.depth", err))?;
+    let max_visited: Option<i64> = row.get(7).map_err(|err| sql_err("view.cap", err))?;
     Ok(MaterializedReachSpec {
         view_id,
         space_id: space_id.clone(),
-        relation_types,
-        source_context_id,
-        exclude_target_contexts,
+        relation_types: from_json("decode_view.rels", &rels_json)?,
+        priority_relation_types: from_json("decode_view.prio", &prio_json)?,
+        source_context_id: src_ctx_raw.map(Id::new).transpose()?,
+        source_cell_types: from_json("decode_view.src_types", &src_types_json)?,
+        exclude_target_contexts: from_json("decode_view.excl", &excl_json)?,
         max_depth: max_depth.max(1) as usize,
+        max_visited_per_source: max_visited.map(|v| v.max(1) as usize),
     })
 }
 
@@ -291,6 +351,77 @@ pub(crate) fn list_reach_targets(
         out.insert(Id::new(
             item.map_err(|err| sql_err("list_reach_targets.row", err))?,
         )?);
+    }
+    Ok(out)
+}
+
+pub(crate) fn query_reach_from_with_priority(
+    conn: &Connection,
+    space_id: &Id,
+    view_id: &str,
+    source_cell_id: &Id,
+) -> Result<Vec<(Id, usize, bool)>> {
+    let vid = normalize_required("view_id", view_id.to_owned())?;
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(Vec::new());
+    };
+    let Some(src_pk) = cell_pk_opt(conn, source_cell_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT c.cell_id, r.min_hops, r.has_priority
+             FROM hg_mat_reach r
+             JOIN hg_cells c ON c.cell_pk = r.target_pk
+             WHERE r.space_pk = ?1 AND r.view_id = ?2 AND r.source_pk = ?3
+             ORDER BY c.cell_id",
+        )
+        .map_err(|err| sql_err("query_reach_from_prio.prepare", err))?;
+    collect_id_hops_prio(&mut stmt, params![sp_pk, vid, src_pk])
+}
+
+pub(crate) fn query_reach_to_with_priority(
+    conn: &Connection,
+    space_id: &Id,
+    view_id: &str,
+    target_cell_id: &Id,
+) -> Result<Vec<(Id, usize, bool)>> {
+    let vid = normalize_required("view_id", view_id.to_owned())?;
+    let Some(sp_pk) = space_pk_opt(conn, space_id)? else {
+        return Ok(Vec::new());
+    };
+    let Some(tgt_pk) = cell_pk_opt(conn, target_cell_id)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT c.cell_id, r.min_hops, r.has_priority
+             FROM hg_mat_reach r
+             JOIN hg_cells c ON c.cell_pk = r.source_pk
+             WHERE r.space_pk = ?1 AND r.view_id = ?2 AND r.target_pk = ?3
+             ORDER BY c.cell_id",
+        )
+        .map_err(|err| sql_err("query_reach_to_prio.prepare", err))?;
+    collect_id_hops_prio(&mut stmt, params![sp_pk, vid, tgt_pk])
+}
+
+fn collect_id_hops_prio(
+    stmt: &mut rusqlite::CachedStatement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Vec<(Id, usize, bool)>> {
+    let rows = stmt
+        .query_map(params, |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|err| sql_err("collect_id_hops_prio.query", err))?;
+    let mut out = Vec::new();
+    for item in rows {
+        let (raw_id, hops, prio) = item.map_err(|err| sql_err("collect_id_hops_prio.row", err))?;
+        out.push((Id::new(raw_id)?, hops.max(0) as usize, prio != 0));
     }
     Ok(out)
 }

@@ -1,13 +1,13 @@
 //! SQLite DDL schema initialization, WAL retry, and pragmas for `higher-graphen-store-sqlite`.
 
 use crate::codec::sql_err;
-use crate::schema_migrate::migrate_to_v3;
+use crate::schema_migrate::{migrate_to_v3, migrate_to_v5};
 use higher_graphen_core::Result;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use std::time::Duration;
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
-pub const SQLITE_SCHEMA_VERSION: &str = "4";
+pub const SQLITE_SCHEMA_VERSION: &str = "5";
 
 const CONNECTION_PRAGMAS_SQL: &str = "
 PRAGMA busy_timeout = 15000;
@@ -163,9 +163,12 @@ CREATE TABLE IF NOT EXISTS hg_mat_views (
     space_pk INTEGER NOT NULL,
     view_id TEXT NOT NULL,
     relation_types_json TEXT NOT NULL DEFAULT '[]',
+    priority_relation_types_json TEXT NOT NULL DEFAULT '[]',
     source_context_id TEXT,
+    source_cell_types_json TEXT NOT NULL DEFAULT '[]',
     exclude_target_contexts_json TEXT NOT NULL DEFAULT '[]',
     max_depth INTEGER NOT NULL,
+    max_visited_per_source INTEGER,
     PRIMARY KEY (space_pk, view_id)
 );
 
@@ -175,10 +178,23 @@ CREATE TABLE IF NOT EXISTS hg_mat_reach (
     source_pk INTEGER NOT NULL,
     target_pk INTEGER NOT NULL,
     min_hops INTEGER NOT NULL,
+    has_priority INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (space_pk, view_id, source_pk, target_pk)
 );
 CREATE INDEX IF NOT EXISTS idx_hg_mat_reach_target
     ON hg_mat_reach(space_pk, view_id, target_pk, source_pk);
+
+CREATE TABLE IF NOT EXISTS hg_morphisms (
+    morphism_id TEXT PRIMARY KEY,
+    source_space_id TEXT NOT NULL,
+    target_space_id TEXT NOT NULL,
+    morphism_type TEXT NOT NULL,
+    morphism_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hg_morphisms_source
+    ON hg_morphisms(source_space_id, morphism_id);
+CREATE INDEX IF NOT EXISTS idx_hg_morphisms_target
+    ON hg_morphisms(target_space_id, morphism_id);
 ";
 
 const WAL_RETRY_ATTEMPTS: usize = 30;
@@ -200,6 +216,7 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
         return Ok(());
     }
     migrate_to_v3(&tx)?;
+    migrate_to_v5(&tx)?;
     tx.execute(
         "INSERT INTO hg_meta (key, value) VALUES ('hg_sqlite_schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",

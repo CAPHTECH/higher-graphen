@@ -16,6 +16,7 @@ pub mod slicing;
 pub mod spectral;
 pub mod structural;
 pub mod subgraph;
+pub mod subgraph_extract;
 pub mod traversal;
 pub mod zset;
 
@@ -39,6 +40,7 @@ pub use slicing::*;
 pub use spectral::*;
 pub use structural::*;
 pub use subgraph::*;
+pub use subgraph_extract::*;
 pub use traversal::*;
 pub use zset::*;
 
