@@ -19,6 +19,7 @@ pub mod structural;
 pub mod subgraph;
 pub mod subgraph_extract;
 pub mod traversal;
+pub mod tropical;
 pub mod zset;
 
 use higher_graphen_core::{CoreError, Id, Provenance, Result};
@@ -44,6 +45,7 @@ pub use structural::*;
 pub use subgraph::*;
 pub use subgraph_extract::*;
 pub use traversal::*;
+pub use tropical::*;
 pub use zset::*;
 
 #[cfg(test)]
@@ -64,6 +66,8 @@ mod semiring_tests;
 mod slicing_tests;
 #[cfg(test)]
 mod spectral_tests;
+#[cfg(test)]
+mod tropical_tests;
 #[cfg(test)]
 mod zset_tests;
 
