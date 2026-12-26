@@ -1,7 +1,8 @@
 //! Hodge decomposition, pure Nash enumeration, cycle witnesses, and obstructions.
 
+use super::dd::{canon_energy, compute_b1_dd, solve_zero_mean_laplacian_dd, Dd};
 use super::model::{bad_field, build_strategy_graph, NormalFormGame, StrategyGraph};
-use super::validate::{connected_components, try_exact_potentials, validate_strategy_graph};
+use super::validate::{try_exact_potentials, validate_strategy_graph};
 use crate::obstruction::{
     Counterexample, Obstruction, ObstructionExplanation, ObstructionType, RequiredResolution,
 };
@@ -140,12 +141,12 @@ pub fn analyze_strategy_graph(
             )
         } else {
             let scale = if max_abs == 0.0 { 1.0 } else { max_abs };
-            let eps = config.improvement_epsilon / scale;
-            let map = build_potential_map(graph, &scaled_pots, scale)?;
+            let eps_dd = Dd::from_f64(config.improvement_epsilon).div(Dd::from_f64(scale));
+            let map = build_potential_map_dd(graph, &scaled_pots, scale)?;
             (
                 map,
-                find_global_maxima(&scaled_pots, eps),
-                find_local_maxima(graph, &scaled_pots, eps),
+                find_global_maxima_dd(&scaled_pots, eps_dd),
+                find_local_maxima_dd(graph, &scaled_pots, eps_dd),
             )
         };
     let directed_adj = build_improving_adj(graph, config.improvement_epsilon);
@@ -183,7 +184,7 @@ pub fn analyze_strategy_graph(
     })
 }
 
-type ScaledHodgeOutput = (HodgeDecompositionReport, f64, f64, Vec<f64>, f64, f64);
+type ScaledHodgeOutput = (HodgeDecompositionReport, f64, f64, Vec<Dd>, f64, f64);
 
 fn run_scaled_hodge(
     graph: &StrategyGraph,
@@ -197,20 +198,31 @@ fn run_scaled_hodge(
         .fold(0.0_f64, f64::max);
     if max_abs == 0.0 {
         let hodge = hodge_decompose_1_chains(&hodge_input)?;
-        let zero_pots = vec![0.0; graph.profile_ids.len()];
+        let zero_pots = vec![Dd::ZERO; graph.profile_ids.len()];
         return Ok((hodge, 0.0, 1.0, zero_pots, 0.0, 0.0));
     }
-    let scaled_flow: Vec<f64> = hodge_input.edge_flow.iter().map(|v| v / max_abs).collect();
+    let scale_dd = Dd::from_f64(max_abs);
+    let scaled_flow_dd: Vec<Dd> = hodge_input
+        .edge_flow
+        .iter()
+        .map(|&v| Dd::from_f64(v).div(scale_dd))
+        .collect();
+    let scaled_flow: Vec<f64> = scaled_flow_dd.iter().map(|v| v.to_f64()).collect();
     let canon = canonical_edge_order(graph);
-    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, &canon, &scaled_flow);
-    let (scaled_phi, it_g, res_g) = solve_zero_mean_laplacian(
+    let rhs_grad_dd = compute_b1_dd(graph.profile_ids.len(), graph, &canon, &scaled_flow_dd);
+    let rhs_grad: Vec<f64> = rhs_grad_dd.iter().map(|v| v.to_f64()).collect();
+    let (scaled_phi, it_g, res_g) = solve_zero_mean_laplacian_dd(
         graph,
         &canon,
-        &rhs_grad,
+        &rhs_grad_dd,
         config.max_iterations,
         config.tolerance,
     );
-    let scaled_grad = apply_b1_t(graph, &scaled_phi);
+    let scaled_grad: Vec<f64> = graph
+        .edges
+        .iter()
+        .map(|e| scaled_phi[e.to_idx].sub(scaled_phi[e.from_idx]).to_f64())
+        .collect();
     let residual_after_grad: Vec<f64> = scaled_flow
         .iter()
         .zip(&scaled_grad)
@@ -226,8 +238,9 @@ fn run_scaled_hodge(
         rem_hodge.residual,
         config.tolerance,
     )?;
-    let scaled_total = dot(&scaled_flow, &scaled_flow);
+    let scaled_total = canon_energy(&canon, &scaled_flow);
     let scaled_hodge = assemble_hodge_report(
+        &canon,
         scaled_total,
         scaled_grad,
         &residual_after_grad,
@@ -249,6 +262,7 @@ fn run_scaled_hodge(
 }
 
 fn assemble_hodge_report(
+    canon: &[usize],
     scaled_total: f64,
     gradient_flow: Vec<f64>,
     residual_after_grad: &[f64],
@@ -262,9 +276,9 @@ fn assemble_hodge_report(
         .zip(&curl_flow)
         .map(|(r, c)| r - c)
         .collect();
-    let gradient_energy = dot(&gradient_flow, &gradient_flow);
-    let curl_energy = dot(&curl_flow, &curl_flow);
-    let harmonic_energy = dot(&harmonic_flow, &harmonic_flow);
+    let gradient_energy = canon_energy(canon, &gradient_flow);
+    let curl_energy = canon_energy(canon, &curl_flow);
+    let harmonic_energy = canon_energy(canon, &harmonic_flow);
     HodgeDecompositionReport {
         gradient_flow,
         curl_flow,
@@ -361,20 +375,59 @@ fn build_potential_map(
         .collect()
 }
 
+fn build_potential_map_dd(
+    graph: &StrategyGraph,
+    pots: &[Dd],
+    scale: f64,
+) -> Result<BTreeMap<Id, f64>> {
+    let scale_dd = Dd::from_f64(scale);
+    graph
+        .profile_ids
+        .iter()
+        .zip(pots)
+        .map(|(pid, &v)| {
+            Ok((
+                pid.clone(),
+                ensure_finite(v.mul(scale_dd).to_f64(), "game.potentials")?,
+            ))
+        })
+        .collect()
+}
+
+fn find_global_maxima_dd(potentials: &[Dd], eps: Dd) -> BTreeSet<usize> {
+    let Some(max_val) = potentials.iter().copied().max_by(|a, b| a.cmp_dd(*b)) else {
+        return BTreeSet::new();
+    };
+    potentials
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &v)| {
+            (v.add(eps).cmp_dd(max_val) != std::cmp::Ordering::Less).then_some(idx)
+        })
+        .collect()
+}
+
+fn find_local_maxima_dd(graph: &StrategyGraph, potentials: &[Dd], eps: Dd) -> BTreeSet<usize> {
+    let mut is_local = vec![true; graph.profile_ids.len()];
+    for edge in &graph.edges {
+        let diff = potentials[edge.to_idx].sub(potentials[edge.from_idx]);
+        if diff.cmp_dd(eps) == std::cmp::Ordering::Greater {
+            is_local[edge.from_idx] = false;
+        } else if Dd(-diff.0, -diff.1).cmp_dd(eps) == std::cmp::Ordering::Greater {
+            is_local[edge.to_idx] = false;
+        }
+    }
+    is_local
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, ok)| ok.then_some(idx))
+        .collect()
+}
+
 fn canonical_edge_order(graph: &StrategyGraph) -> Vec<usize> {
     let mut order: Vec<usize> = (0..graph.edges.len()).collect();
     order.sort_by_key(|&ei| (graph.edges[ei].from_idx, graph.edges[ei].to_idx));
     order
-}
-
-fn compute_b1(nv: usize, graph: &StrategyGraph, canon: &[usize], flow: &[f64]) -> Vec<f64> {
-    let mut div = vec![0.0; nv];
-    for &ei in canon {
-        let edge = &graph.edges[ei];
-        div[edge.to_idx] += flow[ei];
-        div[edge.from_idx] -= flow[ei];
-    }
-    div
 }
 
 fn compute_b2_t(graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
@@ -396,113 +449,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 fn l2_norm(values: &[f64]) -> f64 {
     dot(values, values).sqrt()
-}
-
-fn apply_b1_t(graph: &StrategyGraph, phi: &[f64]) -> Vec<f64> {
-    graph
-        .edges
-        .iter()
-        .map(|e| phi[e.to_idx] - phi[e.from_idx])
-        .collect()
-}
-
-fn apply_laplacian(nv: usize, graph: &StrategyGraph, canon: &[usize], phi: &[f64]) -> Vec<f64> {
-    let mut y = vec![0.0; nv];
-    for &ei in canon {
-        let e = &graph.edges[ei];
-        let g = phi[e.to_idx] - phi[e.from_idx];
-        y[e.to_idx] += g;
-        y[e.from_idx] -= g;
-    }
-    y
-}
-
-fn solve_zero_mean_laplacian(
-    graph: &StrategyGraph,
-    canon: &[usize],
-    rhs: &[f64],
-    max_iterations: usize,
-    tolerance: f64,
-) -> (Vec<f64>, usize, f64) {
-    let nv = graph.profile_ids.len();
-    let components = connected_components(nv, graph);
-    let mut r = rhs.to_vec();
-    project_component_zero_mean(&mut r, &components);
-    let rhs_norm = l2_norm(&r).max(1.0);
-    let loose_tol = tolerance * rhs_norm;
-    let target_tol = loose_tol.min(1e-14 * rhs_norm);
-    let mut x = vec![0.0; nv];
-    let mut p = r.clone();
-    let mut rs_old = dot(&r, &r);
-    let mut iters = 0usize;
-    for _ in 0..max_iterations {
-        if rs_old.sqrt() <= target_tol {
-            break;
-        }
-        let Some(rs_new) =
-            cg_laplacian_step(graph, canon, &components, &mut x, &mut r, &mut p, rs_old)
-        else {
-            break;
-        };
-        iters += 1;
-        if cg_step_converged(rs_old, rs_new, target_tol, loose_tol) {
-            break;
-        }
-        update_search_direction(&r, &mut p, rs_new / rs_old);
-        rs_old = rs_new;
-    }
-    project_component_zero_mean(&mut x, &components);
-    let lx = apply_laplacian(nv, graph, canon, &x);
-    let mut r_true: Vec<f64> = rhs.iter().zip(&lx).map(|(b, y)| b - y).collect();
-    project_component_zero_mean(&mut r_true, &components);
-    (x, iters, l2_norm(&r_true))
-}
-
-fn cg_laplacian_step(
-    graph: &StrategyGraph,
-    canon: &[usize],
-    components: &[Vec<usize>],
-    x: &mut [f64],
-    r: &mut [f64],
-    p: &mut [f64],
-    rs_old: f64,
-) -> Option<f64> {
-    let ap = apply_laplacian(graph.profile_ids.len(), graph, canon, p);
-    let denom = dot(p, &ap);
-    if !denom.is_finite() || denom <= 0.0 {
-        return None;
-    }
-    let alpha = rs_old / denom;
-    for i in 0..x.len() {
-        x[i] += alpha * p[i];
-        r[i] -= alpha * ap[i];
-    }
-    project_component_zero_mean(r, components);
-    Some(dot(r, r))
-}
-
-fn cg_step_converged(rs_old: f64, rs_new: f64, target_tol: f64, loose_tol: f64) -> bool {
-    let res = rs_new.sqrt();
-    res <= target_tol || (rs_new >= rs_old && res <= loose_tol)
-}
-
-fn update_search_direction(r: &[f64], p: &mut [f64], beta: f64) {
-    for (pi, &ri) in p.iter_mut().zip(r.iter()) {
-        *pi = ri + beta * *pi;
-    }
-}
-
-fn project_component_zero_mean(values: &mut [f64], components: &[Vec<usize>]) {
-    for members in components {
-        if members.is_empty() {
-            continue;
-        }
-        let sum: f64 = members.iter().map(|&idx| values[idx]).sum();
-        let mean = sum / (members.len() as f64);
-        for &idx in members {
-            values[idx] -= mean;
-        }
-    }
 }
 
 fn validate_config(config: &GameAnalysisConfig) -> Result<()> {

@@ -610,7 +610,10 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
         assert_sets(r, nash, max, nash);
     }
     assert_eq!(r1.pure_nash_profile_ids, r2.pure_nash_profile_ids);
-    assert!(r1.potentials.iter().all(|(k, &v)| v == r2.potentials[k]));
+    assert!(r1
+        .potentials
+        .iter()
+        .all(|(k, &v)| v.to_bits() == r2.potentials[k].to_bits()));
 }
 
 #[test]
