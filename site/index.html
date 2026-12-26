@@ -115,7 +115,7 @@
             <span class="metric-label" data-en="8 libraries + CLI binary" data-ja="ライブラリ 8 + CLI">8 libraries + CLI binary</span>
           </div>
           <div class="metric">
-            <span class="metric-value">16 primitives</span>
+            <span class="metric-value">30 primitives</span>
             <span class="metric-label" data-en="Pure Rust math &amp; logic" data-ja="Pure Rust 数理・論理">Pure Rust math &amp; logic</span>
           </div>
           <div class="metric">
@@ -170,16 +170,17 @@
       <div class="container">
         <div class="section-head">
           <div class="section-kicker" data-en="Mathematical Catalog" data-ja="数理カタログ">Mathematical Catalog</div>
-          <h2 data-en="16 composable mathematical primitives" data-ja="組み合わせて使える 16 の数理プリミティブ">16 composable mathematical primitives</h2>
+          <h2 data-en="30 composable mathematical primitives" data-ja="組み合わせて使える 30 の数理プリミティブ">30 composable mathematical primitives</h2>
           <p class="section-desc" data-en="Zero external math bloat. Built with pure Rust inside the workspace, linted with unsafe_code = forbid, and verified with property-based tests and adversarial reviews." data-ja="外部の数理ライブラリ依存なし。Pure Rust で実装され、unsafe_code = forbid・property-based テスト・敵対的レビューで品質を担保しています。">Zero external math bloat. Built with pure Rust inside the workspace, linted with unsafe_code = forbid, and verified with property-based tests and adversarial reviews.</p>
         </div>
 
         <div class="filter-bar" role="tablist" aria-label="Filter primitives">
-          <button type="button" class="filter-btn active" data-filter="all" data-en="All (16)" data-ja="すべて (16)">All (16)</button>
+          <button type="button" class="filter-btn active" data-filter="all" data-en="All (30)" data-ja="すべて (30)">All (30)</button>
           <button type="button" class="filter-btn" data-filter="nl" data-en="NL &amp; Logic · v0.19 (5)" data-ja="自然言語・論理 · v0.19 (5)">NL &amp; Logic · v0.19 (5)</button>
-          <button type="button" class="filter-btn" data-filter="geo" data-en="Geometry &amp; Topology (4)" data-ja="幾何・位相 (4)">Geometry &amp; Topology (4)</button>
-          <button type="button" class="filter-btn" data-filter="dyn" data-en="Graphs &amp; Dynamics (4)" data-ja="グラフ・力学 (4)">Graphs &amp; Dynamics (4)</button>
-          <button type="button" class="filter-btn" data-filter="opt" data-en="Evidence &amp; Optimization (3)" data-ja="証拠・最適化 (3)">Evidence &amp; Optimization (3)</button>
+          <button type="button" class="filter-btn" data-filter="geo" data-en="Geometry &amp; Topology (7)" data-ja="幾何・位相 (7)">Geometry &amp; Topology (7)</button>
+          <button type="button" class="filter-btn" data-filter="alg" data-en="Algebra &amp; Incremental (6)" data-ja="代数・順序・増分 (6)">Algebra &amp; Incremental (6)</button>
+          <button type="button" class="filter-btn" data-filter="ver" data-en="Verification &amp; Graphs (6)" data-ja="検証・力学・グラフ (6)">Verification &amp; Graphs (6)</button>
+          <button type="button" class="filter-btn" data-filter="opt" data-en="Evidence, Info &amp; Opt (6)" data-ja="証拠・情報・最適化 (6)">Evidence, Info &amp; Opt (6)</button>
         </div>
 
         <div class="primitives-grid">
@@ -214,6 +215,18 @@
           </article>
 
           <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::topology</span></div>
+            <h3 data-en="Cell-Complex Homology (Z₂) &amp; Persistence Distance" data-ja="胞体複体ホモロジー (Z₂) &amp; パーシステンス距離">Cell-Complex Homology (Z₂) &amp; Persistence Distance</h3>
+            <p data-en="Deterministic Z₂ homology reporting boundary/cycle ranks, Betti numbers, persistence intervals, and exact bottleneck and Wasserstein distances between persistence diagrams." data-ja="決定論的 Z₂ ホモロジーで境界/閉路階数・Betti 数・パーシステンス区間を算出し、図間の厳密ボトルネック距離・Wasserstein 距離を比較。">Deterministic Z₂ homology reporting boundary/cycle ranks, Betti numbers, persistence intervals, and exact bottleneck and Wasserstein distances between persistence diagrams.</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::topology::dowker</span></div>
+            <h3 data-en="Dowker Simplicial Homology" data-ja="Dowker 単体ホモロジー">Dowker Simplicial Homology</h3>
+            <p data-en="Computes H₀, H₁, and H₂ homology over Z₂ on Dowker simplicial complexes built from bipartite FormalContext relations (objects × shared attributes)." data-ja="二部関係 FormalContext（対象 × 共有属性）から構築した Dowker 単体複体上で Z₂ 係数 H₀・H₁・H₂ ホモロジーを計算。">Computes H₀, H₁, and H₂ homology over Z₂ on Dowker simplicial complexes built from bipartite FormalContext relations (objects × shared attributes).</p>
+          </article>
+
+          <article class="prim-card" data-category="geo">
             <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">structure::curvature</span></div>
             <h3 data-en="Forman &amp; Ollivier-Ricci Curvature" data-ja="Forman / Ollivier-Ricci 曲率">Forman &amp; Ollivier-Ricci Curvature</h3>
             <p data-en="Exact Shewchuk Forman-Ricci curvature on graphs and 2-complexes plus Ollivier-Ricci curvature to spot bottlenecks and fragile bridges." data-ja="グラフおよび 2-複体上の厳密 Forman 曲率と Ollivier-Ricci 曲率で橋・境界ボトルネックを検出。">Exact Shewchuk Forman-Ricci curvature on graphs and 2-complexes plus Ollivier-Ricci curvature to spot bottlenecks and fragile bridges.</p>
@@ -237,34 +250,94 @@
             <p data-en="Laplacian spectra and discrete Hodge decomposition splitting flows into gradient, harmonic, and curl (cyclic) components." data-ja="ラプラシアンスペクトル解析と離散 Hodge 分解により、流れを勾配・調和・循環（curl）成分へ分離。">Laplacian spectra and discrete Hodge decomposition splitting flows into gradient, harmonic, and curl (cyclic) components.</p>
           </article>
 
-          <article class="prim-card" data-category="dyn">
-            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::petri</span></div>
-            <h3 data-en="Petri Nets &amp; Coverability" data-ja="ペトリネット &amp; 被覆性解析">Petri Nets &amp; Coverability</h3>
-            <p data-en="Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses." data-ja="Karp-Miller 被覆性解析、厳密 i128 P/T 不変量、デッドロック・餓死・非有界証跡の抽出。">Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses.</p>
+          <article class="prim-card" data-category="geo">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::gluing / correspondence</span></div>
+            <h3 data-en="Local-to-Global Gluing &amp; Semantic Drift" data-ja="局所→大域貼り合わせ &amp; 意味ドリフト">Local-to-Global Gluing &amp; Semantic Drift</h3>
+            <p data-en="Deterministic structural and abstract gluing checks over correspondence cells, emitting overlap, difference, and semantic-drift witnesses." data-ja="対応セル上の構造的・抽象的貼り合わせ検査を行い、重なり・差分・意味ドリフトの証跡を出力。">Deterministic structural and abstract gluing checks over correspondence cells, emitting overlap, difference, and semantic-drift witnesses.</p>
           </article>
 
-          <article class="prim-card" data-category="dyn">
+          <article class="prim-card" data-category="alg">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::semiring</span></div>
+            <h3 data-en="Closed-Semiring Path Algebra &amp; Why-Provenance" data-ja="閉半環 経路代数 &amp; Why-Provenance">Closed-Semiring Path Algebra &amp; Why-Provenance</h3>
+            <p data-en="Unified algebraic (S, ⊕, ⊗, 0, 1) path solver over SpaceReader views paired with minimal why-provenance antichains." data-ja="代数半環 (S, ⊕, ⊗, 0, 1) による統一的な経路求解と極小 Why-Provenance 反鎖の抽出。">Unified algebraic (S, ⊕, ⊗, 0, 1) path solver over SpaceReader views paired with minimal why-provenance antichains.</p>
+          </article>
+
+          <article class="prim-card" data-category="alg">
             <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">structure::tropical</span></div>
             <h3 data-en="Tropical (Max-Plus) &amp; DAG Critical Path" data-ja="Tropical (Max-Plus) &amp; DAG 臨界経路">Tropical (Max-Plus) &amp; DAG Critical Path</h3>
             <p data-en="Exact rational Karp maximum cycle mean for throughput ceilings plus DAG critical path, slack, and sole-bottleneck sensitivity." data-ja="厳密有理 Karp 最大閉路平均（スループット上限）および DAG クリティカルパス・単独ボトルネック特定。">Exact rational Karp maximum cycle mean for throughput ceilings plus DAG critical path, slack, and sole-bottleneck sensitivity.</p>
           </article>
 
-          <article class="prim-card" data-category="dyn">
+          <article class="prim-card" data-category="alg">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::order</span></div>
+            <h3 data-en="Partial Orders &amp; Lattice Candidates" data-ja="半順序・束候補解析">Partial Orders &amp; Lattice Candidates</h3>
+            <p data-en="Finite partial-order consistency, reviewable order relations, lattice-candidate bounds, and order-preserving morphisms." data-ja="有限半順序の整合性検証、レビュー可能な順序関係、束候補の上下界、順序保存射を解析。">Finite partial-order consistency, reviewable order relations, lattice-candidate bounds, and order-preserving morphisms.</p>
+          </article>
+
+          <article class="prim-card" data-category="alg">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::fca</span></div>
+            <h3 data-en="Formal Concept Analysis (FCA)" data-ja="形式概念解析 (FCA)">Formal Concept Analysis (FCA)</h3>
+            <p data-en="Ganter NextClosure concept lattices and Galois connections over binary incidence contexts (G, M, I) with Hasse structure." data-ja="二部文脈 (G, M, I) 上の Ganter NextClosure 概念束・Galois 接続・Hasse 図構造を導出。">Ganter NextClosure concept lattices and Galois connections over binary incidence contexts (G, M, I) with Hasse structure.</p>
+          </article>
+
+          <article class="prim-card" data-category="alg">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::egraph</span></div>
+            <h3 data-en="Congruence-Closure e-graphs" data-ja="合同閉包 e-graph">Congruence-Closure e-graphs</h3>
+            <p data-en="Deterministic Union-Find and congruence-closure e-graphs for equivalence classes and quotient space compression over structural signatures." data-ja="決定論的 Union-Find と合同閉包 e-graph で同値類を管理し、構造署名による商空間圧縮を実行。">Deterministic Union-Find and congruence-closure e-graphs for equivalence classes and quotient space compression over structural signatures.</p>
+          </article>
+
+          <article class="prim-card" data-category="alg">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::dbsp / zset</span></div>
+            <h3 data-en="Z-Sets &amp; DBSP Incremental Views" data-ja="Z-Set &amp; DBSP 増分ビュー">Z-Sets &amp; DBSP Incremental Views</h3>
+            <p data-en="Signed multisets K → ℤ with zero-weight pruning, DBSP-style incremental relational algebra, and bounded transitive closure handling insertions and deletions." data-ja="ゼロ重み剪定付き符号付き多重集合 K → ℤ と DBSP 流増分関係代数。追加・削除対応の有界推移閉包を提供。">Signed multisets K → ℤ with zero-weight pruning, DBSP-style incremental relational algebra, and bounded transitive closure handling insertions and deletions.</p>
+          </article>
+
+          <article class="prim-card" data-category="ver">
+            <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::petri</span></div>
+            <h3 data-en="Petri Nets &amp; Coverability" data-ja="ペトリネット &amp; 被覆性解析">Petri Nets &amp; Coverability</h3>
+            <p data-en="Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses." data-ja="Karp-Miller 被覆性解析、厳密 i128 P/T 不変量、デッドロック・餓死・非有界証跡の抽出。">Resource-sensitive Petri nets with Karp-Miller coverability, exact i128 P/T-invariants, and deadlock, starvation, and unbounded witnesses.</p>
+          </article>
+
+          <article class="prim-card" data-category="ver">
             <div class="prim-top"><span class="badge badge-slate">v0.18</span><span class="prim-mod">reasoning::game</span></div>
             <h3 data-en="Game Theory &amp; Exact Kronecker Hodge" data-ja="ゲーム理論 &amp; 厳密 Kronecker Hodge">Game Theory &amp; Exact Kronecker Hodge</h3>
             <p data-en="N-player normal-form games lifted to 2-complexes with pure-Rust BigUint/BigInt ANOVA Hodge pseudoinverse and Nash/best-response cycles." data-ja="N プレイヤー正規形ゲームの 2-複体リフト、BigUint/BigInt 厳密擬似逆行列、Nash・最良応答閉路検出。">N-player normal-form games lifted to 2-complexes with pure-Rust BigUint/BigInt ANOVA Hodge pseudoinverse and Nash/best-response cycles.</p>
           </article>
 
-          <article class="prim-card" data-category="dyn">
-            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::fca / egraph / dbsp</span></div>
-            <h3 data-en="FCA, e-graph &amp; DBSP Incremental" data-ja="FCA 概念束・e-graph・DBSP 増分計算">FCA, e-graph &amp; DBSP Incremental</h3>
-            <p data-en="Ganter NextClosure concept lattices, congruence-closure e-graphs for equivalence candidates, and Z-set DBSP incremental view maintenance." data-ja="Ganter NextClosure 概念束、等値候補を扱う e-graph、Z-set DBSP 増分ビュー更新。">Ganter NextClosure concept lattices, congruence-closure e-graphs for equivalence candidates, and Z-set DBSP incremental view maintenance.</p>
+          <article class="prim-card" data-category="ver">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::abstract_interpretation</span></div>
+            <h3 data-en="Abstract Interpretation &amp; Fixpoint Widening" data-ja="抽象解釈 &amp; 不動点 Widening">Abstract Interpretation &amp; Fixpoint Widening</h3>
+            <p data-en="Conservative abstract domains with fixpoint iteration, widening events, explicit loss regions, soundness status, and concrete witness summaries." data-ja="保守的抽象領域上の不動点反復・widening 記録・損失領域の明示・健全性ステータスと具体証跡サマリ。">Conservative abstract domains with fixpoint iteration, widening events, explicit loss regions, soundness status, and concrete witness summaries.</p>
+          </article>
+
+          <article class="prim-card" data-category="ver">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::model_checking</span></div>
+            <h3 data-en="Bounded Finite-State Model Checking" data-ja="有界 有限状態モデル検査">Bounded Finite-State Model Checking</h3>
+            <p data-en="Deterministic bounded reachability over Space cells and incidences for forbidden states, returning witness paths or frontier reports without external solvers." data-ja="Space セルを状態・接続を遷移とする決定論的有界到達性検査。外部ソルバ不要で反例経路やフロンティアを返却。">Deterministic bounded reachability over Space cells and incidences for forbidden states, returning witness paths or frontier reports without external solvers.</p>
+          </article>
+
+          <article class="prim-card" data-category="ver">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::slicing</span></div>
+            <h3 data-en="Post-Dominators, Control Dependence &amp; Slicing" data-ja="後支配関係・制御依存・スライシング">Post-Dominators, Control Dependence &amp; Slicing</h3>
+            <p data-en="Post-dominator analysis, control dependence extraction, backward slicing, and noninterference checks over bounded subgraphs." data-ja="有界サブグラフ上の後支配解析・制御依存抽出・後方スライシング・非干渉性検査。">Post-dominator analysis, control dependence extraction, backward slicing, and noninterference checks over bounded subgraphs.</p>
+          </article>
+
+          <article class="prim-card" data-category="ver">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::graph_analytics / cochange</span></div>
+            <h3 data-en="Graph Analytics, S-T Min-Cut &amp; Co-Change" data-ja="グラフ解析・S-T 最小カット・共変更結合">Graph Analytics, S-T Min-Cut &amp; Co-Change</h3>
+            <p data-en="Dominators, articulation points, bridges, exact s-t path-intersection and bounded min-cut sets, plus observational Unreviewed co-change hypergraph coupling." data-ja="支配関係・関節点・橋・厳密 s-t 経路交差と有界最小カット、および観測ベース（Unreviewed）の共変更ハイパーグラフ結合。">Dominators, articulation points, bridges, exact s-t path-intersection and bounded min-cut sets, plus observational Unreviewed co-change hypergraph coupling.</p>
           </article>
 
           <article class="prim-card" data-category="opt">
             <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">evidence::causal / confidence</span></div>
             <h3 data-en="Causal Inference &amp; Bayes Ledger" data-ja="因果推論 &amp; Bayes 信頼度台帳">Causal Inference &amp; Bayes Ledger</h3>
             <p data-en="Distinguishes correlation from intervention, detects unadjusted confounders, and tracks likelihood ratios without auto-accepting claims." data-ja="相関と介入を区別し、未調整交絡を Obstruction として検出。尤度比と証拠台帳を管理。">Distinguishes correlation from intervention, detects unadjusted confounders, and tracks likelihood ratios without auto-accepting claims.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">evidence::prover</span></div>
+            <h3 data-en="Formal Prover Adapter &amp; Obligation Bridge" data-ja="形式証明器アダプタ &amp; 証明義務ブリッジ">Formal Prover Adapter &amp; Obligation Bridge</h3>
+            <p data-en="Built-in finite Boolean counterexample solver plus ProverAdapter contracts for external SAT/SMT/theorem provers with explicit unknown and UnsupportedProblem records." data-ja="組込み有限ブール反例ソルバと、外部 SAT/SMT/定理証明器向け ProverAdapter 契約。unknown / UnsupportedProblem 境界を明示。">Built-in finite Boolean counterexample solver plus ProverAdapter contracts for external SAT/SMT/theorem provers with explicit unknown and UnsupportedProblem records.</p>
           </article>
 
           <article class="prim-card" data-category="opt">
@@ -277,6 +350,18 @@
             <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">reasoning::optimization</span></div>
             <h3 data-en="Submodular Knapsack &amp; Pareto" data-ja="Submodular ナップサック &amp; Pareto">Submodular Knapsack &amp; Pareto</h3>
             <p data-en="Lazy greedy (CELF) submodular maximization with budget and partition-matroid group caps, plus non-dominated Pareto frontiers." data-ja="予算・グループ上限付き劣モジュラ最大化（重複回避）と非劣 Pareto フロンティア抽出。">Lazy greedy (CELF) submodular maximization with budget and partition-matroid group caps, plus non-dominated Pareto frontiers.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">structure::mdl</span></div>
+            <h3 data-en="Minimum Description Length (MDL) Summarization" data-ja="最小記述長 (MDL) グラフ要約">Minimum Description Length (MDL) Summarization</h3>
+            <p data-en="Bounded MDL graph summarization representing neighborhoods as supernodes plus corrections for structural compression scoring." data-ja="近傍構造をスーパーノードと補正情報で表現し、圧縮率に基づく有界 MDL グラフ要約を算出。">Bounded MDL graph summarization representing neighborhoods as supernodes plus corrections for structural compression scoring.</p>
+          </article>
+
+          <article class="prim-card" data-category="opt">
+            <div class="prim-top"><span class="badge badge-slate">core</span><span class="prim-mod">projection::budgeted / loss_metrics</span></div>
+            <h3 data-en="Budgeted Projection &amp; Loss Metrics" data-ja="予算制約付き投影 &amp; 情報損失指標">Budgeted Projection &amp; Loss Metrics</h3>
+            <p data-en="Hierarchical budget-capped projections over any SpaceReader paired with deterministic finite structural information-loss reports." data-ja="任意の SpaceReader 上の階層型・予算制約付き投影と、決定論的な有限構造情報損失レポート。">Hierarchical budget-capped projections over any SpaceReader paired with deterministic finite structural information-loss reports.</p>
           </article>
         </div>
       </div>
@@ -292,10 +377,10 @@
 
         <div class="layers-stack">
           <div class="layer-row"><span class="layer-num">LAYER 0</span><span class="layer-name">higher-graphen-core</span><span class="layer-desc" data-en="IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts" data-ja="ID・Confidence・ReviewStatus・Provenance・SourceRef・対応契約">IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 1</span><span class="layer-name">higher-graphen-structure</span><span class="layer-desc" data-en="Space, Cell, Complex, FCA, e-graph, DBSP, curvature, optimal transport, spectral, tropical DAG" data-ja="Space・Cell・Complex・FCA・e-graph・DBSP・曲率・最適輸送・スペクトル・Tropical DAG">Space, Cell, Complex, FCA, e-graph, DBSP, curvature, optimal transport, spectral, tropical DAG</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 1</span><span class="layer-name">higher-graphen-structure</span><span class="layer-desc" data-en="Space, Complex, homology/Dowker/persistence, curvature, transport, spectral, semiring, tropical, order, FCA, e-graph, Z-set/DBSP, slicing, graph analytics, co-change, MDL" data-ja="Space・Complex・ホモロジー/Dowker/パーシステンス・曲率・最適輸送・スペクトル・半環・Tropical・半順序・FCA・e-graph・Z-set/DBSP・スライシング・グラフ解析・共変更・MDL">Space, Complex, homology/Dowker/persistence, curvature, transport, spectral, semiring, tropical, order, FCA, e-graph, Z-set/DBSP, slicing, graph analytics, co-change, MDL</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 2</span><span class="layer-name">higher-graphen-projection</span><span class="layer-desc" data-en="Loss-declared views for humans, AI agents, audits, and external consumers" data-ja="人間・AI・監査向けに情報損失を明示した Projection">Loss-declared views for humans, AI agents, audits, and external consumers</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 3</span><span class="layer-name">higher-graphen-evidence</span><span class="layer-desc" data-en="Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters" data-ja="証拠台帳・Bayes 尤度・因果交絡評価・証明器アダプタ">Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 4</span><span class="layer-name">higher-graphen-reasoning</span><span class="layer-desc" data-en="Obstruction, Completion, Sheaf, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic" data-ja="Obstruction・Completion・Sheaf・Petri・Game・VOI・Submodular + v0.19 の 5 論理モジュール">Obstruction, Completion, Sheaf, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 4</span><span class="layer-name">higher-graphen-reasoning</span><span class="layer-desc" data-en="Sheaf, gluing/correspondence, abstract interpretation, model checking, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic" data-ja="層・貼り合わせ/対応・抽象解釈・モデル検査・Petri・Game・VOI・Submodular + v0.19 の 5 論理モジュール">Sheaf, gluing/correspondence, abstract interpretation, model checking, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 5</span><span class="layer-name">higher-graphen-store-sqlite</span><span class="layer-desc" data-en="Transactional SQLite persistence, schema migrations, materialized reachability views" data-ja="SQLite 永続化・スキーマ移行・マテリアライズド到達性ビュー">Transactional SQLite persistence, schema migrations, materialized reachability views</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 6</span><span class="layer-name">higher-graphen-interpretation</span><span class="layer-desc" data-en="InterpretationPackage contracts mapping product domains onto the core substrate" data-ja="ドメイン意味論をコア構造へ写像する InterpretationPackage">InterpretationPackage contracts mapping product domains onto the core substrate</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 7</span><span class="layer-name">higher-graphen-runtime</span><span class="layer-desc" data-en="Bounded workflow runners, PR review, semantic proof, and test-gap pipelines" data-ja="ワークフロー実行・PR レビュー・意味証明・テストギャップ検査">Bounded workflow runners, PR review, semantic proof, and test-gap pipelines</span></div>
