@@ -1,9 +1,9 @@
 //! Real-valued cellular sheaf Laplacian, damped diffusion, and Dirichlet harmonic extension.
 
 use super::diffusion_types::{
-    bad_field, bounded_cert_row_count, certify_qr_lower_bound, checked_len, checked_vec_bytes, dot,
-    ensure_finite, row_residual_err, scaled_norm2, validate_assignment_map, validate_config,
-    validate_sheaf, NormAccum, MAX_CERT_COLS,
+    all_pinned_lower_bound, bad_field, bounded_cert_row_count, certify_qr_lower_bound, checked_len,
+    checked_vec_bytes, dot, ensure_finite, row_residual_err, scaled_norm2, validate_assignment_map,
+    validate_config, validate_sheaf, NormAccum, MAX_CERT_COLS,
 };
 pub use super::diffusion_types::{
     EdgeDisagreementWitness, RealCellularSheaf, RealEdgeRestriction, RealMatrix,
@@ -101,32 +101,47 @@ fn add_edge_residual(buf: &mut [f64], mat: &RealMatrix, x_slice: &[f64], sign: f
     Ok(())
 }
 
-fn edge_row_entries(
+fn emit_row_slice(
+    row: &[f64],
+    offset: usize,
+    sign: f64,
+    f: &mut impl FnMut(usize, f64) -> Result<()>,
+) -> Result<()> {
+    for (c, &v) in row.iter().enumerate() {
+        if v != 0.0 {
+            f(offset + c, sign * v)?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_edge_row(
     layout: &SheafLayout<'_>,
     r: &RealEdgeRestriction,
     row_idx: usize,
-) -> Result<Vec<(usize, f64)>> {
+    mut f: impl FnMut(usize, f64) -> Result<()>,
+) -> Result<()> {
     let (su, _) = layout.v_offsets[&r.from_vertex];
     let (sv, _) = layout.v_offsets[&r.to_vertex];
-    let mut combined: BTreeMap<usize, f64> = BTreeMap::new();
-    for (c, &v) in r
-        .from_matrix
-        .row_slice_validated(row_idx)
-        .iter()
-        .enumerate()
-    {
-        if v != 0.0 {
-            *combined.entry(su + c).or_insert(0.0) += v;
+    let row_u = r.from_matrix.row_slice_validated(row_idx);
+    let row_v = r.to_matrix.row_slice_validated(row_idx);
+    if r.from_vertex == r.to_vertex {
+        for (c, (&vu, &vv)) in row_u.iter().zip(row_v.iter()).enumerate() {
+            let val = vu - vv;
+            ensure_finite(val, "sheaf.coboundary")?;
+            if val != 0.0 {
+                f(su + c, val)?;
+            }
         }
+        return Ok(());
     }
-    for (c, &v) in r.to_matrix.row_slice_validated(row_idx).iter().enumerate() {
-        if v != 0.0 {
-            let entry = combined.entry(sv + c).or_insert(0.0);
-            *entry -= v;
-            ensure_finite(*entry, "sheaf.coboundary")?;
-        }
+    if su < sv {
+        emit_row_slice(row_u, su, 1.0, &mut f)?;
+        emit_row_slice(row_v, sv, -1.0, &mut f)
+    } else {
+        emit_row_slice(row_v, sv, -1.0, &mut f)?;
+        emit_row_slice(row_u, su, 1.0, &mut f)
     }
-    Ok(combined.into_iter().filter(|&(_, v)| v != 0.0).collect())
 }
 
 fn compute_edge_diff(
@@ -158,7 +173,7 @@ fn scaled_residual_and_edge_norm(
             if ev == 0.0 {
                 continue;
             }
-            for (col, val) in edge_row_entries(layout, r, row_idx)? {
+            visit_edge_row(layout, r, row_idx, |col, val| {
                 if jacobi.active[col] {
                     // Divide by column norm BEFORE multiplying by `ev` to prevent underflow (F2).
                     let scaled_entry = val / jacobi.col_norms[col];
@@ -167,7 +182,8 @@ fn scaled_residual_and_edge_norm(
                     r_unscaled[col] -= val * ev;
                     ensure_finite(r_unscaled[col], "sheaf.residual_norm")?;
                 }
-            }
+                Ok(())
+            })?;
         }
     }
     let unscaled_norm = scaled_norm2(&r_unscaled, "sheaf.residual_norm")?;
@@ -183,57 +199,47 @@ fn apply_scaled_laplacian(
     let mut out = vec![0.0; layout.total_dim];
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
-            let entries = edge_row_entries(layout, r, row_idx)?;
             let mut y = 0.0;
-            for &(col, val) in &entries {
+            visit_edge_row(layout, r, row_idx, |col, val| {
                 if jacobi.active[col] {
                     y += (val / jacobi.col_norms[col]) * p_hat[col];
                 }
-            }
+                Ok(())
+            })?;
             ensure_finite(y, "sheaf.solver.scale")?;
-            for &(col, val) in &entries {
+            visit_edge_row(layout, r, row_idx, |col, val| {
                 if jacobi.active[col] {
                     out[col] += (val / jacobi.col_norms[col]) * y;
                     ensure_finite(out[col], "sheaf.solver.scale")?;
                 }
-            }
+                Ok(())
+            })?;
         }
     }
     Ok(out)
 }
 
-fn update_col_max(max_abs: &mut [f64], entries: &[(usize, f64)]) {
-    for &(col, val) in entries {
-        let a = val.abs();
-        if a > max_abs[col] {
-            max_abs[col] = a;
-        }
-    }
-}
-
-fn update_col_sum_sq(sum_sq: &mut [f64], max_abs: &[f64], entries: &[(usize, f64)]) {
-    for &(col, val) in entries {
-        if max_abs[col] > 0.0 {
-            let s = val / max_abs[col];
-            sum_sq[col] += s * s;
-        }
-    }
-}
-
 fn compute_jacobi_scaling(layout: &SheafLayout<'_>, pinned: &[bool]) -> Result<JacobiScaling> {
     let n = layout.total_dim;
-    let mut max_abs = vec![0.0; n];
-    let mut sum_sq = vec![0.0; n];
+    let mut max_abs = vec![0.0_f64; n];
+    let mut sum_sq = vec![0.0_f64; n];
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
-            let entries = edge_row_entries(layout, r, row_idx)?;
-            update_col_max(&mut max_abs, &entries);
+            visit_edge_row(layout, r, row_idx, |col, val| {
+                max_abs[col] = max_abs[col].max(val.abs());
+                Ok(())
+            })?;
         }
     }
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
-            let entries = edge_row_entries(layout, r, row_idx)?;
-            update_col_sum_sq(&mut sum_sq, &max_abs, &entries);
+            visit_edge_row(layout, r, row_idx, |col, val| {
+                if max_abs[col] > 0.0 {
+                    let s = val / max_abs[col];
+                    sum_sq[col] += s * s;
+                }
+                Ok(())
+            })?;
         }
     }
     let mut col_norms = vec![0.0; n];
@@ -251,35 +257,23 @@ fn gershgorin_scaled_bound(layout: &SheafLayout<'_>, jacobi: &JacobiScaling) -> 
     let mut row_bounds = vec![0.0; layout.total_dim];
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
-            let entries = edge_row_entries(layout, r, row_idx)?;
-            let row_abs_sum: f64 = entries
-                .iter()
-                .filter(|&&(col, _)| jacobi.active[col])
-                .map(|&(col, val)| (val / jacobi.col_norms[col]).abs())
-                .sum();
-            for &(col, val) in &entries {
+            let mut row_abs_sum = 0.0;
+            visit_edge_row(layout, r, row_idx, |col, val| {
+                if jacobi.active[col] {
+                    row_abs_sum += (val / jacobi.col_norms[col]).abs();
+                }
+                Ok(())
+            })?;
+            visit_edge_row(layout, r, row_idx, |col, val| {
                 if jacobi.active[col] {
                     row_bounds[col] += (val / jacobi.col_norms[col]).abs() * row_abs_sum;
                     ensure_finite(row_bounds[col], "sheaf.gershgorin_bound")?;
                 }
-            }
+                Ok(())
+            })?;
         }
     }
     Ok(row_bounds.into_iter().fold(0.0_f64, f64::max))
-}
-
-fn add_outer_row(mat: &mut [f64], n: usize, row_entries: &[(usize, f64)]) -> Result<()> {
-    for &(ci, vi) in row_entries {
-        let base = ci * n;
-        for &(cj, vj) in row_entries {
-            let prod = vi * vj;
-            ensure_finite(prod, "sheaf.laplacian")?;
-            let sum = mat[base + cj] + prod;
-            ensure_finite(sum, "sheaf.laplacian")?;
-            mat[base + cj] = sum;
-        }
-    }
-    Ok(())
 }
 
 /// Assembles the dense symmetric positive semi-definite sheaf Laplacian `L_F = δ^T δ`.
@@ -290,8 +284,17 @@ pub fn assemble_sheaf_laplacian(sheaf: &RealCellularSheaf) -> Result<SheafLaplac
     let mut data = vec![0.0; checked_len(n, n, "sheaf.laplacian")?];
     for r in &layout.ordered_edges {
         for row_idx in 0..r.from_matrix.rows {
-            let entries = edge_row_entries(&layout, r, row_idx)?;
-            add_outer_row(&mut data, n, &entries)?;
+            visit_edge_row(&layout, r, row_idx, |ci, vi| {
+                let base = ci * n;
+                visit_edge_row(&layout, r, row_idx, |cj, vj| {
+                    let prod = vi * vj;
+                    ensure_finite(prod, "sheaf.laplacian")?;
+                    let sum = data[base + cj] + prod;
+                    ensure_finite(sum, "sheaf.laplacian")?;
+                    data[base + cj] = sum;
+                    Ok(())
+                })
+            })?;
         }
     }
     Ok(SheafLaplacian {
@@ -541,59 +544,76 @@ fn build_qr_system(
         let diff = compute_edge_diff(layout, r, x)?;
         for (ri, &ev) in diff.iter().enumerate() {
             rhs.push(ev);
-            for (col, val) in edge_row_entries(layout, r, ri)? {
+            visit_edge_row(layout, r, ri, |col, val| {
                 if let Some(&pos) = col_pos.get(&col) {
                     cols[pos][row_cursor] = val / jacobi.col_norms[col];
                 }
-            }
+                Ok(())
+            })?;
             row_cursor += 1;
         }
     }
     Ok((cols, rhs))
 }
 
-fn total_residual_error_norm(layout: &SheafLayout<'_>, x: &[f64]) -> Option<f64> {
-    let mut accum = NormAccum::new();
+fn all_pinned_residual_stats(
+    layout: &SheafLayout<'_>,
+    x: &[f64],
+) -> Result<Option<(f64, f64, usize)>> {
+    let mut r_accum = NormAccum::new();
+    let mut d_accum = NormAccum::new();
+    let mut total_rows = 0usize;
     for r in &layout.ordered_edges {
+        let diff = compute_edge_diff(layout, r, x)?;
         let (su, du) = layout.v_offsets[&r.from_vertex];
         let (sv, dv) = layout.v_offsets[&r.to_vertex];
-        let xu = &x[su..su + du];
-        let xv = &x[sv..sv + dv];
-        for row_idx in 0..r.from_matrix.rows {
+        let (xu, xv) = (&x[su..su + du], &x[sv..sv + dv]);
+        for (row_idx, &ev) in diff.iter().enumerate() {
+            let Some(next) = total_rows.checked_add(1) else {
+                return Ok(None);
+            };
+            total_rows = next;
+            r_accum.push(ev);
             let row_u = r.from_matrix.row_slice_validated(row_idx);
             let row_v = r.to_matrix.row_slice_validated(row_idx);
-            accum.push(row_residual_err(row_u, xu, row_v, xv)?);
+            let Some(err) = row_residual_err(row_u, xu, row_v, xv) else {
+                return Ok(None);
+            };
+            d_accum.push(err);
         }
     }
-    accum.finish()
+    Ok(match (r_accum.finish(), d_accum.finish()) {
+        (Some(rn), Some(dn)) => Some((rn, dn, total_rows)),
+        _ => None,
+    })
 }
 
 fn certified_energy_lower_bound(
     layout: &SheafLayout<'_>,
     x: &[f64],
     jacobi: &JacobiScaling,
-    dirichlet_energy: f64,
 ) -> Result<Option<f64>> {
-    let active_cols: Vec<usize> = (0..layout.total_dim)
-        .filter(|&i| jacobi.active[i])
-        .collect();
+    let mut active_cols = Vec::new();
+    for (i, &is_active) in jacobi.active.iter().enumerate() {
+        if is_active {
+            if active_cols.len() >= MAX_CERT_COLS {
+                return Ok(None);
+            }
+            active_cols.push(i);
+        }
+    }
     let m = active_cols.len();
     if m == 0 {
-        let Some(delta_norm) = total_residual_error_norm(layout, x) else {
+        let Some((r_norm, delta_norm, total_rows)) = all_pinned_residual_stats(layout, x)? else {
             return Ok(None);
         };
-        let lb_res = (dirichlet_energy.sqrt() - delta_norm).max(0.0);
-        let lb_energy = lb_res * lb_res;
-        return Ok(lb_energy.is_finite().then_some(lb_energy));
+        return Ok(all_pinned_lower_bound(r_norm, delta_norm, total_rows));
     }
     let Some(k) = bounded_cert_row_count(layout.ordered_edges.iter().map(|r| r.from_matrix.rows))
     else {
         return Ok(None);
     };
-    if m > MAX_CERT_COLS {
-        return Ok(None);
-    }
-    let Some(delta_norm) = total_residual_error_norm(layout, x) else {
+    let Some((_, delta_norm, _)) = all_pinned_residual_stats(layout, x)? else {
         return Ok(None);
     };
     let (cols, rhs) = build_qr_system(layout, x, jacobi, &active_cols, k)?;
@@ -677,7 +697,7 @@ pub fn solve_sheaf_diffusion(input: &SheafDiffusionInput) -> Result<SheafDiffusi
     let has_pins = !input.dirichlet_pins.is_empty();
     let certified_energy_lower_bound =
         if has_pins && dirichlet_energy > input.config.obstruction_eps {
-            certified_energy_lower_bound(&layout, &x, &jacobi, dirichlet_energy)?
+            certified_energy_lower_bound(&layout, &x, &jacobi)?
         } else {
             None
         };

@@ -672,6 +672,30 @@ pub(super) fn bounded_cert_row_count(row_counts: impl IntoIterator<Item = usize>
     Some(total)
 }
 
+pub(super) fn cert_norm_gamma(count: usize) -> Option<f64> {
+    let factor = (count.checked_add(4)?) as f64 * f64::EPSILON;
+    if !factor.is_finite() || factor >= 0.5 {
+        return None;
+    }
+    Some(factor / (1.0 - factor))
+}
+
+pub(super) fn all_pinned_lower_bound(
+    r_norm: f64,
+    delta_norm: f64,
+    total_rows: usize,
+) -> Option<f64> {
+    let gamma = cert_norm_gamma(total_rows)?;
+    let delta_ub = delta_norm / (1.0 - gamma);
+    let total_err = gamma * r_norm + delta_ub;
+    if !total_err.is_finite() {
+        return None;
+    }
+    let lb_res = (r_norm - total_err).max(0.0);
+    let lb_energy = (lb_res * lb_res) * (1.0 - 2.0 * f64::EPSILON);
+    lb_energy.is_finite().then_some(lb_energy)
+}
+
 pub(super) fn certify_qr_lower_bound(
     mut cols: Vec<Vec<f64>>,
     mut rhs: Vec<f64>,
@@ -687,27 +711,37 @@ pub(super) fn certify_qr_lower_bound(
     let Some((r_frob, inv_frob)) = r_inv_frob_norm(&cols, rank)? else {
         return Ok(None);
     };
+    let Some(gamma) = cert_norm_gamma(k) else {
+        return Ok(None);
+    };
     let q2_norm = scaled_norm2(&rhs[rank..k], "sheaf.cert")?;
+    let delta_ub = delta_e_norm / (1.0 - gamma);
     let cond = r_frob * inv_frob;
     let back_err = 64.0 * f64::EPSILON * (k + rank) as f64 * cond * e_norm;
-    let total_err = back_err + delta_e_norm;
+    let total_err = back_err + delta_ub;
     if !cond.is_finite() || !total_err.is_finite() {
         return Ok(None);
     }
     let lb_res = (q2_norm - total_err).max(0.0);
-    let lb_energy = lb_res * lb_res;
+    let lb_energy = (lb_res * lb_res) * (1.0 - 2.0 * f64::EPSILON);
     Ok(lb_energy.is_finite().then_some(lb_energy))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::bounded_cert_row_count;
+    use super::{all_pinned_lower_bound, bounded_cert_row_count, cert_norm_gamma};
 
     #[test]
-    fn bounded_cert_row_count_rejects_overflow_and_over_limit() {
+    fn bounded_cert_row_count_and_norm_gamma_guard_limits() {
         assert_eq!(bounded_cert_row_count([usize::MAX, 1]), None);
         assert_eq!(bounded_cert_row_count([256]), Some(256));
         assert_eq!(bounded_cert_row_count([256, 1]), None);
         assert_eq!(bounded_cert_row_count([100, 156]), Some(256));
+        assert_eq!(cert_norm_gamma(usize::MAX), None);
+        assert_eq!(cert_norm_gamma(1usize << 52), None);
+        let lb = all_pinned_lower_bound(1.0 + 32.0 * f64::EPSILON, 4.0 * f64::EPSILON, 65)
+            .expect("finite bound");
+        assert!(lb <= 1.0 + 36.0 * f64::EPSILON);
+        assert_eq!(all_pinned_lower_bound(1.0, f64::MAX, 1), None);
     }
 }
