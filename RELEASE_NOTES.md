@@ -1,5 +1,47 @@
 # Release Notes
 
+## v0.18.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.18.0`. Zero new external dependencies.
+
+Highlights:
+
+- **Six new mathematical primitives (PR #12, issues #6–#11)** — independently
+  reviewed across 12 Codex rounds (`APPROVE`, zero CRITICAL/HIGH/MEDIUM):
+  - `higher-graphen-structure::space::curvature` (#6): Forman-Ricci curvature on
+    weighted/unweighted graphs and 2-complexes (exact Shewchuk `ExactSum`,
+    dimensionless Sterbenz ratio, log-domain fallback, single-polygon boundary
+    validation) and Ollivier-Ricci curvature over shortest-path metrics.
+  - `higher-graphen-structure::topology::transport` (#7): log-domain stabilized
+    Sinkhorn optimal transport and `space_wasserstein_distance` over
+    `SpaceReader` with overflow-safe Dijkstra and explicit entropic-bias notes.
+  - `higher-graphen-reasoning::petri` (#8): resource-sensitive `PetriNet`,
+    capacity-safe Karp-Miller coverability, exact `i128` P/T-invariant
+    verification and unimodular column-echelon integer kernel bases,
+    executable vs symbolic witnesses, and `Obstruction` conversion.
+  - `higher-graphen-reasoning::sheaf::diffusion` (#9): real-valued
+    `RealCellularSheaf` with streaming Jacobi scaling, damped explicit and CG
+    Dirichlet harmonization, conservative Householder QR and all-pinned energy
+    lower-bound certifiers (including residual-formation and accumulation
+    rounding bounds), and `Obstruction` emission.
+  - `higher-graphen-structure::space::tropical` (#10): `MaxPlusWeight`
+    (with `checked_mul`), canonical `RationalMean`, exact Karp max-cycle-mean,
+    and DAG critical path & S-T bridge bottleneck sensitivity analysis.
+  - `higher-graphen-reasoning::game` (#11): N-player normal-form game
+    2-complex lift, pure-Rust arbitrary-precision `BigUint`/`BigInt`
+    Kronecker-sum ANOVA Laplacian pseudoinverse, exact IEEE-754 ties-to-even
+    rounding, exact Nash/best-response cycles, and `Obstruction` emission.
+- **Fixes & polish (PR #15, issues #13–#14)**:
+  - `higher-graphen-evidence::ledger` (#13): deterministic tie-breaking on
+    `(kind, evidence_id, watermarks)` in `select_latest_coverage_snapshots`,
+    making `evaluate_assurance` strictly permutation-invariant.
+  - `higher-graphen-reasoning::game` (#14): scientific notation for
+    cycle-witness `total_gain`, explicit rounded-witness precision docs, exact
+    dyadic best-response verifier helper, and 3-strategy exact-epsilon tests.
+
 ## v0.17.0
 
 Release scope:
