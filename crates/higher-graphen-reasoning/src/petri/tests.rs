@@ -261,6 +261,25 @@ fn invalid_inputs_fail_closed() {
 }
 
 #[test]
+fn omega_marking_strict_dominance_treats_missing_as_zero() {
+    let explicit_zero = OmegaMarking {
+        tokens: BTreeMap::from([(id("p"), ExtendedToken::Finite(0))]),
+    };
+    let empty = OmegaMarking::default();
+    let positive = OmegaMarking {
+        tokens: BTreeMap::from([(id("p"), ExtendedToken::Finite(1))]),
+    };
+
+    assert!(explicit_zero.dominates(&empty));
+    assert!(empty.dominates(&explicit_zero));
+    assert!(!explicit_zero.strictly_dominates(&empty));
+    assert!(!empty.strictly_dominates(&explicit_zero));
+    assert!(positive.strictly_dominates(&empty));
+    assert!(positive.strictly_dominates(&explicit_zero));
+    assert!(!empty.strictly_dominates(&positive));
+}
+
+#[test]
 fn model_and_invariant_types_roundtrip_serde() {
     let net = resource_pool_net();
     let encoded = serde_json::to_string(&net).expect("serialize net");

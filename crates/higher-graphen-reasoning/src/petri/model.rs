@@ -196,7 +196,7 @@ impl OmegaMarking {
     /// Returns true when `self` dominates `other` and strictly exceeds it on at least one place.
     #[must_use]
     pub fn strictly_dominates(&self, other: &Self) -> bool {
-        self.dominates(other) && self != other
+        self.dominates(other) && !other.dominates(self)
     }
 
     /// Converts this omega marking into a concrete finite marking when no place is `omega`.
