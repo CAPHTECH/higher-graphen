@@ -548,8 +548,7 @@ fn mk_1p4(ds: &[f64]) -> StrategyGraph {
 fn integrability_rejects_cycles_self_loops_and_cardinal_errors() {
     let cfg = GameAnalysisConfig::default();
     let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    for mag in [1e10, 1e14, 1e15] {
-        let base = [mag, mag, mag, 1.0, -1.0, 1.0];
+    let check_perms = |base: [f64; 6], needle: &str| {
         for perm in perms_4() {
             let mut ds = [0.0; 6];
             for (idx, &(a, b)) in pairs.iter().enumerate() {
@@ -561,30 +560,22 @@ fn integrability_rejects_cycles_self_loops_and_cardinal_errors() {
                 "{}",
                 analyze_strategy_graph(&mk_1p4(&ds), &cfg).unwrap_err()
             );
-            assert!(
-                e.contains("non-integrable unilateral preference cycle"),
-                "{mag}: {e}"
-            );
+            assert!(e.contains(needle), "{needle}: {e}");
         }
+    };
+    let cyc = "non-integrable unilateral preference cycle";
+    for mag in [1e10, 1e14, 1e15] {
+        check_perms([mag, mag, mag, 1.0, -1.0, 1.0], cyc);
     }
-    let sl = [0.0, 1.0, 2.0, 0.0, 2.0, 2.0];
+    check_perms(
+        [1e15, 1e15, 1e15, 1.0, 1.0, 1.0],
+        "non-integrable unilateral payoff deltas",
+    );
     let se = format!(
         "{}",
-        analyze_strategy_graph(&mk_1p4(&sl), &cfg).unwrap_err()
+        analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 0.0, 2.0, 2.0]), &cfg).unwrap_err()
     );
-    assert!(
-        se.contains("non-integrable unilateral preference cycle"),
-        "{se}"
-    );
-    let ac = [1e15, 1e15, 1e15, 1.0, 1.0, 1.0];
-    let ae = format!(
-        "{}",
-        analyze_strategy_graph(&mk_1p4(&ac), &cfg).unwrap_err()
-    );
-    assert!(
-        ae.contains("non-integrable unilateral payoff deltas"),
-        "{ae}"
-    );
+    assert!(se.contains(cyc), "{se}");
 }
 
 fn perms_4() -> Vec<[usize; 4]> {
@@ -619,10 +610,7 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
         assert_sets(r, nash, max, nash);
     }
     assert_eq!(r1.pure_nash_profile_ids, r2.pure_nash_profile_ids);
-    assert!(r1
-        .potentials
-        .iter()
-        .all(|(k, &v)| (v - r2.potentials[k]).abs() <= 1e-12 * v.abs().max(1.0)));
+    assert!(r1.potentials.iter().all(|(k, &v)| v == r2.potentials[k]));
 }
 
 #[test]
@@ -660,23 +648,23 @@ fn zero_delta_ties_invariant_to_bfs_and_edge_order() {
         }
     }
     let (m, h) = (1e10_f64, 2.0_f64.powi(-19));
-    let ps = [0.0, 0.0, m, m + 2.0 * h, m + h, m + h]
+    let ps = [0.0, 0.0, m, m - 10.0 * h, m - 10.0 * h, m + h]
         .into_iter()
         .map(|x| vec![x, 0.0])
         .collect();
-    let pt = [0.0, m, m + h, 0.0, m + 2.0 * h, m + h]
+    let pt = [0.0, m, m - 10.0 * h, 0.0, m - 10.0 * h, m + h]
         .into_iter()
         .map(|x| vec![0.0, x])
         .collect();
     assert_rev_invariant(
-        &two_player_game("s:r6", &["0", "1", "2"], &["0", "1"], ps),
-        &[3, 4],
-        &[3],
+        &two_player_game("s:r7", &["0", "1", "2"], &["0", "1"], ps),
+        &[2, 5],
+        &[5],
     );
     assert_rev_invariant(
-        &two_player_game("s:r6", &["0", "1"], &["0", "1", "2"], pt),
-        &[2, 4],
-        &[4],
+        &two_player_game("s:r7", &["0", "1"], &["0", "1", "2"], pt),
+        &[1, 5],
+        &[5],
     );
 }
 
@@ -693,7 +681,7 @@ fn lifted_budget_rejects_long_player_id_payload() {
 }
 
 #[test]
-fn large_single_player_fiber_validates_linearly() {
+fn large_single_player_fiber_validates_log_linearly() {
     let mut g = build_strategy_graph(&one_player_game(
         "space:f500",
         id("p0"),

@@ -6,6 +6,15 @@ use super::model::{
 };
 use higher_graphen_core::{Id, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem::size_of;
+
+fn add(a: usize, b: usize) -> Result<usize> {
+    a.checked_add(b).ok_or_else(budget_overflow)
+}
+
+fn mul(a: usize, b: usize) -> Result<usize> {
+    a.checked_mul(b).ok_or_else(budget_overflow)
+}
 
 const INTEGRABILITY_EPS: f64 = 8.0 * f64::EPSILON;
 
@@ -63,78 +72,47 @@ fn max_decimal_len(count: usize) -> usize {
 }
 
 fn estimate_profile_bytes(dims: &[usize], profiles: usize) -> Result<usize> {
-    let id_digits = dims.iter().try_fold(
-        8usize.saturating_add(dims.len().saturating_sub(1)),
-        |acc, &d| {
-            acc.checked_add(max_decimal_len(d))
-                .ok_or_else(budget_overflow)
-        },
+    let base = 8usize.saturating_add(dims.len().saturating_sub(1));
+    let id_digits = dims
+        .iter()
+        .try_fold(base, |acc, &d| add(acc, max_decimal_len(d)))?;
+    let tuple_bytes = mul(dims.len(), size_of::<usize>())?;
+    let per_profile = add(
+        add(size_of::<Id>() + size_of::<Vec<usize>>(), tuple_bytes)?,
+        id_digits,
     )?;
-    let tuple_bytes = dims
-        .len()
-        .checked_mul(std::mem::size_of::<usize>())
-        .ok_or_else(budget_overflow)?;
-    let per_profile = (std::mem::size_of::<Id>() + std::mem::size_of::<Vec<usize>>())
-        .checked_add(tuple_bytes)
-        .and_then(|v| v.checked_add(id_digits))
-        .ok_or_else(budget_overflow)?;
-    profiles
-        .checked_mul(per_profile)
-        .ok_or_else(budget_overflow)
+    mul(profiles, per_profile)
 }
 
 fn estimate_edge_bytes(
     dims: &[usize],
-    player_ids: &[Id],
+    pids: &[Id],
     profiles: usize,
     edges: usize,
 ) -> Result<usize> {
-    let edge_id_len = 8usize
-        .checked_add(max_decimal_len(dims.len()))
-        .and_then(|v| v.checked_add(2 * max_decimal_len(profiles)))
-        .ok_or_else(budget_overflow)?;
-    let lookup_per_edge =
-        2 * (std::mem::size_of::<(usize, usize)>() + 2 * std::mem::size_of::<usize>());
-    let per_edge = std::mem::size_of::<DeviationEdge>()
-        .checked_add(edge_id_len)
-        .and_then(|v| v.checked_add(lookup_per_edge))
-        .ok_or_else(budget_overflow)?;
-    let base_bytes = edges.checked_mul(per_edge).ok_or_else(budget_overflow)?;
-    let pid_bytes = dims
-        .iter()
-        .zip(player_ids.iter())
-        .try_fold(0usize, |acc, (&d, pid)| {
-            let e_p = player_edge_count(profiles, d)?;
-            let b = e_p
-                .checked_mul(pid.as_str().len())
-                .ok_or_else(budget_overflow)?;
-            acc.checked_add(b).ok_or_else(budget_overflow)
-        })?;
-    base_bytes
-        .checked_add(pid_bytes)
-        .ok_or_else(budget_overflow)
+    let edge_id_len = add(
+        add(8, max_decimal_len(dims.len()))?,
+        2 * max_decimal_len(profiles),
+    )?;
+    let lookup_per = 2 * (size_of::<(usize, usize)>() + 2 * size_of::<usize>());
+    let per_edge = add(add(size_of::<DeviationEdge>(), edge_id_len)?, lookup_per)?;
+    let pid_bytes = dims.iter().zip(pids).try_fold(0usize, |acc, (&d, pid)| {
+        let e_p = mul(profiles / d, pair_count(d).ok_or_else(budget_overflow)?)?;
+        add(acc, mul(e_p, pid.as_str().len())?)
+    })?;
+    add(mul(edges, per_edge)?, pid_bytes)
 }
 
 fn estimate_face_bytes(num_players: usize, profiles: usize, faces: usize) -> Result<usize> {
-    let face_id_len = 10usize
-        .checked_add(2 * max_decimal_len(num_players))
-        .and_then(|v| v.checked_add(4 * max_decimal_len(profiles)))
-        .ok_or_else(budget_overflow)?;
-    let per_face = (std::mem::size_of::<DeviationSquare>()
-        + 4 * std::mem::size_of::<(usize, i8)>())
-    .checked_add(face_id_len)
-    .ok_or_else(budget_overflow)?;
-    faces.checked_mul(per_face).ok_or_else(budget_overflow)
-}
-
-fn player_edge_count(total_profiles: usize, dim: usize) -> Result<usize> {
-    let pairs = dim
-        .checked_mul(dim.saturating_sub(1))
-        .map(|v| v / 2)
-        .ok_or_else(budget_overflow)?;
-    (total_profiles / dim)
-        .checked_mul(pairs)
-        .ok_or_else(budget_overflow)
+    let id_len = add(
+        add(10, 2 * max_decimal_len(num_players))?,
+        4 * max_decimal_len(profiles),
+    )?;
+    let per_face = add(
+        size_of::<DeviationSquare>() + 4 * size_of::<(usize, i8)>(),
+        id_len,
+    )?;
+    mul(faces, per_face)
 }
 
 /// Validates all lifted normal-form game invariants on a [`StrategyGraph`].
@@ -318,89 +296,105 @@ fn check_bijective_player_id(
     Ok(())
 }
 
-/// Checks single-player integrability per fixed-opponent fiber:
-/// 1. Validates ordinal acyclicity over zero-delta-contracted classes via Kahn's algorithm.
-/// 2. Checks every non-adjacent edge `(i -> j)` against the local adjacent step
-///    `du(i -> i + 1) + du(i + 1 -> j) == du(i -> j)` without reference-edge scaling.
+/// Checks single-player integrability per fixed-opponent fiber in `O(|E| log |E|)`:
+/// 1. Orders each fiber's zero-delta-contracted classes by increasing utility via Kahn.
+/// 2. Checks non-adjacent utility-ordered class triples `(c_a, c_{a+1}, c_b)` locally.
 fn validate_delta_integrability(graph: &StrategyGraph, dims: &[usize]) -> Result<()> {
-    let mut edges_by_player: Vec<Vec<usize>> = vec![Vec::new(); graph.num_players];
+    let nv = graph.profiles.len();
+    let mut by_player: Vec<Vec<usize>> = vec![Vec::new(); graph.num_players];
     for (ei, edge) in graph.edges.iter().enumerate() {
-        edges_by_player[edge.player_idx].push(ei);
+        by_player[edge.player_idx].push(ei);
     }
     let mut strides = vec![1usize; dims.len()];
     for i in (0..dims.len().saturating_sub(1)).rev() {
         strides[i] = strides[i + 1] * dims[i + 1];
     }
-    for (player_idx, &dim) in dims.iter().enumerate() {
+    for (p, &dim) in dims.iter().enumerate() {
         if dim >= 2 {
-            validate_fiber_acyclicity(graph, &edges_by_player[player_idx])?;
-            validate_local_chain(graph, &edges_by_player[player_idx], strides[player_idx])?;
+            validate_player_integrability(graph, nv, dim, strides[p], &by_player[p])?;
         }
     }
     Ok(())
 }
 
-fn validate_local_chain(
+fn validate_player_integrability(
     graph: &StrategyGraph,
-    edge_indices: &[usize],
+    nv: usize,
+    dim: usize,
     stride: usize,
+    edge_indices: &[usize],
 ) -> Result<()> {
-    let deltas: BTreeMap<(usize, usize), f64> = edge_indices
-        .iter()
-        .map(|&ei| {
-            let e = &graph.edges[ei];
-            ((e.from_idx, e.to_idx), e.payoff_delta)
-        })
-        .collect();
-    for &ei in edge_indices {
-        let e = &graph.edges[ei];
-        let mid = e.from_idx + stride;
-        if mid >= e.to_idx {
-            continue;
-        }
-        let Some(&d_step) = deltas.get(&(e.from_idx, mid)) else {
-            continue;
-        };
-        let Some(&d_tail) = deltas.get(&(mid, e.to_idx)) else {
-            continue;
-        };
-        check_triangle_sum(d_step, d_tail, e.payoff_delta, &e.edge_id)?;
-    }
-    Ok(())
-}
-
-fn validate_fiber_acyclicity(graph: &StrategyGraph, edge_indices: &[usize]) -> Result<()> {
-    let nv = graph.profiles.len();
     let mut uf = contract_zero_delta_subset(nv, graph, edge_indices);
     let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
     let mut indeg = vec![0usize; nv];
+    let mut class_deltas: BTreeMap<(usize, usize), (f64, &Id)> = BTreeMap::new();
     for &ei in edge_indices {
-        let edge = &graph.edges[ei];
-        if edge.payoff_delta == 0.0 {
+        let e = &graph.edges[ei];
+        if e.payoff_delta == 0.0 {
             continue;
         }
-        let (a, b) = (uf.find(edge.from_idx), uf.find(edge.to_idx));
+        let (a, b) = (uf.find(e.from_idx), uf.find(e.to_idx));
         if a == b {
             return Err(edge_err(format!(
                 "non-integrable unilateral preference cycle on edge {}",
-                edge.edge_id
+                e.edge_id
             )));
         }
-        let (src, dst) = if edge.payoff_delta > 0.0 {
-            (a, b)
+        let (src, dst, d) = if e.payoff_delta > 0.0 {
+            (a, b, e.payoff_delta)
         } else {
-            (b, a)
+            (b, a, -e.payoff_delta)
         };
-        out_adj[src].push(dst);
-        indeg[dst] += 1;
+        if let Some(&(prev, _)) = class_deltas.get(&(src, dst)) {
+            if prev != d {
+                return Err(edge_err(format!(
+                    "non-integrable unilateral payoff deltas on edge {}",
+                    e.edge_id
+                )));
+            }
+        } else {
+            class_deltas.insert((src, dst), (d, &e.edge_id));
+            out_adj[src].push(dst);
+            indeg[dst] += 1;
+        }
     }
-    if !kahn_acyclic(&mut uf, &out_adj, &mut indeg) {
-        return Err(edge_err("non-integrable unilateral preference cycle"));
+    let orders = kahn_fiber_orders(&mut uf, &out_adj, &mut indeg, dim, stride)?;
+    for order in orders {
+        check_ordered_fiber(&order, &class_deltas)?;
     }
     Ok(())
 }
 
-fn kahn_acyclic(uf: &mut UnionFind, out_adj: &[Vec<usize>], indeg: &mut [usize]) -> bool {
+fn check_ordered_fiber(
+    order: &[usize],
+    deltas: &BTreeMap<(usize, usize), (f64, &Id)>,
+) -> Result<()> {
+    for a in 0..order.len() {
+        for b in (a + 2)..order.len() {
+            let Some(&(d_step, _)) = deltas.get(&(order[a], order[a + 1])) else {
+                continue;
+            };
+            let Some(&(d_tail, _)) = deltas.get(&(order[a + 1], order[b])) else {
+                continue;
+            };
+            let Some(&(d_dir, eid)) = deltas.get(&(order[a], order[b])) else {
+                continue;
+            };
+            check_triangle_sum(d_step, d_tail, d_dir, eid)?;
+        }
+    }
+    Ok(())
+}
+
+fn kahn_fiber_orders(
+    uf: &mut UnionFind,
+    out_adj: &[Vec<usize>],
+    indeg: &mut [usize],
+    dim: usize,
+    stride: usize,
+) -> Result<Vec<Vec<usize>>> {
+    let block = dim * stride;
+    let mut orders = vec![Vec::new(); indeg.len() / dim];
     let mut queue = VecDeque::new();
     let mut num_reps = 0usize;
     for (v, &deg) in indeg.iter().enumerate() {
@@ -414,6 +408,7 @@ fn kahn_acyclic(uf: &mut UnionFind, out_adj: &[Vec<usize>], indeg: &mut [usize])
     let mut visited = 0usize;
     while let Some(u) = queue.pop_front() {
         visited += 1;
+        orders[(u / block) * stride + (u % stride)].push(u);
         for &v in &out_adj[u] {
             indeg[v] -= 1;
             if indeg[v] == 0 {
@@ -421,7 +416,10 @@ fn kahn_acyclic(uf: &mut UnionFind, out_adj: &[Vec<usize>], indeg: &mut [usize])
             }
         }
     }
-    visited == num_reps
+    if visited != num_reps {
+        return Err(edge_err("non-integrable unilateral preference cycle"));
+    }
+    Ok(orders)
 }
 
 struct UnionFind {
@@ -484,11 +482,16 @@ pub(crate) fn connected_components(nv: usize, graph: &StrategyGraph) -> Vec<Vec<
         adj[edge.from_idx].push(edge.to_idx);
         adj[edge.to_idx].push(edge.from_idx);
     }
+    for list in &mut adj {
+        list.sort_unstable();
+    }
     let mut visited = vec![false; nv];
     let mut components = Vec::new();
     for start in 0..nv {
         if !visited[start] {
-            components.push(collect_component(start, &adj, &mut visited));
+            let mut members = collect_component(start, &adj, &mut visited);
+            members.sort_unstable();
+            components.push(members);
         }
     }
     components

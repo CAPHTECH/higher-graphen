@@ -201,9 +201,15 @@ fn run_scaled_hodge(
         return Ok((hodge, 0.0, 1.0, zero_pots, 0.0, 0.0));
     }
     let scaled_flow: Vec<f64> = hodge_input.edge_flow.iter().map(|v| v / max_abs).collect();
-    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, &scaled_flow);
-    let (scaled_phi, it_g, res_g) =
-        solve_zero_mean_laplacian(graph, &rhs_grad, config.max_iterations, config.tolerance);
+    let canon = canonical_edge_order(graph);
+    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, &canon, &scaled_flow);
+    let (scaled_phi, it_g, res_g) = solve_zero_mean_laplacian(
+        graph,
+        &canon,
+        &rhs_grad,
+        config.max_iterations,
+        config.tolerance,
+    );
     let scaled_grad = apply_b1_t(graph, &scaled_phi);
     let residual_after_grad: Vec<f64> = scaled_flow
         .iter()
@@ -355,11 +361,18 @@ fn build_potential_map(
         .collect()
 }
 
-fn compute_b1(nv: usize, graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
+fn canonical_edge_order(graph: &StrategyGraph) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..graph.edges.len()).collect();
+    order.sort_by_key(|&ei| (graph.edges[ei].from_idx, graph.edges[ei].to_idx));
+    order
+}
+
+fn compute_b1(nv: usize, graph: &StrategyGraph, canon: &[usize], flow: &[f64]) -> Vec<f64> {
     let mut div = vec![0.0; nv];
-    for (edge, &f) in graph.edges.iter().zip(flow.iter()) {
-        div[edge.to_idx] += f;
-        div[edge.from_idx] -= f;
+    for &ei in canon {
+        let edge = &graph.edges[ei];
+        div[edge.to_idx] += flow[ei];
+        div[edge.from_idx] -= flow[ei];
     }
     div
 }
@@ -393,12 +406,20 @@ fn apply_b1_t(graph: &StrategyGraph, phi: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-fn apply_laplacian(nv: usize, graph: &StrategyGraph, phi: &[f64]) -> Vec<f64> {
-    compute_b1(nv, graph, &apply_b1_t(graph, phi))
+fn apply_laplacian(nv: usize, graph: &StrategyGraph, canon: &[usize], phi: &[f64]) -> Vec<f64> {
+    let mut y = vec![0.0; nv];
+    for &ei in canon {
+        let e = &graph.edges[ei];
+        let g = phi[e.to_idx] - phi[e.from_idx];
+        y[e.to_idx] += g;
+        y[e.from_idx] -= g;
+    }
+    y
 }
 
 fn solve_zero_mean_laplacian(
     graph: &StrategyGraph,
+    canon: &[usize],
     rhs: &[f64],
     max_iterations: usize,
     tolerance: f64,
@@ -418,7 +439,8 @@ fn solve_zero_mean_laplacian(
         if rs_old.sqrt() <= target_tol {
             break;
         }
-        let Some(rs_new) = cg_laplacian_step(graph, &components, &mut x, &mut r, &mut p, rs_old)
+        let Some(rs_new) =
+            cg_laplacian_step(graph, canon, &components, &mut x, &mut r, &mut p, rs_old)
         else {
             break;
         };
@@ -430,7 +452,7 @@ fn solve_zero_mean_laplacian(
         rs_old = rs_new;
     }
     project_component_zero_mean(&mut x, &components);
-    let lx = apply_laplacian(nv, graph, &x);
+    let lx = apply_laplacian(nv, graph, canon, &x);
     let mut r_true: Vec<f64> = rhs.iter().zip(&lx).map(|(b, y)| b - y).collect();
     project_component_zero_mean(&mut r_true, &components);
     (x, iters, l2_norm(&r_true))
@@ -438,13 +460,14 @@ fn solve_zero_mean_laplacian(
 
 fn cg_laplacian_step(
     graph: &StrategyGraph,
+    canon: &[usize],
     components: &[Vec<usize>],
     x: &mut [f64],
     r: &mut [f64],
     p: &mut [f64],
     rs_old: f64,
 ) -> Option<f64> {
-    let ap = apply_laplacian(graph.profile_ids.len(), graph, p);
+    let ap = apply_laplacian(graph.profile_ids.len(), graph, canon, p);
     let denom = dot(p, &ap);
     if !denom.is_finite() || denom <= 0.0 {
         return None;
