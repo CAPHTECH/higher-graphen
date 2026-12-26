@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod cochange;
 pub mod coverage;
+pub mod curvature;
 pub mod dbsp;
 pub mod egraph;
 pub mod fca;
@@ -18,6 +19,7 @@ pub mod structural;
 pub mod subgraph;
 pub mod subgraph_extract;
 pub mod traversal;
+pub mod tropical;
 pub mod zset;
 
 use higher_graphen_core::{CoreError, Id, Provenance, Result};
@@ -27,6 +29,7 @@ use std::collections::BTreeSet;
 pub use adapter::*;
 pub use cochange::*;
 pub use coverage::*;
+pub use curvature::*;
 pub use dbsp::*;
 pub use egraph::*;
 pub use fca::*;
@@ -42,10 +45,13 @@ pub use structural::*;
 pub use subgraph::*;
 pub use subgraph_extract::*;
 pub use traversal::*;
+pub use tropical::*;
 pub use zset::*;
 
 #[cfg(test)]
 mod cochange_tests;
+#[cfg(test)]
+mod curvature_tests;
 #[cfg(test)]
 mod dbsp_tests;
 #[cfg(test)]
@@ -60,6 +66,8 @@ mod semiring_tests;
 mod slicing_tests;
 #[cfg(test)]
 mod spectral_tests;
+#[cfg(test)]
+mod tropical_tests;
 #[cfg(test)]
 mod zset_tests;
 

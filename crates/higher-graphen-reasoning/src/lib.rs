@@ -6,11 +6,13 @@
 pub mod abstract_interpretation;
 pub mod completion;
 pub mod correspondence;
+pub mod game;
 pub mod gluing;
 pub mod incidence;
 pub mod invariant;
 pub mod model_checking;
 pub mod obstruction;
 pub mod optimization;
+pub mod petri;
 pub mod sheaf;
 pub mod uncertainty;
