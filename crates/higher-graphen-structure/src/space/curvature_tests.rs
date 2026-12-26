@@ -562,3 +562,43 @@ fn witness_tolerance_boundary_is_strict_for_both_signs() {
     assert_eq!(pos.len(), 1);
     assert_eq!(pos[0].edge_id, id("p_above"));
 }
+
+#[test]
+fn forman_preserves_exact_cancellation_for_g3_counterexamples() {
+    // G3(A): triangle with w_v = 1e12, w_e = 1 has exact F = 0 and no witnesses.
+    let tri_cells = vec![id("a"), id("b"), id("c")];
+    let tri_edges = vec![edge("ab", 0, 1), edge("bc", 1, 2), edge("ca", 2, 0)];
+    let tri = FormanRicciInput::new(tri_cells, tri_edges, vec![]).with_weights(
+        vec![1e12, 1e12, 1e12],
+        vec![1.0, 1.0, 1.0],
+        vec![],
+    );
+    let tri_rep = forman_ricci_curvature(&tri).unwrap();
+    for &k in tri_rep.edge_curvatures.values() {
+        assert_eq!(k, 0.0, "expected exact 0.0, got {k:e}");
+    }
+    assert!(tri_rep.negative_bottlenecks.is_empty());
+    assert!(tri_rep.positive_cores.is_empty());
+
+    // G3(B): filled square with w_v = 1, w_e = w_f = 1e20 has exact F = 2.0.
+    let sq_cells = vec![id("v0"), id("v1"), id("v2"), id("v3")];
+    let sq_edges = vec![
+        edge("e01", 0, 1),
+        edge("e12", 1, 2),
+        edge("e23", 2, 3),
+        edge("e30", 3, 0),
+    ];
+    let sq_faces = vec![OrientedFace {
+        face_id: id("sq"),
+        boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
+    }];
+    let sq = FormanRicciInput::new(sq_cells, sq_edges, sq_faces).with_weights(
+        vec![1.0, 1.0, 1.0, 1.0],
+        vec![1e20, 1e20, 1e20, 1e20],
+        vec![1e20],
+    );
+    let sq_rep = forman_ricci_curvature(&sq).unwrap();
+    for &k in sq_rep.edge_curvatures.values() {
+        assert_eq!(k, 2.0, "expected exact 2.0, got {k:e}");
+    }
+}

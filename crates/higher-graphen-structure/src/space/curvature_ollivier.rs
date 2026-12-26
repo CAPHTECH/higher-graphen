@@ -141,10 +141,21 @@ fn compute_edge_ollivier(
     }
     let (src_nodes, src_weights) = lazy_neighbor_measure(adj, u, input.alpha);
     let (tgt_nodes, tgt_weights) = lazy_neighbor_measure(adj, v, input.alpha);
-    let cost_matrix: Vec<Vec<f64>> = src_nodes
-        .iter()
-        .map(|&si| tgt_nodes.iter().map(|&tj| dists[si][tj]).collect())
-        .collect();
+    let mut cost_matrix = Vec::with_capacity(src_nodes.len());
+    for &si in &src_nodes {
+        let mut row = Vec::with_capacity(tgt_nodes.len());
+        for &tj in &tgt_nodes {
+            let d = dists[si][tj];
+            if !d.is_finite() {
+                return Err(bad_field(
+                    "curvature.numeric_range",
+                    "shortest-path distance overflowed floating-point range",
+                ));
+            }
+            row.push(d);
+        }
+        cost_matrix.push(row);
+    }
     let rep = sinkhorn_transport(
         &src_weights,
         &tgt_weights,
@@ -186,7 +197,7 @@ pub fn ollivier_ricci_curvature<R: SpaceReader + ?Sized>(
     let active_nodes: BTreeSet<usize> = edges.iter().flat_map(|&(u, v, _, _)| [u, v]).collect();
     let mut dists = vec![Vec::new(); cell_ids.len()];
     for node in active_nodes {
-        dists[node] = dijkstra_from(&adj, node)?;
+        dists[node] = dijkstra_from(&adj, node).0;
     }
     let mut edge_curvatures = BTreeMap::new();
     let mut witnesses = Vec::with_capacity(edges.len());

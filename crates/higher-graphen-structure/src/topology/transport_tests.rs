@@ -461,4 +461,33 @@ fn transport_rejects_weight_underflow_and_dijkstra_overflow() {
         err.to_string().contains("numeric_range") || err.to_string().contains("overflow"),
         "unexpected error: {err}"
     );
+
+    // G7: 2-vertex undirected edge weight 1e308 must succeed (reverse walk b -> a skipped).
+    let mut pair_store = InMemorySpaceStore::new();
+    let psp = id("space:pair");
+    pair_store
+        .create_space(Space::new(psp.clone(), "pair"))
+        .unwrap();
+    for v in ["a", "b"] {
+        pair_store
+            .insert_cell(Cell::new(id(v), psp.clone(), 0, "node"))
+            .unwrap();
+    }
+    pair_store
+        .insert_incidence(
+            Incidence::new(
+                id("ab"),
+                psp.clone(),
+                id("a"),
+                id("b"),
+                "huge",
+                IncidenceOrientation::Undirected,
+            )
+            .with_weight(1e308),
+        )
+        .unwrap();
+    let pair_req = SpaceWassersteinInput::new(psp, dist(&[("a", 1.0)]), dist(&[("b", 1.0)]))
+        .with_sinkhorn_params(1.0, 50, 1e-6);
+    let pair_rep = space_wasserstein_distance(&pair_store, &pair_req).unwrap();
+    assert_eq!(pair_rep.distance, 1e308);
 }

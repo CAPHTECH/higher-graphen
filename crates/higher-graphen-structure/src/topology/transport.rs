@@ -7,14 +7,18 @@
 //! Note: [`SinkhornTransportReport::transport_cost`] and
 //! [`SpaceWassersteinReport::distance`] return the unregularized cost
 //! `⟨P_ε*, C⟩` of the entropic coupling. This is a **biased approximation** to
-//! exact Wasserstein-1 (e.g., on a uniform 2-point space with distance `d`,
-//! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), so exact metric axioms (identity of
-//! indiscernibles and triangle inequality) are **not** guaranteed for any
-//! `epsilon > 0`. Smaller `epsilon` reduces entropic bias within `f64`
-//! precision limits, but never yields an exact metric. Non-finite intermediate
-//! or output values fail closed with a numeric-range error, and subnormal
-//! `epsilon` values may lose mantissa precision when scaling internal log
-//! potentials back to `dual_u` / `dual_v`.
+//! exact Wasserstein-1 on non-degenerate positive-distance distributions (e.g.,
+//! on a uniform 2-point space with distance `d > 0`,
+//! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), though degenerate singleton or
+//! zero-cost cases can have zero entropic bias. Exact metric axioms (identity
+//! of indiscernibles and triangle inequality) are **not** guaranteed for any
+//! `epsilon > 0`; smaller `epsilon` reduces entropic bias within `f64`
+//! precision limits, but never yields an exact metric in general. Non-finite
+//! intermediate or output values fail closed with a numeric-range error.
+//! Converting internal centered log potentials back to physical `dual_u` /
+//! `dual_v` can also lose reconstruction fidelity across extreme `f64` ranges,
+//! including tiny subnormal `epsilon` or normal `epsilon` with large cost
+//! offsets (e.g. `cost ≈ 1e16, eps = 17` where `(cost / eps) * eps` drops ULPs).
 
 use crate::space::{Incidence, IncidenceOrientation, SpaceReader, TraversalDirection};
 use higher_graphen_core::{CoreError, Id, Result};
@@ -26,8 +30,10 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 ///
 /// Dual potentials `dual_u` / `dual_v` satisfy
 /// `coupling[i][j] = exp((dual_u[i] + dual_v[j] - cost[i][j]) / epsilon)` on
-/// positive-mass support for normal `epsilon`; tiny subnormal `epsilon` can lose
-/// mantissa fidelity when converting internal log potentials back to `f64`.
+/// positive-mass support for well-conditioned inputs; extreme `f64` scales —
+/// including subnormal `epsilon` or large cost offsets even with normal
+/// `epsilon` (e.g., `cost ≈ 1e16, epsilon = 17`) — can lose mantissa fidelity
+/// when converting internal log potentials back to physical `dual_u` / `dual_v`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SinkhornTransportReport {
@@ -629,9 +635,10 @@ fn build_weighted_adjacency(
     Ok((index, adj))
 }
 
-pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Result<Vec<f64>> {
+pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> (Vec<f64>, bool) {
     let mut dist = vec![f64::INFINITY; adj.len()];
     let mut heap = BinaryHeap::new();
+    let mut saw_overflow = false;
     dist[source] = 0.0;
     heap.push(MinDistEntry {
         dist: 0.0,
@@ -642,7 +649,15 @@ pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Result<
             continue;
         }
         for &(v, w) in &adj[u] {
-            let next = ensure_finite_scalar("transport.numeric_range", d + w)?;
+            // Skip candidates that cannot beat dist[v] (avoids reverse-walk overflow on 1e308 edges).
+            if dist[v] <= d {
+                continue;
+            }
+            let next = d + w;
+            if !next.is_finite() {
+                saw_overflow = true;
+                continue;
+            }
             if next < dist[v] {
                 dist[v] = next;
                 heap.push(MinDistEntry {
@@ -652,7 +667,27 @@ pub(crate) fn dijkstra_from(adj: &[Vec<(usize, f64)>], source: usize) -> Result<
             }
         }
     }
-    Ok(dist)
+    (dist, saw_overflow)
+}
+
+fn is_hop_reachable(adj: &[Vec<(usize, f64)>], source: usize, target: usize) -> bool {
+    let mut visited = vec![false; adj.len()];
+    let mut stack = vec![source];
+    while let Some(u) = stack.pop() {
+        if u == target {
+            return true;
+        }
+        if visited[u] {
+            continue;
+        }
+        visited[u] = true;
+        for &(v, _) in &adj[u] {
+            if !visited[v] {
+                stack.push(v);
+            }
+        }
+    }
+    false
 }
 
 fn build_ground_cost_matrix(
@@ -667,7 +702,7 @@ fn build_ground_cost_matrix(
             .get(src)
             .copied()
             .ok_or_else(|| bad_field("transport.source_weights", "missing source cell index"))?;
-        let dists = dijkstra_from(adj, src_idx)?;
+        let (dists, saw_overflow) = dijkstra_from(adj, src_idx);
         let mut row = Vec::with_capacity(target_cells.len());
         for dst in target_cells {
             let dst_idx = index.get(dst).copied().ok_or_else(|| {
@@ -675,6 +710,12 @@ fn build_ground_cost_matrix(
             })?;
             let d = dists[dst_idx];
             if !d.is_finite() {
+                if saw_overflow && is_hop_reachable(adj, src_idx, dst_idx) {
+                    return Err(bad_field(
+                        "transport.numeric_range",
+                        format!("shortest-path distance from {src} to {dst} overflowed floating-point range"),
+                    ));
+                }
                 return Err(bad_field(
                     "transport.cost_matrix",
                     format!("target cell {dst} is unreachable from source cell {src}"),
@@ -692,9 +733,10 @@ fn build_ground_cost_matrix(
 /// ground distances.
 ///
 /// The returned `distance` is the unregularized cost `⟨P_ε*, C⟩` of the entropic
-/// coupling and carries positive entropic bias for any `epsilon > 0`. Smaller
-/// `epsilon` reduces that bias (within `f64` precision limits), but never
-/// yields an exact metric.
+/// coupling. Non-degenerate positive-distance transport carries positive entropic
+/// bias for any `epsilon > 0` (though degenerate singleton or zero-cost cases can
+/// have zero bias); smaller `epsilon` reduces bias within `f64` precision limits
+/// without yielding an exact metric in general.
 pub fn space_wasserstein_distance<R: SpaceReader + ?Sized>(
     reader: &R,
     input: &SpaceWassersteinInput,
