@@ -59,7 +59,7 @@ pub struct BottleneckSensitivity {
     pub is_critical: bool,
     /// Maximum positive increase that leaves the makespan unchanged (`== total_float`).
     pub max_delay_without_makespan_increase: i64,
-    /// Change in makespan caused by increasing this edge's weight by `1` beyond its float (`1` if critical, `0` otherwise).
+    /// Exact change in makespan caused by increasing this edge's current weight by `1` (`1` if critical, `0` otherwise).
     pub increase_impact_per_unit: i64,
     /// True when every critical source-to-makespan path traverses this edge.
     pub is_sole_bottleneck: bool,

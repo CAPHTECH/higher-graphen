@@ -21,6 +21,17 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Max-plus `(max, +)` semiring weight for longest paths and scheduling (`None` = `-∞`).
+///
+/// The [`Semiring`] implementation uses `i64::saturating_add` for multiplication to
+/// satisfy the infallible trait signature (matching [`super::TropicalWeight`]).
+/// Because signed saturation is non-associative at integer boundaries (for example,
+/// `(i64::MAX ⊗ 1) ⊗ (-1) = i64::MAX - 1` while `i64::MAX ⊗ (1 ⊗ (-1)) = i64::MAX`),
+/// the semiring laws hold **exactly on bounded inputs** whose intermediate sums stay
+/// within `[i64::MIN, i64::MAX]`. Use [`Self::checked_mul`] when overflow must be
+/// rejected instead of saturated.
+///
+/// This is a scalar tuple newtype with no named object fields (matching
+/// [`super::TropicalWeight`]), so `#[serde(deny_unknown_fields)]` does not apply.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct MaxPlusWeight(pub Option<i64>);
 
@@ -47,6 +58,22 @@ impl MaxPlusWeight {
     #[must_use]
     pub const fn is_neg_inf(self) -> bool {
         self.0.is_none()
+    }
+
+    /// Exact max-plus multiplication (`+`) that rejects signed `i64` overflow
+    /// instead of saturating.
+    ///
+    /// Returns `Ok(Self(None))` whenever either operand is `-∞`, and returns
+    /// `Err(CoreError::MalformedField { field: "weight", .. })` if `a + b`
+    /// overflows `[i64::MIN, i64::MAX]`.
+    pub fn checked_mul(self, other: Self) -> Result<Self> {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => a
+                .checked_add(b)
+                .map(|sum| Self(Some(sum)))
+                .ok_or_else(|| tropical_error("weight", "overflow in max-plus multiplication")),
+            _ => Ok(Self(None)),
+        }
     }
 }
 
@@ -76,13 +103,33 @@ impl Semiring for MaxPlusWeight {
 }
 
 /// Exact reduced rational number `numerator / denominator` with `denominator > 0`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// Fields are private and deserialization routes through [`Self::new`], so every
+/// reachable value is canonically reduced with a strictly positive denominator.
+/// Consequently `Eq` agrees with `Ord::cmp(..) == Ordering::Equal` everywhere.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct RationalMean {
     /// Reduced numerator (`weight_sum`).
-    pub numerator: i128,
+    numerator: i128,
     /// Reduced positive denominator (`edge_count > 0`).
-    pub denominator: u64,
+    denominator: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRationalMean {
+    numerator: i128,
+    denominator: u64,
+}
+
+impl<'de> Deserialize<'de> for RationalMean {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawRationalMean::deserialize(deserializer)?;
+        Self::new(raw.numerator, raw.denominator).map_err(serde::de::Error::custom)
+    }
 }
 
 impl RationalMean {
@@ -101,6 +148,18 @@ impl RationalMean {
             numerator: red_num,
             denominator: red_den,
         })
+    }
+
+    /// Returns the canonically reduced numerator.
+    #[must_use]
+    pub const fn numerator(self) -> i128 {
+        self.numerator
+    }
+
+    /// Returns the canonically reduced strictly positive denominator.
+    #[must_use]
+    pub const fn denominator(self) -> u64 {
+        self.denominator
     }
 
     /// Returns the floating-point approximation of this exact rational mean.

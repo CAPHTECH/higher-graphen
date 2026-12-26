@@ -412,3 +412,59 @@ fn rational_mean_overflow_safe_cmp_and_zero_weight_dag_sensitivity() {
     assert!(!zt_rep.sensitivity[&id("at")].is_sole_bottleneck);
     verify_sensitivity_by_perturbation(&zero_tail, &zt_rep);
 }
+
+#[test]
+fn max_plus_checked_mul_enforces_exactness_at_signed_boundaries() {
+    let max = MaxPlusWeight::finite(i64::MAX);
+    let min = MaxPlusWeight::finite(i64::MIN);
+    let one = MaxPlusWeight::finite(1);
+    let neg_one = MaxPlusWeight::finite(-1);
+    let zero = MaxPlusWeight::zero();
+
+    // Exact checked_mul catches overflow rather than saturating.
+    assert_eq!(max.checked_mul(one).unwrap_err().code(), "malformed_field");
+    assert_eq!(
+        min.checked_mul(neg_one).unwrap_err().code(),
+        "malformed_field"
+    );
+    assert_eq!(
+        max.checked_mul(neg_one).unwrap(),
+        MaxPlusWeight::finite(i64::MAX - 1)
+    );
+    assert_eq!(
+        min.checked_mul(one).unwrap(),
+        MaxPlusWeight::finite(i64::MIN + 1)
+    );
+    assert_eq!(max.checked_mul(min).unwrap(), MaxPlusWeight::finite(-1));
+    assert_eq!(max.checked_mul(zero).unwrap(), zero);
+    assert_eq!(zero.checked_mul(min).unwrap(), zero);
+
+    // Documented associativity holds whenever intermediates fit in i64.
+    let lhs_exact = max.checked_mul(neg_one).unwrap().checked_mul(one).unwrap();
+    let rhs_exact = max.checked_mul(neg_one.checked_mul(one).unwrap()).unwrap();
+    assert_eq!(lhs_exact, rhs_exact);
+
+    // Infallible Semiring::mul saturates at i64::MAX (documented boundedness).
+    assert_ne!(max.mul(&one).mul(&neg_one), max.mul(&one.mul(&neg_one)));
+}
+
+#[test]
+fn rational_mean_deserialize_canonicalizes_and_rejects_invalid_inputs() {
+    let half: RationalMean = serde_json::from_str(r#"{"numerator":2,"denominator":4}"#).unwrap();
+    let canonical = RationalMean::new(1, 2).unwrap();
+    assert_eq!(half, canonical);
+    assert_eq!(half.cmp(&canonical), Ordering::Equal);
+    assert_eq!(half.numerator(), 1);
+    assert_eq!(half.denominator(), 2);
+
+    let neg: RationalMean = serde_json::from_str(r#"{"numerator":-6,"denominator":9}"#).unwrap();
+    let neg_canon = RationalMean::new(-2, 3).unwrap();
+    assert_eq!(neg, neg_canon);
+    assert_eq!(neg.cmp(&neg_canon), Ordering::Equal);
+
+    assert!(serde_json::from_str::<RationalMean>(r#"{"numerator":1,"denominator":0}"#).is_err());
+    assert!(
+        serde_json::from_str::<RationalMean>(r#"{"numerator":1,"denominator":2,"extra":1}"#)
+            .is_err()
+    );
+}
