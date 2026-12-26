@@ -381,22 +381,34 @@ fn scale_invariance_holds_for_tiny_and_huge_payoffs() {
 
 #[test]
 fn unconverged_hodge_solve_fails_closed() {
-    let p = p2(&[(0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 1.0)]);
-    let game = two_player_game("space:unconv", &["A", "B"], &["A", "B"], p);
+    // 2x3x4 game has distinct pair curl eigenvalues (5, 6, 7), needing > 1 CG iteration.
+    let mut payoffs = vec![vec![0.0; 3]; 24];
+    payoffs[0] = vec![10.0, -3.0, 7.0];
+    payoffs[5] = vec![-7.0, 11.0, -2.0];
+    payoffs[14] = vec![5.0, 2.0, -9.0];
+    let l = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+    let game = NormalFormGame::new(
+        id("s:u"),
+        vec![id("p0"), id("p1"), id("p2")],
+        vec![l(2), l(3), l(4)],
+        payoffs,
+    )
+    .expect("3p");
     let cfg = GameAnalysisConfig {
         max_iterations: 1,
+        tolerance: 1e-12,
         ..GameAnalysisConfig::default()
     };
     assert!(analyze_game_with_config(&game, &cfg).is_err());
     let ok = analyze_game_with_config(
         &game,
         &GameAnalysisConfig {
-            max_iterations: 50,
+            max_iterations: 200,
             ..cfg
         },
     )
     .expect("ok");
-    assert!(ok.hodge_converged && ok.potential_closeness > 0.999999);
+    assert!(ok.hodge_converged && ok.hodge.curl_ratio > 0.0);
 }
 
 #[test]
@@ -618,7 +630,8 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
 
 #[test]
 fn zero_delta_ties_invariant_to_bfs_and_edge_order() {
-    let v = -1e10 - 2.0_f64.powi(-19);
+    // 2^-18 is representable at 2e10, yielding an exact zero-curl common-interest tie.
+    let v = -1e10 - 2.0_f64.powi(-18);
     let c1 = (
         p2(&[(0.0, 0.0), (1e10, 1e10), (v, v), (1e10, 1e10)]),
         [1, 3],

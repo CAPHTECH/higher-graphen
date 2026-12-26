@@ -9,7 +9,8 @@
 //! extract deterministic best-response cycle witnesses, and emit
 //! [`crate::obstruction::Obstruction`] records when no pure Nash equilibrium exists.
 
-mod dd;
+mod exact;
+mod exact_kronecker;
 mod hodge;
 mod model;
 #[cfg(test)]
