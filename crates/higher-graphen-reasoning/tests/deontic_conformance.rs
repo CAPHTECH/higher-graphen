@@ -164,3 +164,53 @@ fn m5_revision_operation_denies_unknown_fields() {
     let raw = r#"{"contract":{"proposition":"p","negated":false,"extra":42}}"#;
     assert!(serde_json::from_str::<RevisionOperation>(raw).is_err());
 }
+
+#[test]
+fn r2_h2_dominated_revision_resolves_existing_polarity_clash() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::deontic::{
+        revise_belief_base, BeliefBase, BeliefItem, RevisionOperation,
+    };
+    use std::collections::BTreeSet;
+    let id = |s: &str| Id::new(s).expect("id");
+    let base = BeliefBase {
+        space_id: Some(id("space/agm")),
+        items: vec![
+            BeliefItem {
+                id: id("p_low"),
+                proposition: id("p"),
+                negated: false,
+                entrenchment: 1,
+                version: 1,
+                source: None,
+            },
+            BeliefItem {
+                id: id("np_high"),
+                proposition: id("p"),
+                negated: true,
+                entrenchment: 2,
+                version: 1,
+                source: None,
+            },
+        ],
+    };
+    let rep = revise_belief_base(
+        &base,
+        &RevisionOperation::Revise(BeliefItem {
+            id: id("p_in"),
+            proposition: id("p"),
+            negated: false,
+            entrenchment: 1,
+            version: 2,
+            source: None,
+        }),
+        false,
+    )
+    .expect("ok");
+    assert_eq!(
+        rep.polarity_index.get(&id("p")),
+        Some(&BTreeSet::from([true]))
+    );
+    assert!(rep.retracted_ids.contains(&id("p_low")));
+    assert!(!rep.unresolved_obstructions.is_empty());
+}

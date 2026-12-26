@@ -110,3 +110,39 @@ fn m5_ontology_enums_deny_unknown_fields() {
     let abox_raw = r#"{"concept_assertion":{"id":"f1","individual":"a","concept":"A","extra":1}}"#;
     assert!(serde_json::from_str::<ABoxAssertion>(abox_raw).is_err());
 }
+
+#[test]
+fn r2_m3_truncated_subsumptions_is_sound_partial_relation() {
+    use higher_graphen_core::{Id, ReviewStatus};
+    use higher_graphen_reasoning::ontology::{
+        classify_el_ontology, ElOntology, OntologyOptions, TBoxAxiom, TBoxAxiomKind,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    let ont = ElOntology {
+        space_id: Some(id("space/ont")),
+        tbox: vec![
+            TBoxAxiom {
+                id: id("a1"),
+                kind: TBoxAxiomKind::SubClassOf {
+                    sub: id("B"),
+                    sup: id("C"),
+                },
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+            TBoxAxiom {
+                id: id("a2"),
+                kind: TBoxAxiomKind::SubClassOf {
+                    sub: id("A"),
+                    sup: id("B"),
+                },
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+        ],
+        abox: vec![],
+    };
+    let rep = classify_el_ontology(&ont, &OntologyOptions { max_steps: 2 }).expect("ok");
+    assert!(rep.truncated);
+    assert!(!rep.obstructions.is_empty());
+}

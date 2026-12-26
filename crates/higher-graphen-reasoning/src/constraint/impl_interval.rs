@@ -102,8 +102,100 @@ fn mark_self_empty(dom: &mut IntervalDomain) {
     dom.hi = Some((0, BoundKind::Closed));
 }
 
+/// Trims leading/trailing excluded values from `dom.lo`/`dom.hi` and prunes out-of-range exclusions.
+fn normalize_bounds(dom: &mut IntervalDomain) -> bool {
+    let mut changed = trim_finite_lo(dom);
+    changed |= trim_finite_hi(dom);
+    changed |= trim_unbounded_endpoints(dom);
+    prune_outside_exclusions(dom);
+    changed
+}
+
+fn trim_finite_lo(dom: &mut IntervalDomain) -> bool {
+    let mut changed = false;
+    while let EffBound::Finite(cur) = eff_lo(dom) {
+        if !dom.excluded.remove(&cur) {
+            break;
+        }
+        changed = true;
+        match cur.checked_add(1) {
+            Some(next) => dom.lo = Some((next, BoundKind::Closed)),
+            None => {
+                mark_overflow_lo(dom);
+                return true;
+            }
+        }
+    }
+    changed
+}
+
+fn trim_finite_hi(dom: &mut IntervalDomain) -> bool {
+    let mut changed = false;
+    while let EffBound::Finite(cur) = eff_hi(dom) {
+        if !dom.excluded.remove(&cur) {
+            break;
+        }
+        changed = true;
+        match cur.checked_sub(1) {
+            Some(prev) => dom.hi = Some((prev, BoundKind::Closed)),
+            None => {
+                mark_overflow_hi(dom);
+                return true;
+            }
+        }
+    }
+    changed
+}
+
+fn trim_unbounded_endpoints(dom: &mut IntervalDomain) -> bool {
+    let mut changed = false;
+    if dom.lo.is_none() && dom.excluded.contains(&i64::MIN) {
+        let mut cur = i64::MIN;
+        while dom.excluded.remove(&cur) {
+            changed = true;
+            match cur.checked_add(1) {
+                Some(next) => cur = next,
+                None => {
+                    mark_overflow_lo(dom);
+                    return true;
+                }
+            }
+        }
+        dom.lo = Some((cur, BoundKind::Closed));
+    }
+    if dom.hi.is_none() && dom.excluded.contains(&i64::MAX) {
+        let mut cur = i64::MAX;
+        while dom.excluded.remove(&cur) {
+            changed = true;
+            match cur.checked_sub(1) {
+                Some(prev) => cur = prev,
+                None => {
+                    mark_overflow_hi(dom);
+                    return true;
+                }
+            }
+        }
+        dom.hi = Some((cur, BoundKind::Closed));
+    }
+    changed
+}
+
+fn prune_outside_exclusions(dom: &mut IntervalDomain) {
+    let lo = match eff_lo(dom) {
+        EffBound::Unbounded => i64::MIN,
+        EffBound::Finite(v) => v,
+        EffBound::Overflow => return,
+    };
+    let hi = match eff_hi(dom) {
+        EffBound::Unbounded => i64::MAX,
+        EffBound::Finite(v) => v,
+        EffBound::Overflow => return,
+    };
+    dom.excluded.retain(|&v| v >= lo && v <= hi);
+}
+
 fn tighten_lo(dom: &mut IntervalDomain, new_lo: i64) -> (bool, bool) {
-    let changed = match eff_lo(dom) {
+    let mut changed = match eff_lo(dom) {
         EffBound::Unbounded => true,
         EffBound::Finite(cur) => new_lo > cur,
         EffBound::Overflow => return (false, true),
@@ -111,11 +203,12 @@ fn tighten_lo(dom: &mut IntervalDomain, new_lo: i64) -> (bool, bool) {
     if changed {
         dom.lo = Some((new_lo, BoundKind::Closed));
     }
+    changed |= normalize_bounds(dom);
     (changed, is_empty_domain(dom))
 }
 
 fn tighten_hi(dom: &mut IntervalDomain, new_hi: i64) -> (bool, bool) {
-    let changed = match eff_hi(dom) {
+    let mut changed = match eff_hi(dom) {
         EffBound::Unbounded => true,
         EffBound::Finite(cur) => new_hi < cur,
         EffBound::Overflow => return (false, true),
@@ -123,6 +216,7 @@ fn tighten_hi(dom: &mut IntervalDomain, new_hi: i64) -> (bool, bool) {
     if changed {
         dom.hi = Some((new_hi, BoundKind::Closed));
     }
+    changed |= normalize_bounds(dom);
     (changed, is_empty_domain(dom))
 }
 
@@ -176,7 +270,17 @@ fn tighten_eq(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, boo
         return (c1, true);
     }
     let (c2, e2) = tighten_le(target, other);
-    (c1 || c2, e2)
+    if e2 {
+        return (c1 || c2, true);
+    }
+    let mut c3 = false;
+    for &ex in &other.excluded {
+        if target.contains(ex) {
+            c3 |= target.excluded.insert(ex);
+        }
+    }
+    c3 |= normalize_bounds(target);
+    (c1 || c2 || c3, is_empty_domain(target))
 }
 
 fn tighten_ne_lo(target: &mut IntervalDomain, val: i64) -> (bool, bool) {
@@ -219,7 +323,8 @@ fn tighten_ne(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, boo
         return tighten_ne_hi(target, ol);
     }
     if target.contains(ol) {
-        let changed = target.excluded.insert(ol);
+        let mut changed = target.excluded.insert(ol);
+        changed |= normalize_bounds(target);
         return (changed, is_empty_domain(target));
     }
     (false, is_empty_domain(target))
@@ -422,6 +527,31 @@ fn order_fragment_edges(
     edges
 }
 
+fn trace_order_cycle(n: usize, start: usize, pred: &[Option<usize>], vars: &[Id]) -> BTreeSet<Id> {
+    let mut cur = start;
+    for _ in 0..n {
+        let Some(prev) = pred.get(cur).and_then(|p| *p) else {
+            return BTreeSet::new();
+        };
+        cur = prev;
+    }
+    let entry = cur;
+    let mut cycle = BTreeSet::new();
+    for _ in 0..=n {
+        if let Some(var_id) = vars.get(cur) {
+            cycle.insert(var_id.clone());
+        }
+        let Some(prev) = pred.get(cur).and_then(|p| *p) else {
+            break;
+        };
+        cur = prev;
+        if cur == entry {
+            break;
+        }
+    }
+    cycle
+}
+
 /// Detects negative-weight cycles in the `Lt`/`Le`/`Eq` fragment in `O(V·E)` before AC-3.
 fn detect_order_cycle_vars(
     domains: &BTreeMap<Id, IntervalDomain>,
@@ -436,12 +566,14 @@ fn detect_order_cycle_vars(
         .collect();
     let edges = order_fragment_edges(constraints, &idx);
     let mut dist = vec![0i128; n];
+    let mut pred: Vec<Option<usize>> = vec![None; n];
     for pass in 0..n {
         let mut updated = None;
         for &(from, to, weight) in &edges {
             if let Some(cand) = dist[from].checked_add(weight) {
                 if cand < dist[to] {
                     dist[to] = cand;
+                    pred[to] = Some(from);
                     updated = Some(to);
                 }
             }
@@ -450,25 +582,49 @@ fn detect_order_cycle_vars(
             return BTreeSet::new();
         };
         if pass == n - 1 {
-            return BTreeSet::from([vars[node].clone()]);
+            return trace_order_cycle(n, node, &pred, &vars);
         }
     }
     BTreeSet::new()
+}
+
+fn build_order_cycle_report(
+    space_id: &Option<Id>,
+    domains: BTreeMap<Id, IntervalDomain>,
+    cycle_vars: &BTreeSet<Id>,
+) -> Result<IntervalReport> {
+    let sid = default_space_id(space_id)?;
+    let members: Vec<&str> = cycle_vars.iter().map(Id::as_str).collect();
+    let obs = make_constraint_obstruction(
+        Id::new("obs/interval/order-cycle")?,
+        &sid,
+        "Inconsistent strict-order cycle in interval constraints",
+        format!("Cycle involves variables: {}", members.join(", ")),
+    )?;
+    Ok(IntervalReport {
+        consistent: false,
+        domains,
+        wiped_out_vars: BTreeSet::new(),
+        obstructions: vec![obs],
+    })
 }
 
 impl IntervalSolver for DefaultIntervalSolver {
     fn propagate(&self, problem: &IntervalProblem) -> Result<IntervalReport> {
         validate_problem(problem)?;
         let mut domains = problem.domains.clone();
+        for dom in domains.values_mut() {
+            normalize_bounds(dom);
+        }
         let mut wiped = collect_empty_vars(&domains);
         wiped.extend(apply_self_constraints(&problem.constraints, &mut domains));
         if !wiped.is_empty() {
             return build_wipeout_report(&problem.space_id, domains, wiped);
         }
 
-        let cycle_wiped = detect_order_cycle_vars(&domains, &problem.constraints);
-        if !cycle_wiped.is_empty() {
-            return build_wipeout_report(&problem.space_id, domains, cycle_wiped);
+        let cycle_vars = detect_order_cycle_vars(&domains, &problem.constraints);
+        if !cycle_vars.is_empty() {
+            return build_order_cycle_report(&problem.space_id, domains, &cycle_vars);
         }
 
         let ac3_wiped = run_ac3(&problem.constraints, &mut domains)?;

@@ -182,42 +182,48 @@ fn compute_defeasible(
         .cloned()
         .collect();
     let mut current = base.clone();
-    let mut history: Vec<BTreeSet<Literal>> = vec![current.clone()];
+    let mut history: Vec<(BTreeSet<Literal>, PassResult)> = Vec::new();
     loop {
         let pass = run_resolution_pass(index, &current, &base);
         let next = pass.established.clone();
         if next == current {
             return (pass.established, pass.ambiguous, pass.overridden);
         }
-        if let Some(pos) = history.iter().position(|state| state == &next) {
+        if let Some(pos) = history.iter().position(|(state, _)| state == &next) {
             return mark_oscillating_ambiguous(&base, &history[pos..], pass);
         }
-        history.push(next.clone());
+        history.push((current, pass));
         current = next;
     }
 }
 
 fn mark_oscillating_ambiguous(
     base: &BTreeSet<Literal>,
-    cycle: &[BTreeSet<Literal>],
-    mut last_pass: PassResult,
+    cycle: &[(BTreeSet<Literal>, PassResult)],
+    last_pass: PassResult,
 ) -> (BTreeSet<Literal>, BTreeSet<Id>, BTreeSet<Id>) {
-    // Any literal that is not constant across the entire oscillation cycle is ambiguous.
+    // Aggregate established/ambiguous/overridden across every pass in the oscillation cycle.
     let mut union = BTreeSet::new();
-    let mut inter = cycle.first().cloned().unwrap_or_else(|| base.clone());
-    for state in cycle {
+    let mut inter = last_pass.established.clone();
+    let mut ambiguous = last_pass.ambiguous;
+    let mut overridden = last_pass.overridden;
+    union.extend(last_pass.established.iter().cloned());
+    for (state, pass) in cycle {
         union.extend(state.iter().cloned());
-        inter.retain(|lit| state.contains(lit));
+        union.extend(pass.established.iter().cloned());
+        inter.retain(|lit| state.contains(lit) && pass.established.contains(lit));
+        ambiguous.extend(pass.ambiguous.iter().cloned());
+        overridden.extend(pass.overridden.iter().cloned());
     }
     for lit in &union {
         if !inter.contains(lit) {
-            last_pass.ambiguous.insert(lit.atom.clone());
+            ambiguous.insert(lit.atom.clone());
         }
     }
     let mut stable = base.clone();
     stable.extend(inter);
-    stable.retain(|lit| !last_pass.ambiguous.contains(&lit.atom));
-    (stable, last_pass.ambiguous, last_pass.overridden)
+    stable.retain(|lit| !ambiguous.contains(&lit.atom));
+    (stable, ambiguous, overridden)
 }
 
 fn run_resolution_pass(
@@ -300,26 +306,39 @@ fn extract_conclusions(
     base: &BTreeSet<Literal>,
     undefeated: &[bool],
 ) -> (BTreeSet<Literal>, BTreeSet<Id>) {
-    let mut supporting: BTreeSet<Literal> = BTreeSet::new();
+    let mut strict_supporting = BTreeSet::new();
+    let mut defeasible_supporting = BTreeSet::new();
+    let mut defeater_blocks = BTreeSet::new();
     for (i, &is_active) in undefeated.iter().enumerate() {
-        let is_establishing = matches!(
-            index.rules[i].strength,
-            RuleStrength::Defeasible | RuleStrength::Strict
-        );
-        if is_active && is_establishing {
-            supporting.insert(index.rules[i].consequent.clone());
+        if !is_active {
+            continue;
+        }
+        match index.rules[i].strength {
+            RuleStrength::Strict => {
+                strict_supporting.insert(index.rules[i].consequent.clone());
+            }
+            RuleStrength::Defeasible => {
+                defeasible_supporting.insert(index.rules[i].consequent.clone());
+            }
+            RuleStrength::Defeater => {
+                defeater_blocks.insert(index.rules[i].consequent.clone());
+            }
         }
     }
+    let mut supporting = strict_supporting.clone();
+    supporting.extend(defeasible_supporting.iter().cloned());
     let mut ambiguous = BTreeSet::new();
     let mut established = base.clone();
     for lit in &supporting {
         let atom = &lit.atom;
-        let has_base_pos = base.contains(&Literal::pos(atom.clone()));
-        let has_base_neg = base.contains(&Literal::neg(atom.clone()));
-        if has_base_pos || has_base_neg {
+        let has_base = base.contains(&Literal::pos(atom.clone()))
+            || base.contains(&Literal::neg(atom.clone()));
+        if has_base {
             continue;
         }
-        if supporting.contains(&lit.complement()) {
+        let blocked_by_defeater =
+            !strict_supporting.contains(lit) && defeater_blocks.contains(&lit.complement());
+        if supporting.contains(&lit.complement()) || blocked_by_defeater {
             ambiguous.insert(atom.clone());
         } else {
             established.insert(lit.clone());

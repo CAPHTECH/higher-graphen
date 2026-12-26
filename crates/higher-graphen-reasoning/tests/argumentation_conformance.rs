@@ -239,3 +239,87 @@ fn h5_truncated_preferred_falls_back_to_grounded_and_avoids_false_stable_obs() {
         .iter()
         .any(|o| o.id.as_str() == "obs/arg/no-stable-extension"));
 }
+
+#[test]
+fn r2_h3_oscillation_ambiguity_invariant_to_unrelated_rule() {
+    use higher_graphen_reasoning::argumentation::{
+        evaluate_defeasible_theory, DefeasibleRule, DefeasibleTheory, Literal, RuleStrength,
+    };
+    use std::collections::BTreeSet;
+    let id = |s: &str| Id::new(s).expect("id");
+    let rule = |rid: &str, ant: Vec<Literal>, cons: Literal| DefeasibleRule {
+        id: id(rid),
+        strength: RuleStrength::Defeasible,
+        antecedents: ant,
+        consequent: cons,
+        review_status: ReviewStatus::Unreviewed,
+        source: None,
+    };
+    let mut rules = vec![
+        rule("r1", vec![], Literal::pos(id("p"))),
+        rule("r2", vec![Literal::pos(id("p"))], Literal::neg(id("p"))),
+        rule("r3", vec![Literal::pos(id("p"))], Literal::pos(id("q"))),
+        rule("r4", vec![Literal::pos(id("p"))], Literal::neg(id("q"))),
+    ];
+    let rep_a = evaluate_defeasible_theory(
+        &DefeasibleTheory {
+            space_id: Some(id("space/def")),
+            facts: vec![],
+            rules: rules.clone(),
+            superiorities: vec![],
+        },
+        &ArgumentationOptions::default(),
+    )
+    .expect("ok");
+    rules.push(rule("r_ind", vec![], Literal::pos(id("r"))));
+    let rep_b = evaluate_defeasible_theory(
+        &DefeasibleTheory {
+            space_id: Some(id("space/def")),
+            facts: vec![],
+            rules,
+            superiorities: vec![],
+        },
+        &ArgumentationOptions::default(),
+    )
+    .expect("ok");
+    let expected = BTreeSet::from([id("p"), id("q")]);
+    assert_eq!(rep_a.ambiguous_atoms, expected);
+    assert_eq!(rep_b.ambiguous_atoms, expected);
+}
+
+#[test]
+fn r2_h4_undefeated_defeater_blocks_opposite_without_establishing_complement() {
+    use higher_graphen_reasoning::argumentation::{
+        evaluate_defeasible_theory, DefeasibleRule, DefeasibleTheory, Literal, ProofTag,
+        RuleStrength,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    let theory = DefeasibleTheory {
+        space_id: Some(id("space/def")),
+        facts: vec![],
+        rules: vec![
+            DefeasibleRule {
+                id: id("r1"),
+                strength: RuleStrength::Defeasible,
+                antecedents: vec![],
+                consequent: Literal::pos(id("p")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+            DefeasibleRule {
+                id: id("r2"),
+                strength: RuleStrength::Defeater,
+                antecedents: vec![],
+                consequent: Literal::neg(id("p")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+        ],
+        superiorities: vec![],
+    };
+    let rep = evaluate_defeasible_theory(&theory, &ArgumentationOptions::default()).expect("ok");
+    assert!(!rep.provable_positive.contains(&id("p")));
+    assert!(!rep.provable_negative.contains(&id("p")));
+    assert!(rep.ambiguous_atoms.contains(&id("p")));
+    assert_eq!(rep.atom_tags.get(&id("p")), Some(&ProofTag::Ambiguous));
+}

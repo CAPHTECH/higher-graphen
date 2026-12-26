@@ -280,7 +280,7 @@ pub enum ProofTag {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefeasibleReport {
-    /// Assigned proof tag per atom present in the theory.
+    /// Partial map of proof tags for established or ambiguous atoms (undecided atoms are omitted).
     #[serde(default)]
     pub atom_tags: BTreeMap<Id, ProofTag>,
     /// Atoms definitively or defeasibly provable as positive literals.

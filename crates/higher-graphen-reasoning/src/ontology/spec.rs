@@ -188,7 +188,8 @@ pub struct OntologyReport {
 /// - All axiom and assertion IDs are unique across `ontology.tbox` and `ontology.abox`.
 ///
 /// Postconditions:
-/// - `subsumptions` is reflexive and transitive over all named concepts.
+/// - When `!truncated`, `subsumptions` is reflexive and transitive over all named concepts;
+///   when `truncated`, `subsumptions` is a sound partial relation (may omit transitive edges).
 /// - Disjointness violations (`A ⊑ ⊥` or `⊥(individual)`) propagate through existential
 ///   edges to predecessors and emit minimal justifications excluding irrelevant axioms, plus
 ///   `ReviewStatus::Unreviewed` obstructions.

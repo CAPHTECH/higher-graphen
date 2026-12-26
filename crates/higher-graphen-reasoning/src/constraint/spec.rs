@@ -89,21 +89,18 @@ pub struct IntervalDomain {
 }
 
 impl IntervalDomain {
-    /// Returns true when no integer satisfies `lo`, `hi`, and `!excluded.contains(&v)`.
+    /// Returns true when no `i64` integer satisfies `lo`, `hi`, and `!excluded.contains(&v)`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        let (Some((lo, lk)), Some((hi, hk))) = (self.lo, self.hi) else {
-            return false;
+        let eff_lo = match self.lo {
+            None => Some(i64::MIN),
+            Some((lo, BoundKind::Closed)) => Some(lo),
+            Some((lo, BoundKind::Open)) => lo.checked_add(1),
         };
-        let eff_lo = if lk == BoundKind::Open {
-            lo.checked_add(1)
-        } else {
-            Some(lo)
-        };
-        let eff_hi = if hk == BoundKind::Open {
-            hi.checked_sub(1)
-        } else {
-            Some(hi)
+        let eff_hi = match self.hi {
+            None => Some(i64::MAX),
+            Some((hi, BoundKind::Closed)) => Some(hi),
+            Some((hi, BoundKind::Open)) => hi.checked_sub(1),
         };
         let (Some(a), Some(b)) = (eff_lo, eff_hi) else {
             return true;

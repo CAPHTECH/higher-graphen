@@ -169,3 +169,134 @@ fn m1_difference_solver_translates_potential_origin_into_i64_range() {
     assert!(i128::from(m[&id("x")]) - i128::from(m[&id("y")]) <= i128::from(i64::MIN));
     assert!(i128::from(m[&id("y")]) - i128::from(m[&id("z")]) <= -1);
 }
+
+#[test]
+fn r2_h1_multi_disequality_and_eq_exclusion_propagation() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::constraint::{
+        propagate_intervals, BoundKind, IntervalConstraint, IntervalDomain, IntervalProblem,
+        OrderOp,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let id = |s: &str| Id::new(s).expect("id");
+    let dom = |lo, hi| IntervalDomain {
+        lo: Some((lo, BoundKind::Closed)),
+        hi: Some((hi, BoundKind::Closed)),
+        excluded: BTreeSet::new(),
+    };
+    let c = |cid: &str, l: &str, op, r: &str| IntervalConstraint {
+        id: id(cid),
+        lhs: id(l),
+        op,
+        rhs: id(r),
+        source: None,
+    };
+    let mut domains = BTreeMap::new();
+    domains.insert(id("x"), dom(1, 3));
+    domains.insert(id("y"), dom(1, 3));
+    domains.insert(id("a"), dom(2, 2));
+    domains.insert(id("b"), dom(1, 1));
+    let prob = IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains,
+        constraints: vec![
+            c("xa", "x", OrderOp::Ne, "a"),
+            c("ya", "y", OrderOp::Ne, "a"),
+            c("xb", "x", OrderOp::Ne, "b"),
+            c("yb", "y", OrderOp::Ne, "b"),
+            c("xy", "x", OrderOp::Ne, "y"),
+        ],
+    };
+    let rep = propagate_intervals(&prob).expect("ok");
+    assert!(!rep.consistent);
+    assert!(!rep.wiped_out_vars.is_empty());
+
+    let mut eq_doms = BTreeMap::new();
+    eq_doms.insert(
+        id("u"),
+        IntervalDomain {
+            lo: Some((1, BoundKind::Closed)),
+            hi: Some((3, BoundKind::Closed)),
+            excluded: BTreeSet::from([2]),
+        },
+    );
+    eq_doms.insert(id("v"), dom(1, 3));
+    let eq_rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains: eq_doms,
+        constraints: vec![c("uv", "u", OrderOp::Eq, "v")],
+    })
+    .expect("ok");
+    assert!(eq_rep.consistent);
+    assert!(!eq_rep.domains[&id("v")].contains(2));
+}
+
+#[test]
+fn r2_m1_order_cycle_reports_only_cycle_vars_not_fake_wipeout() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::constraint::{
+        propagate_intervals, BoundKind, IntervalConstraint, IntervalDomain, IntervalProblem,
+        OrderOp,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    let id = |s: &str| Id::new(s).expect("id");
+    let dom = IntervalDomain {
+        lo: Some((0, BoundKind::Closed)),
+        hi: Some((100, BoundKind::Closed)),
+        excluded: BTreeSet::new(),
+    };
+    let mut domains = BTreeMap::new();
+    domains.insert(id("x"), dom.clone());
+    domains.insert(id("y"), dom.clone());
+    domains.insert(id("z"), dom);
+    let c = |cid: &str, l: &str, op, r: &str| IntervalConstraint {
+        id: id(cid),
+        lhs: id(l),
+        op,
+        rhs: id(r),
+        source: None,
+    };
+    let rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains,
+        constraints: vec![
+            c("xy", "x", OrderOp::Lt, "y"),
+            c("yx", "y", OrderOp::Lt, "x"),
+            c("zx", "z", OrderOp::Le, "x"),
+        ],
+    })
+    .expect("ok");
+    assert!(!rep.consistent);
+    assert!(rep.wiped_out_vars.is_empty());
+    let details = rep.obstructions[0]
+        .explanation
+        .details
+        .as_deref()
+        .unwrap_or("");
+    assert!(details.contains("x") && details.contains("y"));
+    assert!(!details.contains("z"));
+}
+
+#[test]
+fn r2_m2_one_sided_overflow_and_excluded_bounds_are_empty() {
+    use higher_graphen_reasoning::constraint::{BoundKind, IntervalDomain};
+    use std::collections::BTreeSet;
+    let d1 = IntervalDomain {
+        lo: Some((i64::MAX, BoundKind::Open)),
+        hi: None,
+        excluded: BTreeSet::new(),
+    };
+    let d2 = IntervalDomain {
+        lo: None,
+        hi: Some((i64::MIN, BoundKind::Open)),
+        excluded: BTreeSet::new(),
+    };
+    let d3 = IntervalDomain {
+        lo: Some((i64::MAX, BoundKind::Closed)),
+        hi: None,
+        excluded: BTreeSet::from([i64::MAX]),
+    };
+    assert!(d1.is_empty());
+    assert!(d2.is_empty());
+    assert!(d3.is_empty());
+}

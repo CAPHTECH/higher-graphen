@@ -194,7 +194,30 @@ fn apply_dominated_revision(
     item: &BeliefItem,
     space_id: &Id,
 ) -> Result<RevisionReport> {
-    let polarity_index = build_polarity_index(&base.items);
+    // Also clean any lower-entrenchment items matching `item`'s polarity so the winning
+    // higher-entrenchment polarity does not remain paired with its opposite.
+    let max_opp = base
+        .items
+        .iter()
+        .filter(|old| conflicts_with(old, item))
+        .map(|old| old.entrenchment)
+        .max()
+        .unwrap_or(0);
+    let mut items = Vec::with_capacity(base.items.len());
+    let mut retracted_ids = BTreeSet::new();
+    let mut superseded_ids = BTreeSet::new();
+    for old in &base.items {
+        let same_lit_lower = old.proposition == item.proposition
+            && old.negated == item.negated
+            && old.entrenchment < max_opp;
+        if same_lit_lower {
+            retracted_ids.insert(old.id.clone());
+            superseded_ids.insert(old.id.clone());
+        } else {
+            items.push(old.clone());
+        }
+    }
+    let polarity_index = build_polarity_index(&items);
     let mut unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
     let oid = Id::new(format!(
         "belief_suppressed_{}",
@@ -211,9 +234,12 @@ fn apply_dominated_revision(
     );
     unresolved_obstructions.push(make_deontic_obstruction(oid, space_id, summary, details)?);
     Ok(RevisionReport {
-        resulting_base: base.clone(),
-        retracted_ids: BTreeSet::new(),
-        superseded_ids: BTreeSet::new(),
+        resulting_base: BeliefBase {
+            space_id: base.space_id.clone(),
+            items,
+        },
+        retracted_ids,
+        superseded_ids,
         unresolved_obstructions,
         polarity_index,
     })
