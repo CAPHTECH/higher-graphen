@@ -406,8 +406,11 @@ impl PetriNet {
 
     /// Checks whether `transition_id` is enabled at finite `marking`.
     ///
-    /// Returns an error if all input places satisfy `Pre` but producing `Post`
-    /// on an uncapacitated place overflows `u64`.
+    /// Evaluation order is canonical sorted place order: input sufficiency is
+    /// checked first, then all bounded-output capacities (returning `Ok(false)`
+    /// if any bounded place would exceed its limit), and finally uncapacitated
+    /// `u64` overflow (returning `Err`). Thus bounded-output capacity
+    /// infeasibility takes precedence over uncapacitated `u64` overflow.
     pub fn is_enabled(&self, marking: &Marking, transition_id: &Id) -> Result<bool> {
         let place_map = self.validated_context(marking, transition_id)?;
         self.is_enabled_unchecked(marking, transition_id, &place_map)

@@ -511,6 +511,15 @@ fn model_and_extended_token_serde_reject_unknown_fields() {
     let decoded: PetriNet = serde_json::from_str(&encoded).expect("deserialize net");
     assert_eq!(decoded, net);
 
+    let report =
+        verify_p_invariant(&net, &int_weights(&[("p_free", 1), ("p_busy", 1)])).expect("verify");
+    let rep_json = serde_json::to_string(&report).expect("serialize report");
+    let rep_back: InvariantVerificationReport =
+        serde_json::from_str(&rep_json).expect("deserialize report");
+    assert_eq!(rep_back, report);
+    let bad_rep = rep_json.replacen('{', r#"{"unexpected":true,"#, 1);
+    assert!(serde_json::from_str::<InvariantVerificationReport>(&bad_rep).is_err());
+
     let bad_tok = r#"{"kind":"finite","value":3,"unexpected":true}"#;
     assert!(serde_json::from_str::<ExtendedToken>(bad_tok).is_err());
     let bad_omega = r#"{"tokens":{"p":{"kind":"finite","value":3,"unexpected":true}}}"#;
