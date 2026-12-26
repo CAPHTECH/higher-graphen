@@ -124,8 +124,11 @@ impl SqliteSpaceStore {
     }
 
     /// Inserts or updates an evidence ledger record in `hg_evidence`.
-    pub fn upsert_evidence(&mut self, record: &LedgerEvidenceRecord) -> Result<()> {
-        self.with_transaction(|tx| tx.upsert_evidence(record))
+    ///
+    /// Uses a single atomic SQLite upsert statement so callers holding a shared
+    /// `&SqliteSpaceStore` reference can record evidence without exclusive `&mut` access.
+    pub fn upsert_evidence(&self, record: &LedgerEvidenceRecord) -> Result<()> {
+        evidence::upsert_evidence(&self.conn, record)
     }
 
     /// Inserts or updates a batch of evidence ledger records atomically in `hg_evidence`.

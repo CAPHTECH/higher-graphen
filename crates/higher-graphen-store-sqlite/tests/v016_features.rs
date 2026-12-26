@@ -119,13 +119,13 @@ fn schema_v4_migrates_in_place_to_v5_preserving_views_and_adding_morphisms() {
     }
 
     let mut store = SqliteSpaceStore::open(&db_path).expect("upgrade");
-    assert_eq!(SQLITE_SCHEMA_VERSION, "5");
+    assert_eq!(SQLITE_SCHEMA_VERSION, "6");
     assert_eq!(
         store
             .get_meta("hg_sqlite_schema_version")
             .expect("meta")
             .as_deref(),
-        Some("5")
+        Some("6")
     );
     assert_eq!(
         store

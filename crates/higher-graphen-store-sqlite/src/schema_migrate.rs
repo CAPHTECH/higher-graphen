@@ -191,3 +191,18 @@ pub(crate) fn migrate_to_v5(conn: &Connection) -> Result<()> {
     conn.execute_batch(DDL_SQL)
         .map_err(|err| sql_err("migrate_v5.ddl", err))
 }
+
+/// Additive Schema v5 -> v6 migration adding `hg_mat_views.exclude_target_cell_types_json`.
+pub(crate) fn migrate_to_v6(conn: &Connection) -> Result<()> {
+    if table_exists(conn, "hg_mat_views")?
+        && !table_has_column(conn, "hg_mat_views", "exclude_target_cell_types_json")?
+    {
+        conn.execute(
+            "ALTER TABLE hg_mat_views ADD COLUMN exclude_target_cell_types_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|err| sql_err("migrate_v6.alter", err))?;
+    }
+    conn.execute_batch(DDL_SQL)
+        .map_err(|err| sql_err("migrate_v6.ddl", err))
+}

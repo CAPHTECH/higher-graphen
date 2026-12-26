@@ -34,6 +34,9 @@ pub struct MaterializedReachSpec {
     /// Target cells carrying any of these contexts are excluded from rows.
     #[serde(default)]
     pub exclude_target_contexts: Vec<Id>,
+    /// Cells whose `cell_type` matches any entry are excluded from traversal and materialized rows.
+    #[serde(default)]
+    pub exclude_target_cell_types: Vec<String>,
     /// Maximum hop depth maintained for shortest-path reachability (`>= 1`).
     pub max_depth: usize,
     /// Optional cap on visited nodes per source cell during bounded BFS (`>= 1`).
@@ -53,6 +56,7 @@ impl MaterializedReachSpec {
             source_context_id: None,
             source_cell_types: Vec::new(),
             exclude_target_contexts: Vec::new(),
+            exclude_target_cell_types: Vec::new(),
             max_depth,
             max_visited_per_source: None,
         }
@@ -93,6 +97,13 @@ impl MaterializedReachSpec {
         self
     }
 
+    /// Excludes cells whose `cell_type` matches any entry from traversal and materialized rows.
+    #[must_use]
+    pub fn with_excluded_target_cell_types(mut self, cell_types: Vec<String>) -> Self {
+        self.exclude_target_cell_types = cell_types;
+        self
+    }
+
     /// Sets an upper bound on visited nodes per source cell during BFS (`>= 1`).
     #[must_use]
     pub fn with_max_visited_per_source(mut self, cap: usize) -> Self {
@@ -115,6 +126,8 @@ impl MaterializedReachSpec {
         let source_cell_types = normalize_string_set("source_cell_types", &self.source_cell_types)?;
         let mut excluded = unique_ids(self.exclude_target_contexts.clone());
         excluded.sort();
+        let exclude_target_cell_types =
+            normalize_string_set("exclude_target_cell_types", &self.exclude_target_cell_types)?;
         Ok(Self {
             view_id,
             space_id: self.space_id.clone(),
@@ -123,6 +136,7 @@ impl MaterializedReachSpec {
             source_context_id: self.source_context_id.clone(),
             source_cell_types,
             exclude_target_contexts: excluded,
+            exclude_target_cell_types,
             max_depth: self.max_depth,
             max_visited_per_source: self.max_visited_per_source,
         })
@@ -150,18 +164,23 @@ pub(crate) fn register_view(conn: &Connection, spec: &MaterializedReachSpec) -> 
         "register_view.exclude_target_contexts",
         &norm.exclude_target_contexts,
     )?;
+    let excl_types_json = to_json(
+        "register_view.exclude_target_cell_types",
+        &norm.exclude_target_cell_types,
+    )?;
     conn.prepare_cached(
         "INSERT INTO hg_mat_views (
             space_pk, view_id, relation_types_json, priority_relation_types_json,
             source_context_id, source_cell_types_json, exclude_target_contexts_json,
-            max_depth, max_visited_per_source
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            exclude_target_cell_types_json, max_depth, max_visited_per_source
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(space_pk, view_id) DO UPDATE SET
             relation_types_json = excluded.relation_types_json,
             priority_relation_types_json = excluded.priority_relation_types_json,
             source_context_id = excluded.source_context_id,
             source_cell_types_json = excluded.source_cell_types_json,
             exclude_target_contexts_json = excluded.exclude_target_contexts_json,
+            exclude_target_cell_types_json = excluded.exclude_target_cell_types_json,
             max_depth = excluded.max_depth,
             max_visited_per_source = excluded.max_visited_per_source",
     )
@@ -174,6 +193,7 @@ pub(crate) fn register_view(conn: &Connection, spec: &MaterializedReachSpec) -> 
         norm.source_context_id.as_ref().map(Id::as_str),
         src_types_json,
         excl_json,
+        excl_types_json,
         norm.max_depth as i64,
         norm.max_visited_per_source.map(|v| v as i64),
     ])
@@ -205,7 +225,7 @@ pub(crate) fn list_views(conn: &Connection, space_id: &Id) -> Result<Vec<Materia
     list_views_by_space_pk(conn, space_id, sp_pk)
 }
 
-const VIEW_SELECT: &str = "SELECT view_id, relation_types_json, priority_relation_types_json, source_context_id, source_cell_types_json, exclude_target_contexts_json, max_depth, max_visited_per_source FROM hg_mat_views";
+const VIEW_SELECT: &str = "SELECT view_id, relation_types_json, priority_relation_types_json, source_context_id, source_cell_types_json, exclude_target_contexts_json, exclude_target_cell_types_json, max_depth, max_visited_per_source FROM hg_mat_views";
 
 pub(crate) fn list_views_by_space_pk(
     conn: &Connection,
@@ -252,8 +272,9 @@ fn decode_view_row(space_id: &Id, row: &rusqlite::Row<'_>) -> Result<Materialize
     let src_ctx_raw: Option<String> = row.get(3).map_err(|err| sql_err("view.src_ctx", err))?;
     let src_types_json: String = row.get(4).map_err(|err| sql_err("view.src_types", err))?;
     let excl_json: String = row.get(5).map_err(|err| sql_err("view.excl", err))?;
-    let max_depth: i64 = row.get(6).map_err(|err| sql_err("view.depth", err))?;
-    let max_visited: Option<i64> = row.get(7).map_err(|err| sql_err("view.cap", err))?;
+    let excl_types_json: String = row.get(6).map_err(|err| sql_err("view.excl_types", err))?;
+    let max_depth: i64 = row.get(7).map_err(|err| sql_err("view.depth", err))?;
+    let max_visited: Option<i64> = row.get(8).map_err(|err| sql_err("view.cap", err))?;
     Ok(MaterializedReachSpec {
         view_id,
         space_id: space_id.clone(),
@@ -262,6 +283,7 @@ fn decode_view_row(space_id: &Id, row: &rusqlite::Row<'_>) -> Result<Materialize
         source_context_id: src_ctx_raw.map(Id::new).transpose()?,
         source_cell_types: from_json("decode_view.src_types", &src_types_json)?,
         exclude_target_contexts: from_json("decode_view.excl", &excl_json)?,
+        exclude_target_cell_types: from_json("decode_view.excl_types", &excl_types_json)?,
         max_depth: max_depth.max(1) as usize,
         max_visited_per_source: max_visited.map(|v| v.max(1) as usize),
     })

@@ -46,13 +46,16 @@ pub(crate) fn rebuild_view_rows(
         .map_err(|err| sql_err("rebuild_view.delete", err))?
         .execute(params![sp_pk, spec.view_id])
         .map_err(|err| sql_err("rebuild_view.delete_exec", err))?;
+    let excluded_types = load_excluded_type_pks(conn, sp_pk, &spec.exclude_target_cell_types)?;
     let adj = load_adj_graph(
         conn,
         sp_pk,
         &spec.relation_types,
         &spec.priority_relation_types,
+        &excluded_types,
     )?;
-    let excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
+    let mut excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
+    excluded.extend(excluded_types);
     let sources = load_source_pks(conn, sp_pk, spec)?;
     let mut inserted = 0usize;
     for src_pk in sources {
@@ -76,13 +79,16 @@ fn sync_single_view(
     if seed_pks.is_empty() {
         return Ok(());
     }
+    let excluded_types = load_excluded_type_pks(conn, sp_pk, &spec.exclude_target_cell_types)?;
     let adj = load_adj_graph(
         conn,
         sp_pk,
         &spec.relation_types,
         &spec.priority_relation_types,
+        &excluded_types,
     )?;
-    let excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
+    let mut excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
+    excluded.extend(excluded_types);
     let affected = reverse_bfs(&seed_pks, &adj.rev, spec.max_depth);
     for src_pk in affected {
         delete_source_rows(conn, sp_pk, &spec.view_id, src_pk)?;
@@ -167,9 +173,8 @@ fn resolve_surviving_pks(conn: &Connection, ids: &BTreeSet<Id>) -> Result<BTreeS
     Ok(pks)
 }
 
-fn record_edge(
+fn record_fwd(
     fwd_map: &mut BTreeMap<i64, BTreeMap<i64, bool>>,
-    rev_map: &mut BTreeMap<i64, BTreeSet<i64>>,
     from_pk: i64,
     to_pk: i64,
     edge_prio: bool,
@@ -180,6 +185,9 @@ fn record_edge(
         .entry(to_pk)
         .and_modify(|prev| *prev = *prev || edge_prio)
         .or_insert(edge_prio);
+}
+
+fn record_rev(rev_map: &mut BTreeMap<i64, BTreeSet<i64>>, from_pk: i64, to_pk: i64) {
     rev_map.entry(to_pk).or_default().insert(from_pk);
 }
 
@@ -188,6 +196,7 @@ fn load_adj_graph(
     sp_pk: i64,
     relation_types: &[String],
     priority_types: &[String],
+    excluded_type_pks: &BTreeSet<i64>,
 ) -> Result<AdjGraph> {
     let mut fwd_map: BTreeMap<i64, BTreeMap<i64, bool>> = BTreeMap::new();
     let mut rev_map: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
@@ -211,10 +220,18 @@ fn load_adj_graph(
         if !relation_types.is_empty() && !relation_types.iter().any(|r| r == &rel) {
             continue;
         }
-        let edge_prio = priority_types.is_empty() || priority_types.iter().any(|r| r == &rel);
-        record_edge(&mut fwd_map, &mut rev_map, from_pk, to_pk, edge_prio);
+        // Keep reverse edges for excluded types so type reclassification invalidates upstream sources.
+        record_rev(&mut rev_map, from_pk, to_pk);
         if orient == "undirected" {
-            record_edge(&mut fwd_map, &mut rev_map, to_pk, from_pk, edge_prio);
+            record_rev(&mut rev_map, to_pk, from_pk);
+        }
+        if excluded_type_pks.contains(&from_pk) || excluded_type_pks.contains(&to_pk) {
+            continue;
+        }
+        let edge_prio = priority_types.is_empty() || priority_types.iter().any(|r| r == &rel);
+        record_fwd(&mut fwd_map, from_pk, to_pk, edge_prio);
+        if orient == "undirected" {
+            record_fwd(&mut fwd_map, to_pk, from_pk, edge_prio);
         }
     }
     let fwd = fwd_map
@@ -226,6 +243,29 @@ fn load_adj_graph(
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect();
     Ok(AdjGraph { fwd, rev })
+}
+
+fn load_excluded_type_pks(
+    conn: &Connection,
+    sp_pk: i64,
+    excluded_types: &[String],
+) -> Result<BTreeSet<i64>> {
+    let mut out = BTreeSet::new();
+    if excluded_types.is_empty() {
+        return Ok(out);
+    }
+    let mut stmt = conn
+        .prepare_cached("SELECT cell_pk FROM hg_cells WHERE space_pk = ?1 AND cell_type = ?2")
+        .map_err(|err| sql_err("mat_excl_type.prepare", err))?;
+    for ctype in excluded_types {
+        let rows = stmt
+            .query_map(params![sp_pk, ctype], |r| r.get::<_, i64>(0))
+            .map_err(|err| sql_err("mat_excl_type.query", err))?;
+        for item in rows {
+            out.insert(item.map_err(|err| sql_err("mat_excl_type.row", err))?);
+        }
+    }
+    Ok(out)
 }
 
 fn load_excluded_pks(

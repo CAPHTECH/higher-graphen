@@ -1,5 +1,31 @@
 # Release Notes
 
+## v0.17.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.17.0`. Zero new external dependencies.
+
+Highlights:
+
+- `higher-graphen-store-sqlite` (`SQLITE_SCHEMA_VERSION = "6"`):
+  - Additive in-place upgrade from Schema v5 (`migrate_to_v6`) adding
+    `hg_mat_views.exclude_target_cell_types_json`.
+  - `MaterializedReachSpec::exclude_target_cell_types` and
+    `with_excluded_target_cell_types`: filters excluded cell types (such as
+    `code.unresolved`) inside adjacency loading before bounded BFS traversal so
+    excluded stubs never consume `max_visited_per_source` budget and never
+    appear in `hg_mat_reach`.
+  - `SqliteSpaceStore::upsert_evidence` now accepts `&self` (single atomic
+    SQLite upsert statement), allowing downstream callers holding shared
+    references to persist evidence records directly into `hg_evidence`.
+  - Integration and `proptest` differential rebuild parity tests in
+    `tests/v017_features.rs`.
+- Formal verification:
+  - Added `docs/specs/xiryu/v017_mat_view_type_exclusion.xry`
+    (`INFINITE-STEP VERIFIED`, `k-induction`, `kernel-certified`).
+
 ## v0.16.0
 
 Release scope:

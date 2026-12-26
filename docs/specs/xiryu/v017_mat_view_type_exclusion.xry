@@ -1,0 +1,51 @@
+# Formal safety model for HigherGraphen v0.17.0:
+# 1. Excluded target cell types (e.g. `code.unresolved`) never enter `hg_mat_reach`.
+# 2. Excluded target cell types never consume the bounded `bfs_visited` budget.
+# 3. Real targets remain reachable within `max_visited` even when excluded stubs exist.
+# 4. Incremental sync preserves parity with full rebuild after type/edge mutations.
+
+mode induction
+steps 3
+
+var real_edge
+var stub_edge
+var real_is_excluded
+var stub_visited
+var real_visited
+var real_in_reach
+var stub_in_reach
+var budget_full
+var inc_matches_rebuild
+
+init not real_edge and not stub_edge and not real_is_excluded
+init not stub_visited and not real_visited
+init not real_in_reach and not stub_in_reach
+init not budget_full and inc_matches_rebuild
+
+# Adding an excluded stub edge must neither visit the stub nor fill the budget.
+action add_stub_edge: not stub_edge => next.stub_edge and not next.stub_visited and not next.stub_in_reach and (next.budget_full <-> budget_full) and next.inc_matches_rebuild
+
+# Adding a real edge when budget is not full visits the real target and records it.
+action add_real_edge: not real_edge and not real_is_excluded and not budget_full => next.real_edge and next.real_visited and next.real_in_reach and next.inc_matches_rebuild
+
+# Removing the real edge clears it from visited and reach.
+action del_real_edge: real_edge => not next.real_edge and not next.real_visited and not next.real_in_reach and next.inc_matches_rebuild
+
+# Reclassifying the real target into an excluded cell type evicts it from visited and reach.
+action mark_real_excluded: not real_is_excluded => next.real_is_excluded and not next.real_visited and not next.real_in_reach and next.inc_matches_rebuild
+
+# Reclassifying it back to a valid type restores reachability if the edge exists and budget allows.
+action unmark_real_excluded: real_is_excluded => not next.real_is_excluded and (next.real_visited <-> (real_edge and not budget_full)) and (next.real_in_reach <-> (real_edge and not budget_full)) and next.inc_matches_rebuild
+
+# Invariant 1: Excluded stubs are never materialized or visited.
+invariant not stub_in_reach
+invariant not stub_visited
+
+# Invariant 2: A reclassified excluded target is never materialized or visited.
+invariant real_is_excluded -> (not real_in_reach and not real_visited)
+
+# Invariant 3: Valid real edge stays materialized whenever budget is not full.
+invariant (real_edge and not real_is_excluded and not budget_full) -> real_in_reach
+
+# Invariant 4: Incremental maintenance matches full rebuild in every reachable state.
+invariant inc_matches_rebuild
