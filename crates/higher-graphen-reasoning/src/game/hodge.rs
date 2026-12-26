@@ -53,9 +53,12 @@ pub struct BestResponseCycle {
     pub profile_indices: Vec<usize>,
     /// Deviating player index for each step `k -> (k + 1) mod len`.
     pub deviating_players: Vec<usize>,
-    /// Strictly positive payoff gain `du` on each step.
+    /// Rounded `f64` payoff gain `du` on each step.
+    ///
+    /// Note: equilibrium and best-response decisions compare exact `BigInt` dyadic
+    /// values internally, so a tiny excess (e.g. `eps + 2^-95`) may display as `eps`.
     pub step_gains: Vec<f64>,
-    /// Total circulation (sum of step gains) around the cycle.
+    /// Rounded `f64` total circulation (sum of `step_gains`) around the cycle.
     pub total_gain: f64,
 }
 
@@ -610,12 +613,12 @@ fn build_cycle_counterexample(
         .collect::<Vec<String>>()
         .join(",");
     let mut ce = Counterexample::new(format!(
-        "best-response cycle of length {} with total gain {:.4}",
+        "best-response cycle of length {} with total gain {:e}",
         cycle.profile_indices.len(),
         cycle.total_gain
     ))?
     .with_assignment("cycle_length", cycle.profile_indices.len().to_string())?
-    .with_assignment("total_gain", format!("{:.6}", cycle.total_gain))?
+    .with_assignment("total_gain", format!("{:e}", cycle.total_gain))?
     .with_assignment("potential_closeness", format!("{potential_closeness:.6}"))?
     .with_assignment("curl_ratio", format!("{curl_ratio:.6}"))?
     .with_assignment("deviating_players", players)?;

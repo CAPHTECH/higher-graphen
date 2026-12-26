@@ -426,3 +426,24 @@ fn watermark_roles_preserve_serde_compat_and_three_state_freshness() {
         FreshnessState::Stale
     );
 }
+
+#[test]
+fn tied_non_preferred_coverage_snapshots_are_permutation_invariant() {
+    let digests = BTreeMap::from([("k1".to_owned(), "d1".to_owned())]);
+    let cfg = AssuranceEvalConfig::default();
+    let subjects = vec![bare_subject("fn:a")];
+
+    let lcov_fresh = cov_rec("ev:1", "fn:a", "lcov", 10, 3).with_watermarks(vec![wm("k1", "d1")]);
+    let xiryu_stale = cov_rec("ev:2", "fn:a", "xiryu", 10, 3);
+
+    let forward = evaluate_assurance(
+        &subjects,
+        &[lcov_fresh.clone(), xiryu_stale.clone()],
+        &digests,
+        &cfg,
+    );
+    let reversed = evaluate_assurance(&subjects, &[xiryu_stale, lcov_fresh], &digests, &cfg);
+    assert_eq!(forward, reversed);
+    // Lexicographically smaller kind ("lcov" < "xiryu") wins deterministically.
+    assert_eq!(forward.entries[0].tier, AssuranceTier::Executed);
+}
