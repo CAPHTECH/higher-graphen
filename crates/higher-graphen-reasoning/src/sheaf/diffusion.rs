@@ -1,6 +1,9 @@
 //! Real-valued cellular sheaf Laplacian, damped diffusion, and Dirichlet harmonic extension.
 
-use super::diffusion_types::{bad_field, checked_len, dot, ensure_finite, scaled_norm2};
+use super::diffusion_types::{
+    bad_field, certify_qr_lower_bound, checked_len, checked_vec_bytes, dot, ensure_finite,
+    scaled_norm2, validate_assignment_map, validate_config, validate_sheaf,
+};
 pub use super::diffusion_types::{
     EdgeDisagreementWitness, RealCellularSheaf, RealEdgeRestriction, RealMatrix,
     RealSheafEnergyReport, SheafDiffusionConfig, SheafDiffusionInput, SheafDiffusionReport,
@@ -8,10 +11,11 @@ pub use super::diffusion_types::{
 };
 use crate::obstruction::{Counterexample, Obstruction, ObstructionExplanation, ObstructionType};
 use higher_graphen_core::{Confidence, Id, Provenance, Result, Severity, SourceKind, SourceRef};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-const CERTIFICATION_TOL_CAP: f64 = 1e-6;
 const CG_BREAKDOWN_RATIO: f64 = 1e-30;
+const MAX_CERT_ROWS: usize = 256;
+const MAX_CERT_COLS: usize = 128;
 
 struct SheafLayout<'a> {
     v_offsets: BTreeMap<Id, (usize, usize)>,
@@ -32,115 +36,16 @@ struct SolverOutcome {
     effective_step_size: Option<f64>,
 }
 
-fn validate_restriction(
-    sheaf: &RealCellularSheaf,
-    r: &RealEdgeRestriction,
-    seen_edges: &mut BTreeSet<Id>,
-) -> Result<()> {
-    if !seen_edges.insert(r.edge_id.clone()) {
-        return Err(bad_field("sheaf.edge_id", "duplicate edge restriction id"));
-    }
-    let du = lookup_dim(&sheaf.vertex_stalk_dims, &r.from_vertex, "from_vertex")?;
-    let dv = lookup_dim(&sheaf.vertex_stalk_dims, &r.to_vertex, "to_vertex")?;
-    let de = lookup_dim(&sheaf.edge_stalk_dims, &r.edge_id, "edge_id")?;
-    validate_matrix_shape(&r.from_matrix, de, du, "sheaf.from_matrix")?;
-    validate_matrix_shape(&r.to_matrix, de, dv, "sheaf.to_matrix")
-}
-
-fn lookup_dim(dims: &BTreeMap<Id, usize>, id: &Id, label: &str) -> Result<usize> {
-    dims.get(id)
-        .copied()
-        .ok_or_else(|| bad_field(&format!("sheaf.{label}"), "missing stalk dimension"))
-}
-
-fn validate_matrix_shape(mat: &RealMatrix, rows: usize, cols: usize, field: &str) -> Result<()> {
-    mat.validate(field)?;
-    if mat.rows != rows || mat.cols != cols {
-        return Err(bad_field(
-            field,
-            "matrix shape must match (edge_dim, vertex_dim)",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_sheaf(sheaf: &RealCellularSheaf) -> Result<()> {
-    let mut seen_edges = BTreeSet::new();
-    for r in &sheaf.restrictions {
-        validate_restriction(sheaf, r, &mut seen_edges)?;
-    }
-    Ok(())
-}
-
-fn validate_config(config: &SheafDiffusionConfig) -> Result<()> {
-    ensure_finite(config.damping, "sheaf.config.damping")?;
-    if config.damping <= 0.0 || config.damping > 1.0 {
-        return Err(bad_field(
-            "sheaf.config.damping",
-            "damping must be in (0, 1]",
-        ));
-    }
-    if let Some(step) = config.step_size {
-        ensure_finite(step, "sheaf.config.step_size")?;
-        if step <= 0.0 {
-            return Err(bad_field("sheaf.config.step_size", "step_size must be > 0"));
-        }
-    }
-    ensure_finite(config.tolerance, "sheaf.config.tolerance")?;
-    if config.tolerance < 0.0 {
-        return Err(bad_field(
-            "sheaf.config.tolerance",
-            "tolerance must be >= 0",
-        ));
-    }
-    ensure_finite(config.obstruction_eps, "sheaf.config.obstruction_eps")?;
-    if config.obstruction_eps < 0.0 {
-        return Err(bad_field(
-            "sheaf.config.obstruction_eps",
-            "obstruction_eps must be >= 0",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_assignment_map(
-    sheaf: &RealCellularSheaf,
-    assignment: &BTreeMap<Id, Vec<f64>>,
-    field: &str,
-    require_all: bool,
-) -> Result<()> {
-    for (vid, vec) in assignment {
-        let dim = *sheaf
-            .vertex_stalk_dims
-            .get(vid)
-            .ok_or_else(|| bad_field(field, "assignment references unknown vertex"))?;
-        if vec.len() != dim {
-            return Err(bad_field(
-                field,
-                "stalk vector length must match vertex stalk dim",
-            ));
-        }
-        if vec.iter().any(|v| !v.is_finite()) {
-            return Err(bad_field(field, "stalk vector entries must be finite"));
-        }
-    }
-    if require_all && assignment.len() != sheaf.vertex_stalk_dims.len() {
-        return Err(bad_field(
-            field,
-            "assignment must include every vertex in sheaf",
-        ));
-    }
-    Ok(())
-}
-
 fn build_layout(sheaf: &RealCellularSheaf) -> Result<SheafLayout<'_>> {
     let mut v_offsets = BTreeMap::new();
     let mut total_dim = 0usize;
     for (vid, &dim) in &sheaf.vertex_stalk_dims {
+        let _ = checked_vec_bytes::<f64>(dim, "sheaf.vertex_stalk_dims")?;
         v_offsets.insert(vid.clone(), (total_dim, dim));
         total_dim = total_dim
             .checked_add(dim)
             .ok_or_else(|| bad_field("sheaf.vertex_stalk_dims", "total dimension overflow"))?;
+        let _ = checked_vec_bytes::<f64>(total_dim, "sheaf.vertex_stalk_dims")?;
     }
     let mut by_edge: BTreeMap<&Id, &RealEdgeRestriction> = BTreeMap::new();
     for r in &sheaf.restrictions {
@@ -157,9 +62,10 @@ fn pack_state(
     layout: &SheafLayout<'_>,
     initial: &BTreeMap<Id, Vec<f64>>,
     pins: &BTreeMap<Id, Vec<f64>>,
-) -> (Vec<f64>, Vec<bool>) {
-    let mut x = vec![0.0; layout.total_dim];
-    let mut pinned_mask = vec![false; layout.total_dim];
+) -> Result<(Vec<f64>, Vec<bool>)> {
+    let n = checked_vec_bytes::<f64>(layout.total_dim, "sheaf.state")?;
+    let mut x = vec![0.0; n];
+    let mut pinned_mask = vec![false; n];
     for (vid, &(start, dim)) in &layout.v_offsets {
         if let Some(vals) = initial.get(vid) {
             x[start..start + dim].copy_from_slice(vals);
@@ -171,7 +77,7 @@ fn pack_state(
             }
         }
     }
-    (x, pinned_mask)
+    Ok((x, pinned_mask))
 }
 
 fn unpack_state(layout: &SheafLayout<'_>, x: &[f64]) -> BTreeMap<Id, Vec<f64>> {
@@ -183,34 +89,45 @@ fn unpack_state(layout: &SheafLayout<'_>, x: &[f64]) -> BTreeMap<Id, Vec<f64>> {
 }
 
 fn add_edge_residual(buf: &mut [f64], mat: &RealMatrix, x_slice: &[f64], sign: f64) -> Result<()> {
-    if mat.cols == 0 {
-        return Ok(());
-    }
-    for (slot, row) in buf.iter_mut().zip(mat.data.chunks_exact(mat.cols)) {
-        let val: f64 = row.iter().zip(x_slice.iter()).map(|(&m, &x)| m * x).sum();
+    for (r, slot) in buf.iter_mut().enumerate() {
+        let val: f64 = mat
+            .row_slice_validated(r)
+            .iter()
+            .zip(x_slice.iter())
+            .map(|(&m, &x)| m * x)
+            .sum();
         *slot += sign * val;
         ensure_finite(*slot, "sheaf.edge_residual")?;
     }
     Ok(())
 }
 
-fn add_transpose_action(
-    out_slice: &mut [f64],
-    mat: &RealMatrix,
-    edge_vec: &[f64],
-    sign: f64,
-) -> Result<()> {
-    if mat.cols == 0 {
-        return Ok(());
-    }
-    for (&ev, row) in edge_vec.iter().zip(mat.data.chunks_exact(mat.cols)) {
-        let scaled = sign * ev;
-        for (dst, &m) in out_slice.iter_mut().zip(row.iter()) {
-            *dst += scaled * m;
-            ensure_finite(*dst, "sheaf.laplacian_apply")?;
+fn edge_row_entries(
+    layout: &SheafLayout<'_>,
+    r: &RealEdgeRestriction,
+    row_idx: usize,
+) -> Result<Vec<(usize, f64)>> {
+    let (su, _) = layout.v_offsets[&r.from_vertex];
+    let (sv, _) = layout.v_offsets[&r.to_vertex];
+    let mut combined: BTreeMap<usize, f64> = BTreeMap::new();
+    for (c, &v) in r
+        .from_matrix
+        .row_slice_validated(row_idx)
+        .iter()
+        .enumerate()
+    {
+        if v != 0.0 {
+            *combined.entry(su + c).or_insert(0.0) += v;
         }
     }
-    Ok(())
+    for (c, &v) in r.to_matrix.row_slice_validated(row_idx).iter().enumerate() {
+        if v != 0.0 {
+            let entry = combined.entry(sv + c).or_insert(0.0);
+            *entry -= v;
+            ensure_finite(*entry, "sheaf.coboundary")?;
+        }
+    }
+    Ok(combined.into_iter().filter(|&(_, v)| v != 0.0).collect())
 }
 
 fn compute_edge_diff(
@@ -220,50 +137,70 @@ fn compute_edge_diff(
 ) -> Result<Vec<f64>> {
     let (su, du) = layout.v_offsets[&r.from_vertex];
     let (sv, dv) = layout.v_offsets[&r.to_vertex];
-    let mut diff = vec![0.0; r.from_matrix.rows];
+    let rows = checked_vec_bytes::<f64>(r.from_matrix.rows, "sheaf.edge_residual")?;
+    let mut diff = vec![0.0; rows];
     add_edge_residual(&mut diff, &r.from_matrix, &x[su..su + du], 1.0)?;
     add_edge_residual(&mut diff, &r.to_matrix, &x[sv..sv + dv], -1.0)?;
     Ok(diff)
 }
 
-fn apply_laplacian_and_edge_norm(layout: &SheafLayout<'_>, x: &[f64]) -> Result<(Vec<f64>, f64)> {
-    let mut lx = vec![0.0; layout.total_dim];
+fn scaled_residual_and_edge_norm(
+    layout: &SheafLayout<'_>,
+    x: &[f64],
+    jacobi: &JacobiScaling,
+) -> Result<(Vec<f64>, f64, f64)> {
+    let mut r_scaled = vec![0.0; layout.total_dim];
+    let mut r_unscaled = vec![0.0; layout.total_dim];
     let mut edge_norms = Vec::with_capacity(layout.ordered_edges.len());
     for r in &layout.ordered_edges {
-        let (su, du) = layout.v_offsets[&r.from_vertex];
-        let (sv, dv) = layout.v_offsets[&r.to_vertex];
         let diff = compute_edge_diff(layout, r, x)?;
         edge_norms.push(scaled_norm2(&diff, "sheaf.edge_residual")?);
-        add_transpose_action(&mut lx[su..su + du], &r.from_matrix, &diff, 1.0)?;
-        add_transpose_action(&mut lx[sv..sv + dv], &r.to_matrix, &diff, -1.0)?;
+        for (row_idx, &ev) in diff.iter().enumerate() {
+            if ev == 0.0 {
+                continue;
+            }
+            for (col, val) in edge_row_entries(layout, r, row_idx)? {
+                if jacobi.active[col] {
+                    // Divide by column norm BEFORE multiplying by `ev` to prevent underflow (F2).
+                    let scaled_entry = val / jacobi.col_norms[col];
+                    r_scaled[col] -= scaled_entry * ev;
+                    ensure_finite(r_scaled[col], "sheaf.scaled_residual")?;
+                    r_unscaled[col] -= val * ev;
+                    ensure_finite(r_unscaled[col], "sheaf.residual_norm")?;
+                }
+            }
+        }
     }
-    let total_edge_norm = scaled_norm2(&edge_norms, "sheaf.edge_residual")?;
-    Ok((lx, total_edge_norm))
+    let unscaled_norm = scaled_norm2(&r_unscaled, "sheaf.residual_norm")?;
+    let edge_norm = scaled_norm2(&edge_norms, "sheaf.edge_residual")?;
+    Ok((r_scaled, unscaled_norm, edge_norm))
 }
 
-fn edge_row_entries(
+fn apply_scaled_laplacian(
     layout: &SheafLayout<'_>,
-    r: &RealEdgeRestriction,
-    row_idx: usize,
-) -> Result<Vec<(usize, f64)>> {
-    let (su, du) = layout.v_offsets[&r.from_vertex];
-    let (sv, dv) = layout.v_offsets[&r.to_vertex];
-    let mut combined: BTreeMap<usize, f64> = BTreeMap::new();
-    for c in 0..du {
-        let v = r.from_matrix.get(row_idx, c)?;
-        if v != 0.0 {
-            *combined.entry(su + c).or_insert(0.0) += v;
+    p_hat: &[f64],
+    jacobi: &JacobiScaling,
+) -> Result<Vec<f64>> {
+    let mut out = vec![0.0; layout.total_dim];
+    for r in &layout.ordered_edges {
+        for row_idx in 0..r.from_matrix.rows {
+            let entries = edge_row_entries(layout, r, row_idx)?;
+            let mut y = 0.0;
+            for &(col, val) in &entries {
+                if jacobi.active[col] {
+                    y += (val / jacobi.col_norms[col]) * p_hat[col];
+                }
+            }
+            ensure_finite(y, "sheaf.solver.scale")?;
+            for &(col, val) in &entries {
+                if jacobi.active[col] {
+                    out[col] += (val / jacobi.col_norms[col]) * y;
+                    ensure_finite(out[col], "sheaf.solver.scale")?;
+                }
+            }
         }
     }
-    for c in 0..dv {
-        let v = r.to_matrix.get(row_idx, c)?;
-        if v != 0.0 {
-            let entry = combined.entry(sv + c).or_insert(0.0);
-            *entry -= v;
-            ensure_finite(*entry, "sheaf.coboundary")?;
-        }
-    }
-    Ok(combined.into_iter().filter(|&(_, v)| v != 0.0).collect())
+    Ok(out)
 }
 
 fn update_col_max(max_abs: &mut [f64], entries: &[(usize, f64)]) {
@@ -401,57 +338,12 @@ pub fn evaluate_real_sheaf_energy(
     validate_assignment_map(sheaf, assignment, "sheaf.assignment", true)?;
     let layout = build_layout(sheaf)?;
     let empty_pins = BTreeMap::new();
-    let (x, _) = pack_state(&layout, assignment, &empty_pins);
+    let (x, _) = pack_state(&layout, assignment, &empty_pins)?;
     let (total_energy, edge_disagreements) = evaluate_energy_packed(&layout, &x)?;
     Ok(RealSheafEnergyReport {
         total_energy,
         edge_disagreements,
     })
-}
-
-fn scaled_residual(
-    layout: &SheafLayout<'_>,
-    x: &[f64],
-    jacobi: &JacobiScaling,
-) -> Result<(Vec<f64>, f64, f64)> {
-    let (lx, edge_norm) = apply_laplacian_and_edge_norm(layout, x)?;
-    let mut r_scaled = vec![0.0; layout.total_dim];
-    let mut r_unscaled = vec![0.0; layout.total_dim];
-    for i in 0..layout.total_dim {
-        if jacobi.active[i] {
-            r_unscaled[i] = -lx[i];
-            let scaled = -lx[i] / jacobi.col_norms[i];
-            ensure_finite(scaled, "sheaf.scaled_residual")?;
-            r_scaled[i] = scaled;
-        }
-    }
-    let unscaled_norm = scaled_norm2(&r_unscaled, "sheaf.residual_norm")?;
-    Ok((r_scaled, unscaled_norm, edge_norm))
-}
-
-fn apply_scaled_laplacian(
-    layout: &SheafLayout<'_>,
-    p_hat: &[f64],
-    jacobi: &JacobiScaling,
-) -> Result<Vec<f64>> {
-    let mut u = vec![0.0; layout.total_dim];
-    for i in 0..layout.total_dim {
-        if jacobi.active[i] {
-            let val = p_hat[i] / jacobi.col_norms[i];
-            ensure_finite(val, "sheaf.solver.scale")?;
-            u[i] = val;
-        }
-    }
-    let (lu, _) = apply_laplacian_and_edge_norm(layout, &u)?;
-    let mut out = vec![0.0; layout.total_dim];
-    for i in 0..layout.total_dim {
-        if jacobi.active[i] {
-            let val = lu[i] / jacobi.col_norms[i];
-            ensure_finite(val, "sheaf.solver.scale")?;
-            out[i] = val;
-        }
-    }
-    Ok(out)
 }
 
 fn relative_residual(r_scaled_norm: f64, ref_scale: f64) -> f64 {
@@ -462,25 +354,37 @@ fn relative_residual(r_scaled_norm: f64, ref_scale: f64) -> f64 {
     }
 }
 
+struct FinalizeArgs {
+    ref_scale: f64,
+    tol: f64,
+    breakdown: bool,
+    iterations_used: usize,
+    effective_step_size: Option<f64>,
+}
+
 fn finalize_outcome(
     layout: &SheafLayout<'_>,
     x: &[f64],
     jacobi: &JacobiScaling,
-    ref_scale: f64,
-    status: SheafSolveStatus,
-    iterations_used: usize,
-    effective_step_size: Option<f64>,
+    args: FinalizeArgs,
 ) -> Result<SolverOutcome> {
-    let (r_scaled, residual_norm, _) = scaled_residual(layout, x, jacobi)?;
+    let (r_scaled, residual_norm, _) = scaled_residual_and_edge_norm(layout, x, jacobi)?;
     let r_scaled_norm = scaled_norm2(&r_scaled, "sheaf.scaled_residual")?;
-    let rel = relative_residual(r_scaled_norm, ref_scale);
+    let rel = relative_residual(r_scaled_norm, args.ref_scale);
     ensure_finite(rel, "sheaf.relative_residual_norm")?;
+    let status = if rel <= args.tol {
+        SheafSolveStatus::Converged
+    } else if args.breakdown {
+        SheafSolveStatus::NumericalBreakdown
+    } else {
+        SheafSolveStatus::MaxIterationsReached
+    };
     Ok(SolverOutcome {
         status,
-        iterations_used,
+        iterations_used: args.iterations_used,
         residual_norm,
         relative_residual_norm: rel,
-        effective_step_size,
+        effective_step_size: args.effective_step_size,
     })
 }
 
@@ -501,29 +405,34 @@ fn run_damped_diffusion(
             }
         }
     };
-    let (mut r, _, e0_norm) = scaled_residual(layout, x, jacobi)?;
+    let (mut r, _, e0_norm) = scaled_residual_and_edge_norm(layout, x, jacobi)?;
     let mut r_norm = scaled_norm2(&r, "sheaf.scaled_residual")?;
     let ref_scale = r_norm.max(e0_norm);
     let mut iters = 0usize;
     while relative_residual(r_norm, ref_scale) > config.tolerance && iters < config.max_iterations {
         for i in 0..x.len() {
             if jacobi.active[i] {
-                let delta = (step * r[i]) / jacobi.col_norms[i];
-                let next = x[i] + delta;
+                let next = x[i] + (step * r[i]) / jacobi.col_norms[i];
                 ensure_finite(next, "sheaf.config.step_size")?;
                 x[i] = next;
             }
         }
-        (r, _, _) = scaled_residual(layout, x, jacobi)?;
+        (r, _, _) = scaled_residual_and_edge_norm(layout, x, jacobi)?;
         r_norm = scaled_norm2(&r, "sheaf.scaled_residual")?;
         iters += 1;
     }
-    let status = if relative_residual(r_norm, ref_scale) <= config.tolerance {
-        SheafSolveStatus::Converged
-    } else {
-        SheafSolveStatus::MaxIterationsReached
-    };
-    finalize_outcome(layout, x, jacobi, ref_scale, status, iters, Some(step))
+    finalize_outcome(
+        layout,
+        x,
+        jacobi,
+        FinalizeArgs {
+            ref_scale,
+            tol: config.tolerance,
+            breakdown: false,
+            iterations_used: iters,
+            effective_step_size: Some(step),
+        },
+    )
 }
 
 fn cg_step(
@@ -573,13 +482,21 @@ fn run_conjugate_gradient(
     jacobi: &JacobiScaling,
     config: &SheafDiffusionConfig,
 ) -> Result<SolverOutcome> {
-    let (mut r, _, e0_norm) = scaled_residual(layout, x, jacobi)?;
+    let (mut r, _, e0_norm) = scaled_residual_and_edge_norm(layout, x, jacobi)?;
     let mut r_norm = scaled_norm2(&r, "sheaf.scaled_residual")?;
     let ref_scale = r_norm.max(e0_norm);
     let mut p = r.clone();
     let mut iters = 0usize;
     let mut breakdown = false;
-    while relative_residual(r_norm, ref_scale) > config.tolerance && iters < config.max_iterations {
+    while iters < config.max_iterations {
+        if relative_residual(r_norm, ref_scale) <= config.tolerance {
+            (r, _, _) = scaled_residual_and_edge_norm(layout, x, jacobi)?;
+            r_norm = scaled_norm2(&r, "sheaf.scaled_residual")?;
+            if relative_residual(r_norm, ref_scale) <= config.tolerance {
+                break;
+            }
+            p = r.clone();
+        }
         match cg_step(layout, x, &mut r, &mut p, r_norm, jacobi)? {
             Some(next_norm) => {
                 r_norm = next_norm;
@@ -591,19 +508,79 @@ fn run_conjugate_gradient(
             }
         }
     }
-    let status = if relative_residual(r_norm, ref_scale) <= config.tolerance {
-        SheafSolveStatus::Converged
-    } else if breakdown {
-        SheafSolveStatus::NumericalBreakdown
-    } else {
-        SheafSolveStatus::MaxIterationsReached
-    };
-    finalize_outcome(layout, x, jacobi, ref_scale, status, iters, None)
+    finalize_outcome(
+        layout,
+        x,
+        jacobi,
+        FinalizeArgs {
+            ref_scale,
+            tol: config.tolerance,
+            breakdown,
+            iterations_used: iters,
+            effective_step_size: None,
+        },
+    )
+}
+
+fn build_qr_system(
+    layout: &SheafLayout<'_>,
+    x: &[f64],
+    jacobi: &JacobiScaling,
+    active_cols: &[usize],
+    k: usize,
+) -> Result<(Vec<Vec<f64>>, Vec<f64>)> {
+    let col_pos: BTreeMap<usize, usize> = active_cols
+        .iter()
+        .enumerate()
+        .map(|(p, &c)| (c, p))
+        .collect();
+    let mut cols = vec![vec![0.0; k]; active_cols.len()];
+    let mut rhs = Vec::with_capacity(k);
+    let mut row_cursor = 0usize;
+    for r in &layout.ordered_edges {
+        let diff = compute_edge_diff(layout, r, x)?;
+        for (ri, &ev) in diff.iter().enumerate() {
+            rhs.push(ev);
+            for (col, val) in edge_row_entries(layout, r, ri)? {
+                if let Some(&pos) = col_pos.get(&col) {
+                    cols[pos][row_cursor] = val / jacobi.col_norms[col];
+                }
+            }
+            row_cursor += 1;
+        }
+    }
+    Ok((cols, rhs))
+}
+
+fn certified_energy_lower_bound(
+    layout: &SheafLayout<'_>,
+    x: &[f64],
+    jacobi: &JacobiScaling,
+    dirichlet_energy: f64,
+) -> Result<Option<f64>> {
+    let active_cols: Vec<usize> = (0..layout.total_dim)
+        .filter(|&i| jacobi.active[i])
+        .collect();
+    let m = active_cols.len();
+    if m == 0 {
+        return Ok(Some(dirichlet_energy));
+    }
+    let k: usize = layout
+        .ordered_edges
+        .iter()
+        .map(|r| r.from_matrix.rows)
+        .sum();
+    if k > MAX_CERT_ROWS || m > MAX_CERT_COLS {
+        return Ok(None);
+    }
+    let (cols, rhs) = build_qr_system(layout, x, jacobi, &active_cols, k)?;
+    certify_qr_lower_bound(cols, rhs, m, k)
 }
 
 fn build_obstruction(
     space_id: &Id,
     dirichlet_energy: f64,
+    lower_bound: f64,
     eps: f64,
     witnesses: &[EdgeDisagreementWitness],
 ) -> Result<Obstruction> {
@@ -621,13 +598,14 @@ fn build_obstruction(
         "pinned Dirichlet constraints cannot be harmonized to zero sheaf energy",
     )?
     .with_assignment("dirichlet_energy", format!("{dirichlet_energy:.12e}"))?
+    .with_assignment("certified_lower_bound", format!("{lower_bound:.12e}"))?
     .with_assignment("obstruction_eps", format!("{eps:.12e}"))?;
     let mut obs = Obstruction::new(
         Id::new(format!("obs:sheaf_diffusion:{space_id}"))?,
         space_id.clone(),
         ObstructionType::FailedGluing,
         ObstructionExplanation::new(format!(
-            "pinned sheaf harmonic extension retains Dirichlet energy {dirichlet_energy:.6e} > {eps:.6e} across {} conflicting edge(s)",
+            "pinned sheaf harmonic extension has certified minimum Dirichlet energy >= {lower_bound:.6e} > {eps:.6e} across {} conflicting edge(s)",
             active.len()
         ))?,
         Severity::High,
@@ -662,7 +640,7 @@ pub fn solve_sheaf_diffusion(input: &SheafDiffusionInput) -> Result<SheafDiffusi
         false,
     )?;
     let layout = build_layout(&input.sheaf)?;
-    let (mut x, pinned) = pack_state(&layout, &input.initial_assignment, &input.dirichlet_pins);
+    let (mut x, pinned) = pack_state(&layout, &input.initial_assignment, &input.dirichlet_pins)?;
     let jacobi = compute_jacobi_scaling(&layout, &pinned)?;
     let outcome = match input.config.solver {
         SheafSolverKind::DampedDiffusion => {
@@ -674,16 +652,25 @@ pub fn solve_sheaf_diffusion(input: &SheafDiffusionInput) -> Result<SheafDiffusi
     };
     let (dirichlet_energy, edge_disagreements) = evaluate_energy_packed(&layout, &x)?;
     let has_pins = !input.dirichlet_pins.is_empty();
-    let certified = outcome.status == SheafSolveStatus::Converged
-        && outcome.relative_residual_norm <= input.config.tolerance.min(CERTIFICATION_TOL_CAP);
+    let certified_energy_lower_bound =
+        if has_pins && dirichlet_energy > input.config.obstruction_eps {
+            certified_energy_lower_bound(&layout, &x, &jacobi, dirichlet_energy)?
+        } else {
+            None
+        };
     let mut obstructions = Vec::new();
-    if has_pins && certified && dirichlet_energy > input.config.obstruction_eps {
-        obstructions.push(build_obstruction(
-            &input.sheaf.space_id,
-            dirichlet_energy,
-            input.config.obstruction_eps,
-            &edge_disagreements,
-        )?);
+    if outcome.status == SheafSolveStatus::Converged {
+        if let Some(lb) = certified_energy_lower_bound {
+            if lb > input.config.obstruction_eps {
+                obstructions.push(build_obstruction(
+                    &input.sheaf.space_id,
+                    dirichlet_energy,
+                    lb,
+                    input.config.obstruction_eps,
+                    &edge_disagreements,
+                )?);
+            }
+        }
     }
     Ok(SheafDiffusionReport {
         stalk_values: unpack_state(&layout, &x),
@@ -697,6 +684,7 @@ pub fn solve_sheaf_diffusion(input: &SheafDiffusionInput) -> Result<SheafDiffusi
         relative_residual_norm: outcome.relative_residual_norm,
         effective_step_size: outcome.effective_step_size,
         has_pins,
+        certified_energy_lower_bound,
         obstructions,
     })
 }

@@ -3,7 +3,10 @@
 use crate::obstruction::Obstruction;
 use higher_graphen_core::{CoreError, Id, Result};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Maximum byte size allowed for any single sheaf matrix or vector allocation (128 MiB).
+pub(super) const MAX_SHEAF_ALLOC_BYTES: usize = 128 * 1024 * 1024;
 
 /// Dense row-major real matrix `R^{rows x cols}`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -36,14 +39,14 @@ impl<'de> Deserialize<'de> for RealMatrix {
 }
 
 impl RealMatrix {
-    /// Creates a dense row-major matrix after checking shape and finiteness.
+    /// Creates a dense row-major matrix after checking shape, byte budget, and finiteness.
     pub fn from_row_major(rows: usize, cols: usize, data: Vec<f64>) -> Result<Self> {
         let mat = Self { rows, cols, data };
         mat.validate("sheaf.matrix")?;
         Ok(mat)
     }
 
-    /// Creates a `dim x dim` identity matrix with checked dimension arithmetic.
+    /// Creates a `dim x dim` identity matrix with checked dimension and byte-budget arithmetic.
     pub fn identity(dim: usize) -> Result<Self> {
         Self::scale(dim, 1.0)
     }
@@ -93,8 +96,10 @@ impl RealMatrix {
         Ok(Self { rows, cols, data })
     }
 
-    /// Validates storage length and finiteness of every entry.
+    /// Validates storage length, row/column byte budgets, and finiteness of every entry.
     pub fn validate(&self, field: &str) -> Result<()> {
+        let _ = checked_vec_bytes::<f64>(self.rows, field)?;
+        let _ = checked_vec_bytes::<f64>(self.cols, field)?;
         let expected = checked_len(self.rows, self.cols, field)?;
         if self.data.len() != expected {
             return Err(bad_field(field, "data length must equal rows * cols"));
@@ -118,6 +123,15 @@ impl RealMatrix {
             .ok_or_else(|| bad_field("sheaf.matrix.get", "matrix storage out of bounds"))
     }
 
+    /// Returns the slice for `row` assuming `self.validate` has already succeeded.
+    pub(super) fn row_slice_validated(&self, row: usize) -> &[f64] {
+        if self.cols == 0 {
+            return &[];
+        }
+        let start = row * self.cols;
+        &self.data[start..start + self.cols]
+    }
+
     /// Computes `self * x` after validating matrix storage and vector length/finiteness.
     pub fn apply(&self, x: &[f64]) -> Result<Vec<f64>> {
         self.validate("sheaf.matrix.apply")?;
@@ -133,7 +147,7 @@ impl RealMatrix {
                 "input vector entries must be finite",
             ));
         }
-        let mut out = Vec::with_capacity(self.rows);
+        let mut out = Vec::with_capacity(checked_vec_bytes::<f64>(self.rows, "sheaf.matrix")?);
         if self.cols == 0 {
             out.resize(self.rows, 0.0);
             return Ok(out);
@@ -217,7 +231,7 @@ pub enum SheafSolverKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SheafSolveStatus {
-    /// Jacobi-scaled free residual satisfied the scale-aware stopping tolerance.
+    /// Recomputed true Jacobi-scaled free residual satisfied the scale-aware stopping tolerance.
     Converged,
     /// Solver reached `max_iterations` before satisfying the stopping tolerance.
     MaxIterationsReached,
@@ -333,7 +347,10 @@ pub struct SheafDiffusionReport {
     pub effective_step_size: Option<f64>,
     /// Whether non-empty Dirichlet pins constrained the solve.
     pub has_pins: bool,
-    /// Obstructions emitted only when a tightly converged pinned solve retains energy `> obstruction_eps`.
+    /// Conservative QR-certified lower bound on `E_min` when available (`m = 0` or full-rank QR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certified_energy_lower_bound: Option<f64>,
+    /// Obstructions emitted only when a certified lower bound proves `E_min > obstruction_eps`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub obstructions: Vec<Obstruction>,
 }
@@ -368,9 +385,21 @@ pub(super) fn ensure_finite(value: f64, field: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn checked_vec_bytes<T>(len: usize, field: &str) -> Result<usize> {
+    let bytes = len
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| bad_field(field, "allocation size overflows usize"))?;
+    if bytes > isize::MAX as usize || bytes > MAX_SHEAF_ALLOC_BYTES {
+        return Err(bad_field(field, "allocation size exceeds byte budget"));
+    }
+    Ok(len)
+}
+
 pub(super) fn checked_len(rows: usize, cols: usize, field: &str) -> Result<usize> {
-    rows.checked_mul(cols)
-        .ok_or_else(|| bad_field(field, "matrix dimensions overflow usize"))
+    let len = rows
+        .checked_mul(cols)
+        .ok_or_else(|| bad_field(field, "matrix dimensions overflow usize"))?;
+    checked_vec_bytes::<f64>(len, field)
 }
 
 pub(super) fn checked_index(row: usize, cols: usize, col: usize, field: &str) -> Result<usize> {
@@ -405,4 +434,206 @@ pub(super) fn scaled_norm2(values: &[f64], field: &str) -> Result<f64> {
     let norm = max_abs * sum_sq.sqrt();
     ensure_finite(norm, field)?;
     Ok(norm)
+}
+
+pub(super) fn validate_config(config: &SheafDiffusionConfig) -> Result<()> {
+    ensure_finite(config.damping, "sheaf.config.damping")?;
+    if config.damping <= 0.0 || config.damping > 1.0 {
+        return Err(bad_field(
+            "sheaf.config.damping",
+            "damping must be in (0, 1]",
+        ));
+    }
+    if let Some(step) = config.step_size {
+        ensure_finite(step, "sheaf.config.step_size")?;
+        if step <= 0.0 {
+            return Err(bad_field("sheaf.config.step_size", "step_size must be > 0"));
+        }
+    }
+    ensure_finite(config.tolerance, "sheaf.config.tolerance")?;
+    if config.tolerance < 0.0 {
+        return Err(bad_field(
+            "sheaf.config.tolerance",
+            "tolerance must be >= 0",
+        ));
+    }
+    ensure_finite(config.obstruction_eps, "sheaf.config.obstruction_eps")?;
+    if config.obstruction_eps < 0.0 {
+        return Err(bad_field(
+            "sheaf.config.obstruction_eps",
+            "obstruction_eps must be >= 0",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_restriction(
+    sheaf: &RealCellularSheaf,
+    r: &RealEdgeRestriction,
+    seen_edges: &mut BTreeSet<Id>,
+) -> Result<()> {
+    if !seen_edges.insert(r.edge_id.clone()) {
+        return Err(bad_field("sheaf.edge_id", "duplicate edge restriction id"));
+    }
+    let du = lookup_dim(&sheaf.vertex_stalk_dims, &r.from_vertex, "from_vertex")?;
+    let dv = lookup_dim(&sheaf.vertex_stalk_dims, &r.to_vertex, "to_vertex")?;
+    let de = lookup_dim(&sheaf.edge_stalk_dims, &r.edge_id, "edge_id")?;
+    validate_matrix_shape(&r.from_matrix, de, du, "sheaf.from_matrix")?;
+    validate_matrix_shape(&r.to_matrix, de, dv, "sheaf.to_matrix")
+}
+
+fn lookup_dim(dims: &BTreeMap<Id, usize>, id: &Id, label: &str) -> Result<usize> {
+    dims.get(id)
+        .copied()
+        .ok_or_else(|| bad_field(&format!("sheaf.{label}"), "missing stalk dimension"))
+}
+
+fn validate_matrix_shape(mat: &RealMatrix, rows: usize, cols: usize, field: &str) -> Result<()> {
+    mat.validate(field)?;
+    if mat.rows != rows || mat.cols != cols {
+        return Err(bad_field(
+            field,
+            "matrix shape must match (edge_dim, vertex_dim)",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_sheaf(sheaf: &RealCellularSheaf) -> Result<()> {
+    let mut seen_edges = BTreeSet::new();
+    for r in &sheaf.restrictions {
+        validate_restriction(sheaf, r, &mut seen_edges)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_assignment_map(
+    sheaf: &RealCellularSheaf,
+    assignment: &BTreeMap<Id, Vec<f64>>,
+    field: &str,
+    require_all: bool,
+) -> Result<()> {
+    for (vid, vec) in assignment {
+        let dim = *sheaf
+            .vertex_stalk_dims
+            .get(vid)
+            .ok_or_else(|| bad_field(field, "assignment references unknown vertex"))?;
+        if vec.len() != dim {
+            return Err(bad_field(
+                field,
+                "stalk vector length must match vertex stalk dim",
+            ));
+        }
+        if vec.iter().any(|v| !v.is_finite()) {
+            return Err(bad_field(field, "stalk vector entries must be finite"));
+        }
+    }
+    if require_all && assignment.len() != sheaf.vertex_stalk_dims.len() {
+        return Err(bad_field(
+            field,
+            "assignment must include every vertex in sheaf",
+        ));
+    }
+    Ok(())
+}
+
+fn apply_householder(col: &mut [f64], v: &[f64], start: usize) {
+    let v_dot = dot(v, v);
+    if v_dot == 0.0 {
+        return;
+    }
+    let proj = dot(v, &col[start..]);
+    let factor = 2.0 * proj / v_dot;
+    for (dst, &vi) in col[start..].iter_mut().zip(v.iter()) {
+        *dst -= factor * vi;
+    }
+}
+
+fn r_inv_frob_norm(cols: &[Vec<f64>], rank: usize) -> Result<Option<(f64, f64)>> {
+    let mut r_entries = Vec::new();
+    for (c, col) in cols.iter().take(rank).enumerate() {
+        r_entries.extend_from_slice(&col[..=c]);
+    }
+    let r_frob = scaled_norm2(&r_entries, "sheaf.cert")?;
+    let mut inv_col_norms = Vec::with_capacity(rank);
+    for j in 0..rank {
+        let mut z = vec![0.0; rank];
+        z[j] = 1.0;
+        for i in (0..rank).rev() {
+            let mut sum = z[i];
+            for k in (i + 1)..rank {
+                sum -= cols[k][i] * z[k];
+            }
+            let diag = cols[i][i];
+            if diag == 0.0 || !diag.is_finite() {
+                return Ok(None);
+            }
+            z[i] = sum / diag;
+            ensure_finite(z[i], "sheaf.cert")?;
+        }
+        inv_col_norms.push(scaled_norm2(&z, "sheaf.cert")?);
+    }
+    let inv_frob = scaled_norm2(&inv_col_norms, "sheaf.cert")?;
+    Ok(Some((r_frob, inv_frob)))
+}
+
+fn factor_pivoted_qr(cols: &mut [Vec<f64>], rhs: &mut [f64], k: usize) -> Result<usize> {
+    let m = cols.len();
+    for step in 0..m.min(k) {
+        let mut piv = step;
+        let mut max_norm = 0.0_f64;
+        for (j, col) in cols.iter().enumerate().skip(step) {
+            let nrm = scaled_norm2(&col[step..k], "sheaf.cert")?;
+            if nrm > max_norm {
+                max_norm = nrm;
+                piv = j;
+            }
+        }
+        if max_norm == 0.0 {
+            return Ok(step);
+        }
+        cols.swap(step, piv);
+        let mut v = cols[step][step..k].to_vec();
+        let sign = if v[0] >= 0.0 { 1.0 } else { -1.0 };
+        v[0] += sign * max_norm;
+        for col in cols.iter_mut().skip(step) {
+            apply_householder(col, &v, step);
+        }
+        apply_householder(rhs, &v, step);
+    }
+    Ok(m.min(k))
+}
+
+fn has_nonzero_tail(cols: &[Vec<f64>], rank: usize, k: usize) -> Result<bool> {
+    for col in cols.iter().skip(rank) {
+        if scaled_norm2(&col[rank..k], "sheaf.cert")? > 0.0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn certify_qr_lower_bound(
+    mut cols: Vec<Vec<f64>>,
+    mut rhs: Vec<f64>,
+    m: usize,
+    k: usize,
+) -> Result<Option<f64>> {
+    let e_norm = scaled_norm2(&rhs, "sheaf.cert")?;
+    let rank = factor_pivoted_qr(&mut cols, &mut rhs, k)?;
+    if rank < m && has_nonzero_tail(&cols, rank, k)? {
+        return Ok(None);
+    }
+    let Some((r_frob, inv_frob)) = r_inv_frob_norm(&cols, rank)? else {
+        return Ok(None);
+    };
+    let q2_norm = scaled_norm2(&rhs[rank..k], "sheaf.cert")?;
+    let cond = r_frob * inv_frob;
+    let back_err = 64.0 * f64::EPSILON * (k + rank) as f64 * cond * e_norm;
+    if !cond.is_finite() || !back_err.is_finite() {
+        return Ok(None);
+    }
+    let lb_res = (q2_norm - back_err).max(0.0);
+    let lb_energy = lb_res * lb_res;
+    Ok(lb_energy.is_finite().then_some(lb_energy))
 }

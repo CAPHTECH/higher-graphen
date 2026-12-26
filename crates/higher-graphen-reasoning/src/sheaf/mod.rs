@@ -15,7 +15,7 @@ pub use diffusion::{
     assemble_sheaf_laplacian, evaluate_real_sheaf_energy, solve_sheaf_diffusion,
     EdgeDisagreementWitness, RealCellularSheaf, RealEdgeRestriction, RealMatrix,
     RealSheafEnergyReport, SheafDiffusionConfig, SheafDiffusionInput, SheafDiffusionReport,
-    SheafLaplacian, SheafSolverKind,
+    SheafLaplacian, SheafSolveStatus, SheafSolverKind,
 };
 pub use solver::{
     analyze_sheaf_cohomology, evaluate_sheaf_laplacian_energy, CellularSheaf, EdgeRestriction,
