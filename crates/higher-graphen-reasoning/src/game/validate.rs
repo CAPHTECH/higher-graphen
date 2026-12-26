@@ -1,24 +1,63 @@
 //! Structural validation for lifted [`StrategyGraph`] 2-complexes.
 
-use super::model::{bad_field, checked_product, DeviationEdge, DeviationSquare, StrategyGraph};
+use super::model::{
+    bad_field, checked_product, DeviationEdge, DeviationSquare, StrategyGraph,
+    MAX_LIFTED_GRAPH_BYTES,
+};
 use higher_graphen_core::{Id, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Validates all lifted normal-form game invariants on a [`StrategyGraph`].
-///
-/// Ensures unique 0-cell IDs, a complete contiguous Cartesian product of strategy
-/// profiles, unique oriented single-player deviation 1-cells covering every
-/// unilateral deviation, and unique canonically oriented 2-player deviation squares.
-pub(crate) fn validate_strategy_graph(graph: &StrategyGraph) -> Result<()> {
-    let dims = validate_profiles(graph)?;
-    let (player_id_map, edge_lookup) = validate_edges(graph, &dims)?;
-    validate_faces(graph, &dims, &edge_lookup)?;
-    if player_id_map.len() > graph.num_players {
+const INTEGRABILITY_REL_TOL: f64 = 1e-9;
+
+/// Verifies that lifting a game with strategy dimensions `dims` stays within
+/// [`MAX_LIFTED_GRAPH_BYTES`] before allocating 0-, 1-, or 2-cells.
+pub(crate) fn check_lifted_graph_budget(dims: &[usize]) -> Result<()> {
+    let profiles = checked_product(dims)?;
+    let edges = expected_edge_count(dims)?;
+    let faces = expected_face_count(dims)?;
+    let overflow = || {
+        bad_field(
+            "game.dimensions",
+            "lifted strategy graph allocation overflow",
+        )
+    };
+    let p_bytes = profiles
+        .checked_mul(std::mem::size_of::<Id>() + std::mem::size_of::<Vec<usize>>())
+        .ok_or_else(overflow)?;
+    let e_bytes = edges
+        .checked_mul(std::mem::size_of::<DeviationEdge>())
+        .ok_or_else(overflow)?;
+    let f_bytes = faces
+        .checked_mul(
+            std::mem::size_of::<DeviationSquare>() + 4 * std::mem::size_of::<(usize, i8)>(),
+        )
+        .ok_or_else(overflow)?;
+    let total = p_bytes
+        .checked_add(e_bytes)
+        .and_then(|v| v.checked_add(f_bytes))
+        .ok_or_else(overflow)?;
+    if total > MAX_LIFTED_GRAPH_BYTES {
         return Err(bad_field(
-            "game.graph.edges",
-            "more distinct players referenced than num_players",
+            "game.dimensions",
+            format!(
+                "lifted strategy graph exceeds allocation limit of {MAX_LIFTED_GRAPH_BYTES} bytes"
+            ),
         ));
     }
+    Ok(())
+}
+
+/// Validates all lifted normal-form game invariants on a [`StrategyGraph`].
+///
+/// Ensures unique 0-cell IDs, canonically sorted complete Cartesian product of
+/// strategy profiles, unique oriented single-player deviation 1-cells with
+/// bijective player IDs and integrable fixed-opponent deltas, and unique
+/// canonically oriented 2-player deviation squares.
+pub(crate) fn validate_strategy_graph(graph: &StrategyGraph) -> Result<()> {
+    let dims = validate_profiles(graph)?;
+    let edge_lookup = validate_edges(graph, &dims)?;
+    validate_delta_integrability(graph, &edge_lookup)?;
+    validate_faces(graph, &dims)?;
     Ok(())
 }
 
@@ -35,6 +74,25 @@ fn validate_profiles(graph: &StrategyGraph) -> Result<Vec<usize>> {
             "profile_ids and profiles must be non-empty and equal length",
         ));
     }
+    // Verify profile arity and canonical lexicographic order before allocating per-player sets.
+    for (idx, profile) in graph.profiles.iter().enumerate() {
+        if profile.len() != graph.num_players {
+            return Err(bad_field(
+                "game.graph.profiles",
+                format!(
+                    "profile length {} must equal {}",
+                    profile.len(),
+                    graph.num_players
+                ),
+            ));
+        }
+        if idx > 0 && graph.profiles[idx - 1] >= *profile {
+            return Err(bad_field(
+                "game.graph.profiles",
+                "profiles must be strictly sorted in lexicographic order",
+            ));
+        }
+    }
     let mut seen_ids = BTreeSet::new();
     for pid in &graph.profile_ids {
         if !seen_ids.insert(pid) {
@@ -44,41 +102,13 @@ fn validate_profiles(graph: &StrategyGraph) -> Result<Vec<usize>> {
             ));
         }
     }
-    let mut seen_profiles = BTreeSet::new();
     let mut strategy_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); graph.num_players];
     for profile in &graph.profiles {
-        record_profile(
-            profile,
-            graph.num_players,
-            &mut seen_profiles,
-            &mut strategy_sets,
-        )?;
+        for (p, &s) in profile.iter().enumerate() {
+            strategy_sets[p].insert(s);
+        }
     }
     verify_contiguous_product(&strategy_sets, graph.profiles.len())
-}
-
-fn record_profile<'a>(
-    profile: &'a [usize],
-    num_players: usize,
-    seen: &mut BTreeSet<&'a [usize]>,
-    strategy_sets: &mut [BTreeSet<usize>],
-) -> Result<()> {
-    if profile.len() != num_players {
-        return Err(bad_field(
-            "game.graph.profiles",
-            format!("profile length {} must equal {num_players}", profile.len()),
-        ));
-    }
-    if !seen.insert(profile) {
-        return Err(bad_field(
-            "game.graph.profiles",
-            format!("duplicate strategy profile {profile:?}"),
-        ));
-    }
-    for (p, &s) in profile.iter().enumerate() {
-        strategy_sets[p].insert(s);
-    }
-    Ok(())
 }
 
 fn verify_contiguous_product(
@@ -109,12 +139,14 @@ fn verify_contiguous_product(
     Ok(dims)
 }
 
-type EdgeValidation = (BTreeMap<usize, Id>, BTreeMap<(usize, usize), usize>);
-
-fn validate_edges(graph: &StrategyGraph, dims: &[usize]) -> Result<EdgeValidation> {
+fn validate_edges(
+    graph: &StrategyGraph,
+    dims: &[usize],
+) -> Result<BTreeMap<(usize, usize), usize>> {
     let mut seen_ids = BTreeSet::new();
     let mut lookup = BTreeMap::new();
     let mut player_ids = BTreeMap::new();
+    let mut idx_by_pid = BTreeMap::new();
     for (edge_idx, edge) in graph.edges.iter().enumerate() {
         if !seen_ids.insert(&edge.edge_id) {
             return Err(bad_field(
@@ -122,7 +154,7 @@ fn validate_edges(graph: &StrategyGraph, dims: &[usize]) -> Result<EdgeValidatio
                 format!("duplicate edge identifier {}", edge.edge_id),
             ));
         }
-        validate_single_edge(graph, edge, &mut player_ids)?;
+        validate_single_edge(graph, edge, &mut player_ids, &mut idx_by_pid)?;
         if lookup
             .insert((edge.from_idx, edge.to_idx), edge_idx)
             .is_some()
@@ -143,13 +175,14 @@ fn validate_edges(graph: &StrategyGraph, dims: &[usize]) -> Result<EdgeValidatio
             ),
         ));
     }
-    Ok((player_ids, lookup))
+    Ok(lookup)
 }
 
 fn validate_single_edge(
     graph: &StrategyGraph,
     edge: &DeviationEdge,
     player_ids: &mut BTreeMap<usize, Id>,
+    idx_by_pid: &mut BTreeMap<Id, usize>,
 ) -> Result<()> {
     let nv = graph.profiles.len();
     if edge.from_idx >= nv || edge.to_idx >= nv || edge.from_idx == edge.to_idx {
@@ -170,7 +203,7 @@ fn validate_single_edge(
             format!("non-finite payoff_delta on edge {}", edge.edge_id),
         ));
     }
-    check_consistent_player_id(edge, player_ids)?;
+    check_bijective_player_id(edge, player_ids, idx_by_pid)?;
     validate_unilateral_change(
         &graph.profiles[edge.from_idx],
         &graph.profiles[edge.to_idx],
@@ -178,21 +211,69 @@ fn validate_single_edge(
     )
 }
 
-fn check_consistent_player_id(
+fn check_bijective_player_id(
     edge: &DeviationEdge,
     player_ids: &mut BTreeMap<usize, Id>,
+    idx_by_pid: &mut BTreeMap<Id, usize>,
 ) -> Result<()> {
-    match player_ids.get(&edge.player_idx) {
-        Some(existing) if existing != &edge.player_id => Err(bad_field(
-            "game.graph.edges",
-            format!("inconsistent player_id for player {}", edge.player_idx),
-        )),
-        Some(_) => Ok(()),
-        None => {
-            player_ids.insert(edge.player_idx, edge.player_id.clone());
-            Ok(())
+    if let Some(existing) = player_ids.get(&edge.player_idx) {
+        if existing != &edge.player_id {
+            return Err(bad_field(
+                "game.graph.edges",
+                format!("inconsistent player_id for player {}", edge.player_idx),
+            ));
+        }
+    } else {
+        player_ids.insert(edge.player_idx, edge.player_id.clone());
+    }
+    if let Some(&existing_idx) = idx_by_pid.get(&edge.player_id) {
+        if existing_idx != edge.player_idx {
+            return Err(bad_field(
+                "game.graph.edges",
+                format!(
+                    "player_id {} reused across players {existing_idx} and {}",
+                    edge.player_id, edge.player_idx
+                ),
+            ));
+        }
+    } else {
+        idx_by_pid.insert(edge.player_id.clone(), edge.player_idx);
+    }
+    Ok(())
+}
+
+/// Checks single-player triangle cocycle consistency: `du(a->b) + du(b->c) == du(a->c)`.
+fn validate_delta_integrability(
+    graph: &StrategyGraph,
+    lookup: &BTreeMap<(usize, usize), usize>,
+) -> Result<()> {
+    let mut outgoing: Vec<Vec<(usize, f64)>> = vec![Vec::new(); graph.profiles.len()];
+    for edge in &graph.edges {
+        outgoing[edge.from_idx].push((edge.to_idx, edge.payoff_delta));
+    }
+    for e12 in &graph.edges {
+        for &(v3, d23) in &outgoing[e12.to_idx] {
+            if let Some(&e13_idx) = lookup.get(&(e12.from_idx, v3)) {
+                let e13 = &graph.edges[e13_idx];
+                if e13.player_idx == e12.player_idx {
+                    check_triangle_sum(e12.payoff_delta, d23, e13.payoff_delta, &e13.edge_id)?;
+                }
+            }
         }
     }
+    Ok(())
+}
+
+fn check_triangle_sum(d12: f64, d23: f64, d13: f64, edge_id: &Id) -> Result<()> {
+    let scale = d12.abs().max(d23.abs()).max(d13.abs());
+    let err = (d12 + d23 - d13).abs();
+    if err > INTEGRABILITY_REL_TOL * scale {
+        return Err(bad_field(
+            "game.graph.edges",
+            format!("non-integrable unilateral payoff deltas on edge {edge_id}"),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_unilateral_change(from: &[usize], to: &[usize], edge: &DeviationEdge) -> Result<()> {
@@ -232,11 +313,7 @@ fn expected_edge_count(dims: &[usize]) -> Result<usize> {
     })
 }
 
-fn validate_faces(
-    graph: &StrategyGraph,
-    dims: &[usize],
-    _lookup: &BTreeMap<(usize, usize), usize>,
-) -> Result<()> {
+fn validate_faces(graph: &StrategyGraph, dims: &[usize]) -> Result<()> {
     let mut seen_ids = BTreeSet::new();
     let mut seen_quads = BTreeSet::new();
     for face in &graph.faces {

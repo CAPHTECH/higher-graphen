@@ -64,7 +64,7 @@ pub struct GameAnalysisReport {
     pub hodge: HodgeDecompositionReport,
     /// Squared L2 energy of the original payoff-difference flow (`||flow||^2`).
     pub total_flow_energy: f64,
-    /// Exactness score `||grad||^2 / ||flow||^2` (`1.0` only for identically zero flow).
+    /// Exactness score `||grad||^2 / ||flow||^2` (`1.0` for exact potential games and identically zero flow).
     pub potential_closeness: f64,
     /// True when the normalized Hodge CG solves satisfied the scale-aware tolerance.
     pub hodge_converged: bool,
@@ -76,9 +76,9 @@ pub struct GameAnalysisReport {
     pub potential_maxima: BTreeSet<usize>,
     /// Profile indices attaining a local maximum reconstructed potential over unilateral moves.
     pub local_potential_maxima: BTreeSet<usize>,
-    /// Pure Nash equilibrium profile indices (no strictly improving unilateral deviation).
+    /// `improvement_epsilon`-pure Nash equilibrium profile indices (no unilateral deviation gain strictly exceeding `improvement_epsilon`).
     pub pure_nash_equilibria: BTreeSet<usize>,
-    /// Pure Nash equilibrium 0-cell profile identifiers.
+    /// `improvement_epsilon`-pure Nash equilibrium 0-cell profile identifiers.
     pub pure_nash_profile_ids: BTreeSet<Id>,
     /// Deterministic strictly improving `improvement_epsilon`-best-response cycle witnesses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -122,7 +122,7 @@ pub fn analyze_strategy_graph(
     let pot_eps = if max_abs == 0.0 {
         config.improvement_epsilon
     } else {
-        (config.improvement_epsilon / max_abs).max(config.tolerance * 100.0)
+        config.improvement_epsilon / max_abs
     };
     let potential_maxima = find_global_maxima(&scaled_pots, pot_eps);
     let local_potential_maxima = find_local_maxima(graph, &scaled_pots, pot_eps);
@@ -225,16 +225,22 @@ fn check_hodge_convergence(
     Ok(())
 }
 
+fn scaled_energy_to_physical(scaled_energy: f64, max_abs: f64) -> Result<f64> {
+    if scaled_energy == 0.0 {
+        return Ok(0.0);
+    }
+    ensure_finite((scaled_energy * max_abs) * max_abs, "game.energy")
+}
+
 fn rescale_hodge_report(
     mut rep: HodgeDecompositionReport,
     scaled_total: f64,
     max_abs: f64,
 ) -> Result<(HodgeDecompositionReport, f64)> {
-    let scale_sq = max_abs * max_abs;
-    let total_energy = ensure_finite(scaled_total * scale_sq, "game.energy")?;
-    rep.gradient_energy = ensure_finite(rep.gradient_energy * scale_sq, "game.energy")?;
-    rep.curl_energy = ensure_finite(rep.curl_energy * scale_sq, "game.energy")?;
-    rep.harmonic_energy = ensure_finite(rep.harmonic_energy * scale_sq, "game.energy")?;
+    let total_energy = scaled_energy_to_physical(scaled_total, max_abs)?;
+    rep.gradient_energy = scaled_energy_to_physical(rep.gradient_energy, max_abs)?;
+    rep.curl_energy = scaled_energy_to_physical(rep.curl_energy, max_abs)?;
+    rep.harmonic_energy = scaled_energy_to_physical(rep.harmonic_energy, max_abs)?;
     rep.residual = ensure_finite(rep.residual * max_abs, "game.hodge.residual")?;
     rescale_vec(&mut rep.gradient_flow, max_abs, "game.hodge.gradient_flow")?;
     rescale_vec(&mut rep.curl_flow, max_abs, "game.hodge.curl_flow")?;
@@ -580,7 +586,7 @@ fn build_no_nash_obstruction(
         graph.space_id.clone(),
         ObstructionType::custom("no_pure_nash_equilibrium")?,
         ObstructionExplanation::new(summary)?.with_details(format!(
-            "found {} deterministic best-response cycle witness(es)",
+            "found {} deterministic improvement_epsilon-best-response cycle witness(es)",
             cycles.len()
         ))?,
         Severity::High,

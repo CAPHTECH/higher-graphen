@@ -21,4 +21,5 @@ pub use hodge::{
 };
 pub use model::{
     build_strategy_graph, DeviationEdge, DeviationSquare, NormalFormGame, StrategyGraph,
+    MAX_LIFTED_GRAPH_BYTES, MAX_PROFILE_TABLE_BYTES,
 };

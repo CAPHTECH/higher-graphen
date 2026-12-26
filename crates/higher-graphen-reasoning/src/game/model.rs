@@ -5,8 +5,10 @@ use higher_graphen_structure::space::{HodgeDecompositionInput, OrientedEdge, Ori
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Upper bound on byte allocation for the flat profile payoff table.
-const MAX_PROFILE_TABLE_BYTES: usize = 128 * 1024 * 1024;
+/// Upper bound on byte allocation for the flat profile payoff table (128 MiB).
+pub const MAX_PROFILE_TABLE_BYTES: usize = 128 * 1024 * 1024;
+/// Upper bound on estimated byte allocation for the lifted strategy 2-complex (128 MiB).
+pub const MAX_LIFTED_GRAPH_BYTES: usize = 128 * 1024 * 1024;
 
 /// Finite N-player normal-form game with lexicographically indexed payoffs.
 ///
@@ -226,9 +228,13 @@ impl StrategyGraph {
 }
 
 /// Lifts a validated [`NormalFormGame`] into its finite 2-complex [`StrategyGraph`].
+///
+/// Rejects games whose payoff table or lifted 1-cell/2-cell counts exceed
+/// [`MAX_PROFILE_TABLE_BYTES`] or [`MAX_LIFTED_GRAPH_BYTES`].
 pub fn build_strategy_graph(game: &NormalFormGame) -> Result<StrategyGraph> {
     game.validate()?;
     let dims = game.dimensions();
+    super::validate::check_lifted_graph_budget(&dims)?;
     let strides = compute_strides(&dims);
     let profiles = enumerate_profiles(&dims);
     let profile_ids = build_profile_ids(&profiles)?;

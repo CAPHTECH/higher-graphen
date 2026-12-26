@@ -531,6 +531,87 @@ fn overflow_payoff_deltas_energies_and_allocations_fail_closed() {
     assert!(
         NormalFormGame::from_profile_payoffs(id("space:big"), players, labels, vec![]).is_err()
     );
+
+    // 1 player with 100,000 strategies has a small table (~3.2 MB) but ~5e9 lifted edges.
+    let one_big = NormalFormGame::new(
+        id("space:many_edges"),
+        vec![id("p0")],
+        vec![(0..100_000).map(|i| i.to_string()).collect()],
+        vec![vec![0.0]; 100_000],
+    )
+    .expect("payoff table fits");
+    assert!(build_strategy_graph(&one_big).is_err());
+}
+
+#[test]
+fn validate_rejects_huge_num_players_non_bijective_ids_order_and_non_integrable_deltas() {
+    let huge_players = StrategyGraph {
+        space_id: id("space:huge"),
+        num_players: usize::MAX,
+        profile_ids: vec![id("p:0")],
+        profiles: vec![vec![0]],
+        edges: vec![],
+        faces: vec![],
+    };
+    assert!(analyze_strategy_graph(&huge_players, &GameAnalysisConfig::default()).is_err());
+
+    let mut reused_pid = build_strategy_graph(&prisoners_dilemma()).expect("pd graph");
+    for edge in &mut reused_pid.edges {
+        edge.player_id = id("player:0");
+    }
+    assert!(analyze_strategy_graph(&reused_pid, &GameAnalysisConfig::default()).is_err());
+
+    let mut unordered = build_strategy_graph(&prisoners_dilemma()).expect("pd graph");
+    unordered.profiles.swap(0, 1);
+    unordered.profile_ids.swap(0, 1);
+    assert!(analyze_strategy_graph(&unordered, &GameAnalysisConfig::default()).is_err());
+
+    let tri = NormalFormGame::new(
+        id("space:tri"),
+        vec![id("p0")],
+        vec![vec!["0".to_owned(), "1".to_owned(), "2".to_owned()]],
+        vec![vec![0.0], vec![1.0], vec![2.0]],
+    )
+    .expect("valid 1p game");
+    let mut non_integrable = build_strategy_graph(&tri).expect("tri graph");
+    non_integrable.edges[1].payoff_delta = -1.0; // 0->2 = -1 while 0->1 = 1, 1->2 = 1
+    assert!(analyze_strategy_graph(&non_integrable, &GameAnalysisConfig::default()).is_err());
+}
+
+#[test]
+fn potential_maxima_respects_small_gaps_without_forced_tolerance_floor() {
+    let game = NormalFormGame::new(
+        id("space:gap"),
+        vec![id("p0")],
+        vec![vec!["0".to_owned(), "1".to_owned(), "2".to_owned()]],
+        vec![vec![0.0], vec![1.0], vec![1.0 + 5e-9]],
+    )
+    .expect("valid gap game");
+    let report = analyze_game(&game).expect("report");
+    assert_eq!(report.pure_nash_equilibria, BTreeSet::from([2]));
+    assert_eq!(report.potential_maxima, BTreeSet::from([2]));
+    assert_eq!(report.local_potential_maxima, BTreeSet::from([2]));
+}
+
+#[test]
+fn subnormal_energy_does_not_underflow_to_zero() {
+    // 1-player 4-strategy game: 3 edges of delta 1e-162 -> exact energy 3e-324 (~5e-324 subnormal).
+    let game = NormalFormGame::new(
+        id("space:subnormal"),
+        vec![id("p0")],
+        vec![vec![
+            "0".to_owned(),
+            "1".to_owned(),
+            "2".to_owned(),
+            "3".to_owned(),
+        ]],
+        vec![vec![0.0], vec![0.0], vec![0.0], vec![1e-162]],
+    )
+    .expect("valid subnormal game");
+    let report = analyze_game(&game).expect("report");
+    assert!(report.total_flow_energy > 0.0);
+    assert!(report.total_flow_energy.is_finite());
+    assert!(report.potential_closeness > 0.999999);
 }
 
 #[test]
