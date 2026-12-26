@@ -680,6 +680,23 @@ pub(super) fn cert_norm_gamma(count: usize) -> Option<f64> {
     Some(factor / (1.0 - factor))
 }
 
+fn downward_square_lower_bound(lb_res: f64) -> Option<f64> {
+    if !lb_res.is_finite() {
+        return None;
+    }
+    if lb_res <= 0.0 {
+        return Some(0.0);
+    }
+    let sq = (lb_res * lb_res) * (1.0 - 2.0 * f64::EPSILON);
+    if !sq.is_finite() {
+        return None;
+    }
+    if sq == 0.0 || !sq.is_normal() {
+        return Some(0.0);
+    }
+    Some(f64::from_bits(sq.to_bits() - 1))
+}
+
 pub(super) fn all_pinned_lower_bound(
     r_norm: f64,
     delta_norm: f64,
@@ -692,8 +709,7 @@ pub(super) fn all_pinned_lower_bound(
         return None;
     }
     let lb_res = (r_norm - total_err).max(0.0);
-    let lb_energy = (lb_res * lb_res) * (1.0 - 2.0 * f64::EPSILON);
-    lb_energy.is_finite().then_some(lb_energy)
+    downward_square_lower_bound(lb_res)
 }
 
 pub(super) fn certify_qr_lower_bound(
@@ -723,13 +739,15 @@ pub(super) fn certify_qr_lower_bound(
         return Ok(None);
     }
     let lb_res = (q2_norm - total_err).max(0.0);
-    let lb_energy = (lb_res * lb_res) * (1.0 - 2.0 * f64::EPSILON);
-    Ok(lb_energy.is_finite().then_some(lb_energy))
+    Ok(downward_square_lower_bound(lb_res))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{all_pinned_lower_bound, bounded_cert_row_count, cert_norm_gamma};
+    use super::{
+        all_pinned_lower_bound, bounded_cert_row_count, cert_norm_gamma,
+        downward_square_lower_bound,
+    };
 
     #[test]
     fn bounded_cert_row_count_and_norm_gamma_guard_limits() {
@@ -738,10 +756,15 @@ mod tests {
         assert_eq!(bounded_cert_row_count([256, 1]), None);
         assert_eq!(bounded_cert_row_count([100, 156]), Some(256));
         assert_eq!(cert_norm_gamma(usize::MAX), None);
-        assert_eq!(cert_norm_gamma(1usize << 52), None);
+        if let Ok(n) = usize::try_from(1u64 << 52) {
+            assert_eq!(cert_norm_gamma(n), None);
+        }
         let lb = all_pinned_lower_bound(1.0 + 32.0 * f64::EPSILON, 4.0 * f64::EPSILON, 65)
             .expect("finite bound");
         assert!(lb <= 1.0 + 36.0 * f64::EPSILON);
         assert_eq!(all_pinned_lower_bound(1.0, f64::MAX, 1), None);
+        let sub_r = 1.25 * 2.0_f64.powi(-537);
+        assert_eq!(downward_square_lower_bound(sub_r), Some(0.0));
+        assert_eq!(all_pinned_lower_bound(sub_r, 0.0, 1), Some(0.0));
     }
 }

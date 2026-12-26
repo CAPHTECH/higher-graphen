@@ -276,7 +276,7 @@ fn r4_01_all_pinned_energy_accumulation_and_r4_06_zero_dim_edge() {
         let rep = solve_cfg(sheaf, Map::new(), pins, cfg);
         assert!(rep.obstructions.is_empty());
         assert!(rep.certified_energy_lower_bound.unwrap_or(0.0) <= 1.0 + 36.0 * eps);
-        assert!(large_pos != 0 || rep.certified_energy_lower_bound.is_some());
+        assert!(large_pos == 64 || rep.certified_energy_lower_bound.is_some());
     }
     let r = edge("e", "a", "b", mat(1, 0, vec![]), eye(1));
     let s = sheaf_of("space:r4_06", &[("a", 0), ("b", 1)], &[("e", 1)], vec![r]);
