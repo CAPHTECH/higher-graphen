@@ -89,7 +89,11 @@ impl ArgumentationSolver for DefaultArgumentationSolver {
             || search.stable_truncated
             || pref_truncated
             || search.budget_exhausted;
-        let acceptance = compute_acceptance(&graph.arg_ids, &preferred, &grounded);
+        let acceptance = if truncated {
+            acceptance_from_grounded(&graph.arg_ids, &grounded)
+        } else {
+            compute_acceptance(&graph.arg_ids, &preferred, &grounded)
+        };
         let obstructions = build_obstructions(
             &space_id,
             truncated,
@@ -674,7 +678,7 @@ fn build_obstructions(
             Severity::Medium,
         )?);
     }
-    if preferred.len() > 1 {
+    if !truncated && preferred.len() > 1 {
         obs.push(make_argumentation_obstruction(
             Id::new("obs/arg/unreconciled-conflict")?,
             space_id,
@@ -683,7 +687,7 @@ fn build_obstructions(
             Severity::Medium,
         )?);
     }
-    if stable.is_empty() {
+    if !truncated && stable.is_empty() {
         obs.push(make_argumentation_obstruction(
             Id::new("obs/arg/no-stable-extension")?,
             space_id,

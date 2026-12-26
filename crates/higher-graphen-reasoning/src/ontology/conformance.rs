@@ -125,7 +125,8 @@ pub fn contract_disjointness_minimal_justification<C: ElClassifier>(clf: &C) {
     let just = rep
         .unsatisfiable_concepts
         .get(&id("Vip"))
-        .expect("Vip must be unsatisfiable");
+        .and_then(Option::as_ref)
+        .expect("Vip must be unsatisfiable with minimal justification");
     assert_eq!(
         just.axiom_ids,
         BTreeSet::from([
@@ -183,7 +184,11 @@ pub fn contract_abox_inconsistency<C: ElClassifier>(clf: &C) {
     assert_eq!(rep.abox_inconsistencies.len(), 1);
     assert_eq!(rep.abox_inconsistencies[0].individual, id("alice"));
     assert_eq!(
-        rep.abox_inconsistencies[0].justification.axiom_ids,
+        rep.abox_inconsistencies[0]
+            .justification
+            .as_ref()
+            .expect("minimal justification")
+            .axiom_ids,
         BTreeSet::from([id("a_prem_paid"), id("a_disj"), id("f1"), id("f2")])
     );
     assert!(!rep.obstructions.is_empty());

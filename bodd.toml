@@ -22,6 +22,7 @@ spec_paths = [
   "crates/higher-graphen-reasoning/src/deontic/spec.rs",
   "crates/higher-graphen-reasoning/src/deontic/conformance.rs",
   "crates/higher-graphen-reasoning/tests/*_conformance.rs",
+  "crates/higher-graphen-reasoning/tests/nl_consistency_composition.rs",
 ]
 
 [volatile]

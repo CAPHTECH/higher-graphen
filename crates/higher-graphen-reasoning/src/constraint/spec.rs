@@ -73,8 +73,8 @@ pub enum BoundKind {
     Open,
 }
 
-/// Exact integer interval domain `(lo, hi)` (unbounded when `None`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+/// Exact integer interval domain `(lo, hi)` minus explicit excluded interior values.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntervalDomain {
     /// Lower bound `(value, kind)`.
@@ -83,10 +83,13 @@ pub struct IntervalDomain {
     /// Upper bound `(value, kind)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hi: Option<(i64, BoundKind)>,
+    /// Discrete integer values excluded by disequality (`!=`) constraints.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub excluded: BTreeSet<i64>,
 }
 
 impl IntervalDomain {
-    /// Returns true when no integer satisfies both `lo` and `hi`.
+    /// Returns true when no integer satisfies `lo`, `hi`, and `!excluded.contains(&v)`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         let (Some((lo, lk)), Some((hi, hk))) = (self.lo, self.hi) else {
@@ -102,10 +105,41 @@ impl IntervalDomain {
         } else {
             Some(hi)
         };
-        match (eff_lo, eff_hi) {
-            (Some(a), Some(b)) => a > b,
-            _ => true,
+        let (Some(a), Some(b)) = (eff_lo, eff_hi) else {
+            return true;
+        };
+        if a > b {
+            return true;
         }
+        let span = i128::from(b) - i128::from(a) + 1;
+        if (self.excluded.len() as i128) < span {
+            return false;
+        }
+        let excluded_in_range = self.excluded.range(a..=b).count() as i128;
+        excluded_in_range >= span
+    }
+
+    /// Returns true when `value` lies within this domain and is not excluded.
+    #[must_use]
+    pub fn contains(&self, value: i64) -> bool {
+        if self.excluded.contains(&value) {
+            return false;
+        }
+        let lo_ok = self.lo.map_or(true, |(lo, kind)| {
+            if kind == BoundKind::Open {
+                value > lo
+            } else {
+                value >= lo
+            }
+        });
+        let hi_ok = self.hi.map_or(true, |(hi, kind)| {
+            if kind == BoundKind::Open {
+                value < hi
+            } else {
+                value <= hi
+            }
+        });
+        lo_ok && hi_ok
     }
 }
 

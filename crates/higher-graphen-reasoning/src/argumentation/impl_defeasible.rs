@@ -182,26 +182,42 @@ fn compute_defeasible(
         .cloned()
         .collect();
     let mut current = base.clone();
-    let max_iters = index.rules.len().saturating_mul(2).saturating_add(2);
-    let mut last_pass = PassResult {
-        established: base.clone(),
-        ambiguous: BTreeSet::new(),
-        overridden: BTreeSet::new(),
-    };
-    for _ in 0..max_iters {
+    let mut history: Vec<BTreeSet<Literal>> = vec![current.clone()];
+    loop {
         let pass = run_resolution_pass(index, &current, &base);
         let next = pass.established.clone();
-        last_pass = pass;
         if next == current {
-            break;
+            return (pass.established, pass.ambiguous, pass.overridden);
         }
+        if let Some(pos) = history.iter().position(|state| state == &next) {
+            return mark_oscillating_ambiguous(&base, &history[pos..], pass);
+        }
+        history.push(next.clone());
         current = next;
     }
-    (
-        last_pass.established,
-        last_pass.ambiguous,
-        last_pass.overridden,
-    )
+}
+
+fn mark_oscillating_ambiguous(
+    base: &BTreeSet<Literal>,
+    cycle: &[BTreeSet<Literal>],
+    mut last_pass: PassResult,
+) -> (BTreeSet<Literal>, BTreeSet<Id>, BTreeSet<Id>) {
+    // Any literal that is not constant across the entire oscillation cycle is ambiguous.
+    let mut union = BTreeSet::new();
+    let mut inter = cycle.first().cloned().unwrap_or_else(|| base.clone());
+    for state in cycle {
+        union.extend(state.iter().cloned());
+        inter.retain(|lit| state.contains(lit));
+    }
+    for lit in &union {
+        if !inter.contains(lit) {
+            last_pass.ambiguous.insert(lit.atom.clone());
+        }
+    }
+    let mut stable = base.clone();
+    stable.extend(inter);
+    stable.retain(|lit| !last_pass.ambiguous.contains(&lit.atom));
+    (stable, last_pass.ambiguous, last_pass.overridden)
 }
 
 fn run_resolution_pass(
@@ -286,7 +302,11 @@ fn extract_conclusions(
 ) -> (BTreeSet<Literal>, BTreeSet<Id>) {
     let mut supporting: BTreeSet<Literal> = BTreeSet::new();
     for (i, &is_active) in undefeated.iter().enumerate() {
-        if is_active && index.rules[i].strength == RuleStrength::Defeasible {
+        let is_establishing = matches!(
+            index.rules[i].strength,
+            RuleStrength::Defeasible | RuleStrength::Strict
+        );
+        if is_active && is_establishing {
             supporting.insert(index.rules[i].consequent.clone());
         }
     }

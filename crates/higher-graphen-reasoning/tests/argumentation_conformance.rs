@@ -81,3 +81,161 @@ proptest! {
         prop_assert_eq!(rep.stable_extensions, stb);
     }
 }
+
+#[test]
+fn h3_oscillating_defeasible_theory_marked_ambiguous() {
+    use higher_graphen_reasoning::argumentation::{
+        evaluate_defeasible_theory, DefeasibleRule, DefeasibleTheory, Literal, ProofTag,
+        RuleStrength, Superiority,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    let theory = DefeasibleTheory {
+        space_id: Some(id("space/def")),
+        facts: vec![],
+        rules: vec![
+            DefeasibleRule {
+                id: id("r1"),
+                strength: RuleStrength::Defeasible,
+                antecedents: vec![],
+                consequent: Literal::pos(id("p")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+            DefeasibleRule {
+                id: id("r2"),
+                strength: RuleStrength::Defeasible,
+                antecedents: vec![Literal::pos(id("p"))],
+                consequent: Literal::neg(id("p")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+        ],
+        superiorities: vec![Superiority {
+            superior: id("r2"),
+            inferior: id("r1"),
+        }],
+    };
+    let rep = evaluate_defeasible_theory(&theory, &ArgumentationOptions::default()).expect("ok");
+    assert_eq!(rep.atom_tags.get(&id("p")), Some(&ProofTag::Ambiguous));
+    assert!(rep.ambiguous_atoms.contains(&id("p")));
+    assert!(!rep.obstructions.is_empty());
+}
+
+#[test]
+fn h4_strict_rule_derives_from_defeasible_premise() {
+    use higher_graphen_reasoning::argumentation::{
+        evaluate_defeasible_theory, DefeasibleRule, DefeasibleTheory, Literal, ProofTag,
+        RuleStrength,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    let theory = DefeasibleTheory {
+        space_id: Some(id("space/def")),
+        facts: vec![],
+        rules: vec![
+            DefeasibleRule {
+                id: id("r1"),
+                strength: RuleStrength::Defeasible,
+                antecedents: vec![],
+                consequent: Literal::pos(id("p")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+            DefeasibleRule {
+                id: id("r2"),
+                strength: RuleStrength::Strict,
+                antecedents: vec![Literal::pos(id("p"))],
+                consequent: Literal::pos(id("q")),
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+        ],
+        superiorities: vec![],
+    };
+    let rep = evaluate_defeasible_theory(&theory, &ArgumentationOptions::default()).expect("ok");
+    assert_eq!(
+        rep.atom_tags.get(&id("p")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
+    assert_eq!(
+        rep.atom_tags.get(&id("q")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
+}
+
+#[test]
+fn h5_truncated_preferred_falls_back_to_grounded_and_avoids_false_stable_obs() {
+    use higher_graphen_reasoning::argumentation::AcceptanceStatus;
+    let id = |s: &str| Id::new(s).expect("id");
+    let fw = ArgumentationFramework {
+        space_id: Some(id("space/arg")),
+        arguments: vec![
+            Argument {
+                id: id("a"),
+                label: None,
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+            Argument {
+                id: id("b"),
+                label: None,
+                review_status: ReviewStatus::Unreviewed,
+                source: None,
+            },
+        ],
+        attacks: vec![
+            Attack {
+                attacker: id("a"),
+                target: id("b"),
+            },
+            Attack {
+                attacker: id("b"),
+                target: id("a"),
+            },
+        ],
+        preferences: vec![],
+    };
+    let opts = ArgumentationOptions {
+        max_extensions: 1,
+        max_arguments_for_preferred: 10,
+    };
+    let rep = DefaultArgumentationSolver.analyze(&fw, &opts).expect("ok");
+    assert!(rep.truncated);
+    assert_eq!(
+        rep.acceptance.get(&id("a")),
+        Some(&AcceptanceStatus::Rejected)
+    );
+    assert_eq!(
+        rep.acceptance.get(&id("b")),
+        Some(&AcceptanceStatus::Rejected)
+    );
+    assert!(!rep
+        .obstructions
+        .iter()
+        .any(|o| o.id.as_str() == "obs/arg/no-stable-extension"));
+
+    let single = ArgumentationFramework {
+        space_id: Some(id("space/arg")),
+        arguments: vec![Argument {
+            id: id("x"),
+            label: None,
+            review_status: ReviewStatus::Unreviewed,
+            source: None,
+        }],
+        attacks: vec![],
+        preferences: vec![],
+    };
+    let rep0 = DefaultArgumentationSolver
+        .analyze(
+            &single,
+            &ArgumentationOptions {
+                max_extensions: 0,
+                max_arguments_for_preferred: 10,
+            },
+        )
+        .expect("ok");
+    assert!(rep0.truncated);
+    assert!(!rep0
+        .obstructions
+        .iter()
+        .any(|o| o.id.as_str() == "obs/arg/no-stable-extension"));
+}

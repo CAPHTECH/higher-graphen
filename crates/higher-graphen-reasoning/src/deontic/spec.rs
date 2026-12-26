@@ -202,7 +202,7 @@ impl BeliefBase {
 
 /// AGM-inspired revision operation over a [`BeliefBase`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RevisionOperation {
     /// Expansion (`K + φ`): adds item without retracting conflicts (conflicts emit obstructions).
     Expand(BeliefItem),
@@ -241,7 +241,9 @@ pub struct RevisionReport {
 ///
 /// Postconditions:
 /// - `P(a) ∧ P(¬a)` is ALWAYS accepted as non-conflicting.
-/// - `O(a) ∧ F(a)` -> `ObligationProhibition`; `P(a) ∧ F(a)` -> `PermissionProhibition`.
+/// - `O(a) ∧ F(a)` -> `ObligationProhibition`; `P(a) ∧ F(a)` -> `PermissionProhibition`;
+///   signed dualities (`F(a) ≡ O(¬a)`): `O(a) ∧ P(¬a)`, `O(¬a) ∧ P(a)`, `O(a) ∧ O(¬a)`, `F(a) ∧ F(¬a)`
+///   are also flagged as conflicts.
 /// - When `context.supersedes_lower_versions` is `true`, strictly newer version supersedes
 ///   older conflicting norm of the same entrenchment; higher entrenchment always supersedes lower.
 /// - Equal-priority, unresolved conflicts emit `Obstruction` with `ReviewStatus::Unreviewed`.
@@ -254,9 +256,13 @@ pub trait DeonticChecker {
 ///
 /// Postconditions:
 /// - `Expand`: **Inclusion** (`old_ids ⊆ new_ids`), flags coexisting `φ ∧ ¬φ` as `Unreviewed` obstructions.
-/// - `Contract`: removes all items matching `(proposition, negated)` without touching unrelated propositions.
-/// - `Revise`: **Success** (new item present unless strictly dominated by higher entrenchment without supersession),
-///   **Vacuity** (when `¬φ` absent, identical to `Expand`), **Minimal Retraction**.
+/// - `Contract`: removes all items matching `(proposition, negated)` without touching unrelated propositions,
+///   recomputing `unresolved_obstructions` for any remaining contradictory polarities.
+/// - `Revise`: **Success** (when not strictly dominated by higher entrenchment), **Consistency**
+///   (retracts `¬φ` so `resulting_base` never retains both `φ` and `¬φ`: records `superseded_ids` when
+///   higher entrenchment or explicit newer version supersedes `¬φ`, or `retracted_ids` + `Unreviewed`
+///   obstruction when equal-priority without `supersedes_lower_versions`), **Vacuity** (when `¬φ` absent,
+///   identical to `Expand`), **Minimal Retraction**.
 pub trait BeliefReviser {
     /// Applies `operation` to `base`.
     fn apply(

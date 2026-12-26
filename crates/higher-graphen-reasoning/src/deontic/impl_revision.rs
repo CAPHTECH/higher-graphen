@@ -26,7 +26,7 @@ impl BeliefReviser for DefaultBeliefReviser {
             RevisionOperation::Contract {
                 proposition,
                 negated,
-            } => Ok(apply_contract(base, proposition, *negated)),
+            } => apply_contract(base, proposition, *negated, &space_id),
             RevisionOperation::Revise(item) => apply_revise(
                 base,
                 item,
@@ -121,7 +121,12 @@ fn apply_expand(
     })
 }
 
-fn apply_contract(base: &BeliefBase, proposition: &Id, negated: bool) -> RevisionReport {
+fn apply_contract(
+    base: &BeliefBase,
+    proposition: &Id,
+    negated: bool,
+    space_id: &Id,
+) -> Result<RevisionReport> {
     let mut items = Vec::with_capacity(base.items.len());
     let mut retracted_ids = BTreeSet::new();
     for item in &base.items {
@@ -132,16 +137,17 @@ fn apply_contract(base: &BeliefBase, proposition: &Id, negated: bool) -> Revisio
         }
     }
     let polarity_index = build_polarity_index(&items);
-    RevisionReport {
+    let unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
+    Ok(RevisionReport {
         resulting_base: BeliefBase {
             space_id: base.space_id.clone(),
             items,
         },
         retracted_ids,
         superseded_ids: BTreeSet::new(),
-        unresolved_obstructions: Vec::new(),
+        unresolved_obstructions,
         polarity_index,
-    }
+    })
 }
 
 fn conflicts_with(existing: &BeliefItem, incoming: &BeliefItem) -> bool {
@@ -222,17 +228,35 @@ fn apply_active_revision(
     let mut items = Vec::with_capacity(base.items.len() + 1);
     let mut retracted_ids = BTreeSet::new();
     let mut superseded_ids = BTreeSet::new();
+    let mut equal_retracted = Vec::new();
     for old in &base.items {
-        if conflicts_with(old, item) && should_supersede(item, old, supersedes_lower_versions) {
+        if conflicts_with(old, item) {
             retracted_ids.insert(old.id.clone());
-            superseded_ids.insert(old.id.clone());
+            if should_supersede(item, old, supersedes_lower_versions) {
+                superseded_ids.insert(old.id.clone());
+            } else {
+                equal_retracted.push(old.id.clone());
+            }
         } else {
             items.push(old.clone());
         }
     }
     items.push(item.clone());
     let polarity_index = build_polarity_index(&items);
-    let unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
+    let mut unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
+    for old_id in equal_retracted {
+        let oid = Id::new(format!(
+            "belief_equal_retract_{}",
+            unresolved_obstructions.len()
+        ))?;
+        let summary = format!(
+            "Incoming belief {} retracted equal-priority opposite {} without supersession",
+            item.id.as_str(),
+            old_id.as_str()
+        );
+        let details = format!("proposition={}", item.proposition.as_str());
+        unresolved_obstructions.push(make_deontic_obstruction(oid, space_id, summary, details)?);
+    }
     Ok(RevisionReport {
         resulting_base: BeliefBase {
             space_id: base.space_id.clone(),

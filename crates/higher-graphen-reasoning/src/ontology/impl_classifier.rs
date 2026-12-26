@@ -159,10 +159,33 @@ impl CompletionState {
                 }
                 changed |= self.apply_axiom(&axiom.kind);
             }
+            if !self.hit_stop() {
+                changed |= self.propagate_bottom_existentials();
+            }
             if !changed || self.hit_stop() {
                 return;
             }
         }
+    }
+
+    fn propagate_bottom_existentials(&mut self) -> bool {
+        // EL_bot rule: (X, Y) in R(r) and Y in ⊥ implies X in ⊥.
+        let mut to_mark = Vec::new();
+        for pairs in self.roles.values() {
+            for (src, dst) in pairs {
+                if self.unsat.contains(dst) && !self.unsat.contains(src) {
+                    to_mark.push(src.clone());
+                }
+            }
+        }
+        let mut changed = false;
+        for node in to_mark {
+            if self.hit_stop() {
+                return changed;
+            }
+            changed |= self.mark_unsat(node);
+        }
+        changed
     }
 
     fn apply_axiom(&mut self, kind: &TBoxAxiomKind) -> bool {
@@ -461,19 +484,20 @@ fn build_unsat_concepts(
     ontology: &ElOntology,
     concepts: &BTreeSet<Id>,
     truncated: bool,
-) -> BTreeMap<Id, JustificationWitness> {
+) -> BTreeMap<Id, Option<JustificationWitness>> {
     let tbox_ids = tbox_id_set(ontology);
     let mut out = BTreeMap::new();
     for concept in concepts {
-        let axiom_ids = if truncated {
-            BTreeSet::new()
+        let witness = if truncated {
+            None
         } else {
             let target = Node::Concept(concept.clone());
-            minimize_justification(&tbox_ids, |subset| {
+            let axiom_ids = minimize_justification(&tbox_ids, |subset| {
                 subset_conflicts(ontology, subset, &target)
-            })
+            });
+            Some(JustificationWitness { axiom_ids })
         };
-        out.insert(concept.clone(), JustificationWitness { axiom_ids });
+        out.insert(concept.clone(), witness);
     }
     out
 }
@@ -486,17 +510,18 @@ fn build_abox_conflicts(
     let all_ids = all_id_set(ontology);
     let mut out = Vec::new();
     for individual in individuals {
-        let axiom_ids = if truncated {
-            BTreeSet::new()
+        let justification = if truncated {
+            None
         } else {
             let target = Node::Individual(individual.clone());
-            minimize_justification(&all_ids, |subset| {
+            let axiom_ids = minimize_justification(&all_ids, |subset| {
                 subset_conflicts(ontology, subset, &target)
-            })
+            });
+            Some(JustificationWitness { axiom_ids })
         };
         out.push(ABoxConflict {
             individual: individual.clone(),
-            justification: JustificationWitness { axiom_ids },
+            justification,
         });
     }
     out
@@ -504,29 +529,34 @@ fn build_abox_conflicts(
 
 fn build_obstructions(
     space_id: &Id,
-    unsat_concepts: &BTreeMap<Id, JustificationWitness>,
+    unsat_concepts: &BTreeMap<Id, Option<JustificationWitness>>,
     abox_conflicts: &[ABoxConflict],
     truncated: bool,
     max_steps: usize,
 ) -> Result<Vec<Obstruction>> {
     let mut out = Vec::new();
     for (idx, (concept, witness)) in unsat_concepts.iter().enumerate() {
+        let detail = match witness {
+            Some(w) => format!("Justification axioms: {}", w.axiom_ids.len()),
+            None => "Justification unavailable (classification truncated)".to_owned(),
+        };
         out.push(make_ontology_obstruction(
             Id::new(format!("obs/unsat/{idx}"))?,
             space_id,
             format!("Unsatisfiable concept: {concept}"),
-            format!("Justification axioms: {}", witness.axiom_ids.len()),
+            detail,
         )?);
     }
     for (idx, conflict) in abox_conflicts.iter().enumerate() {
+        let detail = match &conflict.justification {
+            Some(w) => format!("Justification axioms: {}", w.axiom_ids.len()),
+            None => "Justification unavailable (classification truncated)".to_owned(),
+        };
         out.push(make_ontology_obstruction(
             Id::new(format!("obs/abox/{idx}"))?,
             space_id,
             format!("ABox inconsistency for individual: {}", conflict.individual),
-            format!(
-                "Justification axioms: {}",
-                conflict.justification.axiom_ids.len()
-            ),
+            detail,
         )?);
     }
     if truncated {

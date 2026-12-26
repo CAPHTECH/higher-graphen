@@ -93,25 +93,29 @@ fn norms_share_target(a: &DeonticNorm, b: &DeonticNorm) -> bool {
     a.scope == b.scope && a.target.action == b.target.action
 }
 
-fn base_conflict_kind(a: &DeonticNorm, b: &DeonticNorm) -> Option<NormConflictKind> {
-    if a.target.negated != b.target.negated {
-        return match (a.modality, b.modality) {
-            (DeonticModality::Obligation, DeonticModality::Obligation) => {
-                Some(NormConflictKind::ObligationProhibition)
-            }
-            _ => None,
-        };
+/// Normalizes prohibitions via standard deontic duality `F(l) ≡ O(¬l)`.
+fn normalize_modality(norm: &DeonticNorm) -> (bool, bool) {
+    match norm.modality {
+        DeonticModality::Obligation => (true, norm.target.negated),
+        DeonticModality::Prohibition => (true, !norm.target.negated),
+        DeonticModality::Permission => (false, norm.target.negated),
     }
-    match (a.modality, b.modality) {
-        (DeonticModality::Obligation, DeonticModality::Prohibition)
-        | (DeonticModality::Prohibition, DeonticModality::Obligation) => {
-            Some(NormConflictKind::ObligationProhibition)
-        }
-        (DeonticModality::Permission, DeonticModality::Prohibition)
-        | (DeonticModality::Prohibition, DeonticModality::Permission) => {
-            Some(NormConflictKind::PermissionProhibition)
-        }
-        _ => None,
+}
+
+fn base_conflict_kind(a: &DeonticNorm, b: &DeonticNorm) -> Option<NormConflictKind> {
+    let (a_is_obl, a_neg) = normalize_modality(a);
+    let (b_is_obl, b_neg) = normalize_modality(b);
+    // P(a) and P(¬a) are always compatible (discretionary permission).
+    if !a_is_obl && !b_is_obl {
+        return None;
+    }
+    if a_neg == b_neg {
+        return None;
+    }
+    if a_is_obl && b_is_obl {
+        Some(NormConflictKind::ObligationProhibition)
+    } else {
+        Some(NormConflictKind::PermissionProhibition)
     }
 }
 

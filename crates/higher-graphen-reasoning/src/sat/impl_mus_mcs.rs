@@ -96,18 +96,17 @@ fn minimize_unsat(
     fixed: &[usize],
     candidates: &[usize],
     max_conflicts: usize,
-) -> Vec<usize> {
+) -> Option<Vec<usize>> {
     let mut active: Vec<usize> = candidates.to_vec();
     for &drop_idx in candidates {
         let trial: Vec<usize> = active.iter().copied().filter(|&i| i != drop_idx).collect();
-        if matches!(
-            solve_subset(encoded, fixed, &trial, max_conflicts),
-            EncodedVerdict::Unsat
-        ) {
-            active = trial;
+        match solve_subset(encoded, fixed, &trial, max_conflicts) {
+            EncodedVerdict::Unsat => active = trial,
+            EncodedVerdict::Sat(_) => {}
+            EncodedVerdict::Unknown(_) => return None,
         }
     }
-    active
+    Some(active)
 }
 
 fn build_obstruction(
@@ -297,7 +296,10 @@ impl MusMcsExtractor for DefaultMusMcsExtractor {
         if !matches!(verdict, EncodedVerdict::Unsat) {
             return Ok(None);
         }
-        let mus_indices = minimize_unsat(&encoded, &[], &ordered, options.max_conflicts);
+        let Some(mus_indices) = minimize_unsat(&encoded, &[], &ordered, options.max_conflicts)
+        else {
+            return Ok(None);
+        };
         let clause_ids = collect_clause_ids(formula, &mus_indices);
         let obstruction = build_obstruction(formula, "sat/mus", "Unsatisfiable core", &clause_ids)?;
         Ok(Some(MusReport {
@@ -318,7 +320,10 @@ impl MusMcsExtractor for DefaultMusMcsExtractor {
         let hard_indices = sorted_clause_indices(formula, &encoded, true);
         match solve_subset(&encoded, &[], &hard_indices, options.max_conflicts) {
             EncodedVerdict::Unsat => {
-                let mus = minimize_unsat(&encoded, &[], &hard_indices, options.max_conflicts);
+                let Some(mus) = minimize_unsat(&encoded, &[], &hard_indices, options.max_conflicts)
+                else {
+                    return Ok(empty_mcs_report(false, true, None));
+                };
                 let ids = collect_clause_ids(formula, &mus);
                 let obs =
                     build_obstruction(formula, "sat/hard_unsat", "Unsatisfiable hard core", &ids)?;

@@ -163,9 +163,29 @@ fn extract_negative_cycle(
 }
 
 fn build_assignment(vars: &[Id], dist: &[i128]) -> Result<BTreeMap<Id, i64>> {
+    let (Some(&min_v), Some(&max_v)) = (dist.iter().min(), dist.iter().max()) else {
+        return Ok(BTreeMap::new());
+    };
+    // Shift origin only when raw values exceed i64 bounds; difference constraints are translation-invariant.
+    let i64_min = i128::from(i64::MIN);
+    let i64_max = i128::from(i64::MAX);
+    let shift = if min_v < i64_min || max_v > i64_max {
+        if max_v - min_v > i64_max - i64_min {
+            return Err(constraint_error(
+                "upper_bound",
+                "assignment span exceeds i64 range",
+            ));
+        }
+        i64_min - min_v
+    } else {
+        0
+    };
     let mut assignment = BTreeMap::new();
     for (idx, var_id) in vars.iter().enumerate() {
-        let val = i64::try_from(dist[idx])
+        let shifted = dist[idx]
+            .checked_add(shift)
+            .ok_or_else(|| constraint_error("upper_bound", "assignment overflow"))?;
+        let val = i64::try_from(shifted)
             .map_err(|_| constraint_error("upper_bound", "assignment overflow"))?;
         assignment.insert(var_id.clone(), val);
     }

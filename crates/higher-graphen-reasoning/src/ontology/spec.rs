@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// One `EL_bot` TBox axiom kind.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TBoxAxiomKind {
     /// `sub ⊑ sup`
     SubClassOf {
@@ -79,7 +79,7 @@ pub struct TBoxAxiom {
 
 /// One ABox instance assertion.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ABoxAssertion {
     /// Concept assertion `concept(individual)`.
     ConceptAssertion {
@@ -152,8 +152,9 @@ pub struct JustificationWitness {
 pub struct ABoxConflict {
     /// Contradictory individual identifier.
     pub individual: Id,
-    /// Minimal justification witness.
-    pub justification: JustificationWitness,
+    /// Minimal justification witness, or `None` when truncation prevented proof minimization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<JustificationWitness>,
 }
 
 /// Deterministic report produced by [`ElClassifier::classify`].
@@ -166,9 +167,9 @@ pub struct OntologyReport {
     /// Derived concept memberships per ABox individual `individual -> concepts`.
     #[serde(default)]
     pub individual_types: BTreeMap<Id, BTreeSet<Id>>,
-    /// Unsatisfiable named concepts (`A ⊑ ⊥`) mapped to minimal justifications.
+    /// Unsatisfiable named concepts (`A ⊑ ⊥`) mapped to minimal justifications (`None` if truncated).
     #[serde(default)]
-    pub unsatisfiable_concepts: BTreeMap<Id, JustificationWitness>,
+    pub unsatisfiable_concepts: BTreeMap<Id, Option<JustificationWitness>>,
     /// ABox contradictions with minimal justifications.
     #[serde(default)]
     pub abox_inconsistencies: Vec<ABoxConflict>,
@@ -188,9 +189,11 @@ pub struct OntologyReport {
 ///
 /// Postconditions:
 /// - `subsumptions` is reflexive and transitive over all named concepts.
-/// - Disjointness violations (`A ⊑ ⊥` or `⊥(individual)`) emit minimal justifications
-///   excluding irrelevant axioms, plus `ReviewStatus::Unreviewed` obstructions.
-/// - Hitting `options.max_steps` sets `truncated = true` and emits an obstruction without panicking.
+/// - Disjointness violations (`A ⊑ ⊥` or `⊥(individual)`) propagate through existential
+///   edges to predecessors and emit minimal justifications excluding irrelevant axioms, plus
+///   `ReviewStatus::Unreviewed` obstructions.
+/// - Hitting `options.max_steps` sets `truncated = true`, leaves unminimized justifications
+///   as `None` (never an empty `BTreeSet`), and emits an obstruction without panicking.
 pub trait ElClassifier {
     /// Classifies `ontology` within `options.max_steps`.
     fn classify(&self, ontology: &ElOntology, options: &OntologyOptions) -> Result<OntologyReport>;

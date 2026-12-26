@@ -72,6 +72,7 @@ pub fn contract_interval_propagation_and_wipeout<S: IntervalSolver>(solver: &S) 
         IntervalDomain {
             lo: Some((1, BoundKind::Closed)),
             hi: Some((10, BoundKind::Closed)),
+            excluded: Default::default(),
         },
     );
     domains.insert(
@@ -79,6 +80,7 @@ pub fn contract_interval_propagation_and_wipeout<S: IntervalSolver>(solver: &S) 
         IntervalDomain {
             lo: Some((5, BoundKind::Closed)),
             hi: Some((8, BoundKind::Closed)),
+            excluded: Default::default(),
         },
     );
     let ok_prob = IntervalProblem {
@@ -105,6 +107,7 @@ pub fn contract_interval_propagation_and_wipeout<S: IntervalSolver>(solver: &S) 
         IntervalDomain {
             lo: Some((10, BoundKind::Closed)),
             hi: Some((12, BoundKind::Closed)),
+            excluded: Default::default(),
         },
     );
     let bad_prob = IntervalProblem {

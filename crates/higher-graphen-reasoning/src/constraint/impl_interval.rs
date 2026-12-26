@@ -78,8 +78,8 @@ fn eff_hi(dom: &IntervalDomain) -> EffBound {
 fn is_empty_domain(dom: &IntervalDomain) -> bool {
     match (eff_lo(dom), eff_hi(dom)) {
         (EffBound::Overflow, _) | (_, EffBound::Overflow) => true,
-        (EffBound::Finite(lo), EffBound::Finite(hi)) => lo > hi,
-        _ => false,
+        (EffBound::Finite(lo), EffBound::Finite(hi)) if lo > hi => true,
+        _ => dom.is_empty(),
     }
 }
 
@@ -212,12 +212,17 @@ fn tighten_ne(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, boo
     if ol != oh {
         return (false, is_empty_domain(target));
     }
-    let (c1, e1) = tighten_ne_lo(target, ol);
-    if e1 {
-        return (c1, true);
+    if eff_lo(target) == EffBound::Finite(ol) {
+        return tighten_ne_lo(target, ol);
     }
-    let (c2, e2) = tighten_ne_hi(target, ol);
-    (c1 || c2, e2)
+    if eff_hi(target) == EffBound::Finite(ol) {
+        return tighten_ne_hi(target, ol);
+    }
+    if target.contains(ol) {
+        let changed = target.excluded.insert(ol);
+        return (changed, is_empty_domain(target));
+    }
+    (false, is_empty_domain(target))
 }
 
 fn apply_dir_op(target: &mut IntervalDomain, other: &IntervalDomain, op: DirOp) -> (bool, bool) {
@@ -331,9 +336,10 @@ fn revise_arc(
     } else {
         (&c.rhs, &c.lhs, dual_op(c.op))
     };
-    let other = *domains
+    let other = domains
         .get(other_id)
-        .ok_or_else(|| constraint_error("constraints", "missing other variable domain"))?;
+        .ok_or_else(|| constraint_error("constraints", "missing other variable domain"))?
+        .clone();
     let target = domains
         .get_mut(target_id)
         .ok_or_else(|| constraint_error("constraints", "missing target variable domain"))?;
@@ -394,6 +400,62 @@ fn build_wipeout_report(
     })
 }
 
+fn order_fragment_edges(
+    constraints: &[IntervalConstraint],
+    idx: &BTreeMap<Id, usize>,
+) -> Vec<(usize, usize, i128)> {
+    let mut edges = Vec::new();
+    for c in constraints {
+        let (Some(&u), Some(&v)) = (idx.get(&c.lhs), idx.get(&c.rhs)) else {
+            continue;
+        };
+        match c.op {
+            OrderOp::Lt => edges.push((v, u, -1)),
+            OrderOp::Le => edges.push((v, u, 0)),
+            OrderOp::Eq => {
+                edges.push((v, u, 0));
+                edges.push((u, v, 0));
+            }
+            OrderOp::Ne => {}
+        }
+    }
+    edges
+}
+
+/// Detects negative-weight cycles in the `Lt`/`Le`/`Eq` fragment in `O(V·E)` before AC-3.
+fn detect_order_cycle_vars(
+    domains: &BTreeMap<Id, IntervalDomain>,
+    constraints: &[IntervalConstraint],
+) -> BTreeSet<Id> {
+    let vars: Vec<Id> = domains.keys().cloned().collect();
+    let n = vars.len();
+    let idx: BTreeMap<Id, usize> = vars
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (v.clone(), i))
+        .collect();
+    let edges = order_fragment_edges(constraints, &idx);
+    let mut dist = vec![0i128; n];
+    for pass in 0..n {
+        let mut updated = None;
+        for &(from, to, weight) in &edges {
+            if let Some(cand) = dist[from].checked_add(weight) {
+                if cand < dist[to] {
+                    dist[to] = cand;
+                    updated = Some(to);
+                }
+            }
+        }
+        let Some(node) = updated else {
+            return BTreeSet::new();
+        };
+        if pass == n - 1 {
+            return BTreeSet::from([vars[node].clone()]);
+        }
+    }
+    BTreeSet::new()
+}
+
 impl IntervalSolver for DefaultIntervalSolver {
     fn propagate(&self, problem: &IntervalProblem) -> Result<IntervalReport> {
         validate_problem(problem)?;
@@ -402,6 +464,11 @@ impl IntervalSolver for DefaultIntervalSolver {
         wiped.extend(apply_self_constraints(&problem.constraints, &mut domains));
         if !wiped.is_empty() {
             return build_wipeout_report(&problem.space_id, domains, wiped);
+        }
+
+        let cycle_wiped = detect_order_cycle_vars(&domains, &problem.constraints);
+        if !cycle_wiped.is_empty() {
+            return build_wipeout_report(&problem.space_id, domains, cycle_wiped);
         }
 
         let ac3_wiped = run_ac3(&problem.constraints, &mut domains)?;

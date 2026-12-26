@@ -147,7 +147,7 @@ pub struct ArgumentationReport {
     /// Stable extensions (sorted canonically, bounded by `max_extensions`).
     #[serde(default)]
     pub stable_extensions: Vec<BTreeSet<Id>>,
-    /// Per-argument acceptance status under preferred semantics (falls back to grounded if truncated).
+    /// Per-argument acceptance status under preferred semantics (falls back to grounded whenever `truncated` is `true`).
     #[serde(default)]
     pub acceptance: BTreeMap<Id, AcceptanceStatus>,
     /// Per-argument attack/defense witness summaries.

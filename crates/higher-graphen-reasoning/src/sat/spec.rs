@@ -95,7 +95,7 @@ impl Default for SatOptions {
 
 /// Verdict returned by [`SatSolver::solve`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SatVerdict {
     /// Formula is satisfiable under the given complete assignment witness.
     Sat(BTreeMap<Id, bool>),
@@ -173,7 +173,9 @@ pub trait SatSolver {
 /// Contract trait for exact MUS extraction and bounded MCS enumeration.
 ///
 /// Postconditions:
-/// - Any returned MUS is UNSAT, and removing any single clause from it makes it SAT.
+/// - Any returned MUS is UNSAT, and removing any single clause from it is provably SAT
+///   (inconclusive `Unknown` deletion trials MUST NOT be treated as proof of necessity;
+///   return `Ok(None)` if irreducibility cannot be established within `max_conflicts`).
 /// - Any returned MCS contains only non-hard clause IDs, relaxing it makes the formula SAT,
 ///   no strict subset makes it SAT, and `review_status == ReviewStatus::Unreviewed`.
 pub trait MusMcsExtractor {

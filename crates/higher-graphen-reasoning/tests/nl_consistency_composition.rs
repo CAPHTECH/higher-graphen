@@ -67,7 +67,11 @@ fn check_ontology_stage() {
     let rep = classify_el_ontology(&ont, &OntologyOptions::default()).expect("ontology ok");
     assert_eq!(rep.abox_inconsistencies.len(), 1);
     assert_eq!(
-        rep.abox_inconsistencies[0].justification.axiom_ids,
+        rep.abox_inconsistencies[0]
+            .justification
+            .as_ref()
+            .expect("minimal justification")
+            .axiom_ids,
         BTreeSet::from([
             id("t_prem_paid"),
             id("t_disj"),
