@@ -182,6 +182,25 @@ fn detects_deadlock_and_witness_trace_replays_cleanly() {
         Some(replay.final_marking),
         first_deadlock.marking.to_finite()
     );
+
+    let obstructions = coverability_report_to_obstructions(&net, &report, &obs_context())
+        .expect("convert obstructions");
+    let dl_obs = obstructions
+        .iter()
+        .find(|o| o.obstruction_type == ObstructionType::ConstraintUnsatisfied)
+        .expect("deadlock obstruction");
+    assert_eq!(dl_obs.severity, Severity::High);
+    assert!(dl_obs.has_counterexample());
+}
+
+#[test]
+fn bounded_reachability_finds_shortest_deadlock_trace() {
+    let net = deadlock_net();
+    let report =
+        explore_bounded_reachability(&net, &CoverabilityOptions::new()).expect("reachability");
+    assert_eq!(report.status, CoverabilityStatus::Complete);
+    assert!(!report.truncated);
+    assert_eq!(report.deadlocks[0].trace.len(), 2);
 }
 
 #[test]
@@ -286,6 +305,38 @@ fn overflow_during_exploration_returns_error_not_deadlock() {
     .expect("arc");
     assert!(explore_bounded_reachability(&net, &CoverabilityOptions::new()).is_err());
     assert!(analyze_coverability(&net, &CoverabilityOptions::new()).is_err());
+}
+
+#[test]
+fn convenience_helpers_and_option_validation_work() {
+    let net = unbounded_net();
+    let opts = CoverabilityOptions::new();
+    assert!(find_deadlocks(&net, &opts).expect("deadlocks").is_empty());
+    assert!(find_unbounded_places(&net, &opts)
+        .expect("unbounded")
+        .contains_key(&id("p_buf")));
+    let starvation = find_starvation(&net, &opts).expect("starvation");
+    assert!(!starvation.truncated);
+    assert!(!starvation.findings.is_empty());
+
+    let bad_rule = ForbiddenMarkingRule::new(
+        id("rule-bad"),
+        "Unknown place",
+        BTreeMap::from([(id("no_such_place"), 1)]),
+    )
+    .expect("rule");
+    assert!(check_forbidden_markings(&net, vec![bad_rule], &opts).is_err());
+    assert!(analyze_coverability(&net, &CoverabilityOptions::new().with_max_nodes(0)).is_err());
+    assert!(ForbiddenMarkingRule::new(id("empty"), " ", BTreeMap::new()).is_err());
+}
+
+#[test]
+fn truncation_reports_incomplete_status() {
+    let net = deadlock_net();
+    let opts = CoverabilityOptions::new().with_max_depth(1);
+    let report = analyze_coverability(&net, &opts).expect("coverability");
+    assert_eq!(report.status, CoverabilityStatus::Truncated);
+    assert!(report.truncated);
 }
 
 #[test]

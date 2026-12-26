@@ -1,4 +1,4 @@
-//! Exact unimodular column Hermite Normal Form (HNF) kernel computation over `Z`
+//! Exact unimodular column-echelon (HNF-style) kernel computation over `Z`
 //! using checked `i128` arithmetic.
 
 use super::model::malformed;
@@ -6,9 +6,10 @@ use higher_graphen_core::Result;
 
 /// Computes an exact `Z`-basis of `ker_Z(matrix) = { x in Z^cols : matrix * x = 0 }`.
 ///
-/// Reduces `matrix` to column echelon form via unimodular column operations applied
-/// simultaneously to the identity matrix `U`. Because `det(U) = +/-1`, the zero-image
-/// columns of `U` form a saturated basis of the integer kernel over `Z`.
+/// Reduces `matrix` to column-echelon (HNF-style, not full canonical HNF) form via
+/// unimodular column operations applied simultaneously to the identity matrix `U`.
+/// Because `det(U) = +/-1`, the zero-image columns of `U` form a saturated basis
+/// of the integer kernel over `Z`.
 pub(crate) fn integer_kernel_basis(matrix: &[Vec<i128>], cols: usize) -> Result<Vec<Vec<i128>>> {
     if cols == 0 {
         return Ok(Vec::new());

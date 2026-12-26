@@ -252,25 +252,55 @@ fn token_overflow_errors_instead_of_disabling_transition() {
         .enabled_transitions(&cm0)
         .expect("no error")
         .is_empty());
+
+    // F7: bounded capacity block must win over uncapacitated overflow regardless of place order.
+    for uncap_name in ["a_uncap", "z_uncap"] {
+        let mixed = PetriNet::new(
+            id("net-order-indep"),
+            vec![
+                Place::new(id(uncap_name)),
+                Place::new(id("m_cap")).with_capacity(1),
+            ],
+            vec![Transition::new(id("t_both"))],
+            BTreeMap::from([(id(uncap_name), u64::MAX), (id("m_cap"), 1)]),
+        )
+        .expect("net")
+        .with_post_arc(id(uncap_name), id("t_both"), 1)
+        .expect("arc")
+        .with_post_arc(id("m_cap"), id("t_both"), 1)
+        .expect("arc");
+        let mm0 = mixed.initial_marking().expect("m0");
+        assert!(!mixed
+            .is_enabled(&mm0, &id("t_both"))
+            .expect("capacity blocks before overflow"));
+        assert!(!mixed
+            .is_enabled_omega(&mm0.to_omega(), &id("t_both"))
+            .expect("omega enabling matches concrete"));
+    }
 }
 
 #[test]
 fn p_invariants_keep_submitted_orientation_consistently() {
     let net = cyclic_net();
-    let neg = verify_p_invariant(&net, &int_weights(&[("p_buf", -2), ("p_idle", -2)]))
-        .expect("verify negative");
-    assert!(neg.holds);
-    assert!(!neg.semi_positive);
-    assert_eq!(neg.scale_factor, -2);
-    assert_eq!(neg.initial_weight, Some(-2));
+    let neg_int = verify_p_invariant(&net, &int_weights(&[("p_buf", -2), ("p_idle", -2)]))
+        .expect("verify negative int");
+    let neg_rat =
+        verify_p_invariant_rational(&net, &rat_weights(&[("p_buf", -2, 1), ("p_idle", -2, 1)]))
+            .expect("verify negative rat");
+    assert!(neg_int.holds);
+    assert!(!neg_int.semi_positive);
+    assert_eq!(neg_int.scale_factor, -2);
+    assert_eq!(neg_int.initial_weight, Some(-2));
     assert_eq!(
-        neg.original_weights,
+        neg_int.original_weights,
         int_weights(&[("p_buf", -2), ("p_idle", -2)])
     );
     assert_eq!(
-        neg.normalized_weights,
+        neg_int.normalized_weights,
         int_weights(&[("p_buf", 1), ("p_idle", 1)])
     );
+    // F8: integer [-2, -2] and rational [-2/1, -2/1] must yield identical reports.
+    assert_eq!(neg_rat, neg_int);
 }
 
 #[test]
@@ -292,6 +322,21 @@ fn p_invariants_exact_integer_and_rational_verification() {
     assert!(!bad.holds);
     assert_eq!(bad.violating_ids, vec![id("t_batch")]);
     assert_eq!(bad.residuals[&id("t_batch")], -2);
+
+    let zero = verify_p_invariant(&net, &int_weights(&[("p_pack", 0), ("p_raw", 0)]))
+        .expect("verify zero p-inv");
+    assert!(!zero.holds);
+}
+
+#[test]
+fn p_invariant_basis_verifies_every_basis_vector() {
+    let net = resource_pool_net();
+    let basis = compute_p_invariant_basis(&net).expect("p-basis");
+    assert_eq!(basis.len(), 2);
+    for invariant in &basis {
+        let report = verify_p_invariant(&net, &invariant.weights).expect("verify");
+        assert!(report.holds);
+    }
 }
 
 #[test]
@@ -375,6 +420,12 @@ fn t_invariant_verifies_cyclic_reproduction_and_basis() {
     let repro = verify_t_invariant_reproduction(&net, &trace).expect("repro");
     assert!(repro.reproduces_initial);
     assert!(repro.verification.holds);
+    assert_eq!(repro.parikh_vector[&id("t_produce")], 2);
+    assert_eq!(repro.parikh_vector[&id("t_consume")], 2);
+
+    let partial = verify_t_invariant_reproduction(&net, &[id("t_produce")]).expect("partial");
+    assert!(!partial.reproduces_initial);
+    assert!(!partial.verification.holds);
 
     let rat = verify_t_invariant_rational(
         &net,
@@ -400,7 +451,26 @@ fn t_invariant_verifies_cyclic_reproduction_and_basis() {
 #[test]
 fn invalid_inputs_and_conservation_validation_fail_closed() {
     assert!(PetriNet::new(id("empty"), vec![], vec![], BTreeMap::new()).is_err());
+    assert!(PetriNet::new(
+        id("dup-place"),
+        vec![Place::new(id("p")), Place::new(id("p"))],
+        vec![],
+        BTreeMap::new(),
+    )
+    .is_err());
+    assert!(PetriNet::new(
+        id("over-cap"),
+        vec![Place::new(id("p")).with_capacity(1)],
+        vec![],
+        BTreeMap::from([(id("p"), 2)]),
+    )
+    .is_err());
     assert!(Rational::new(1, 0).is_err());
+
+    let net = cyclic_net();
+    assert!(verify_p_invariant(&net, &int_weights(&[("unknown", 1)])).is_err());
+    assert!(verify_t_invariant(&net, &int_weights(&[("unknown", 1)])).is_err());
+    assert!(net.with_pre_arc(id("missing"), id("t_produce"), 1).is_err());
 
     let capped = PetriNet::new(
         id("net-cap-check"),

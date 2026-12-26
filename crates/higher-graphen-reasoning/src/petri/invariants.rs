@@ -247,7 +247,7 @@ pub fn verify_t_invariant_reproduction(
 }
 
 /// Computes an exact saturated `Z`-basis for `ker_Z(C^T)` (integer P-invariants)
-/// using unimodular column Hermite Normal Form.
+/// using unimodular column-echelon (HNF-style) reduction.
 pub fn compute_p_invariant_basis(net: &PetriNet) -> Result<Vec<PInvariant>> {
     let matrix = net.incidence_matrix()?;
     let places = net.place_ids();
@@ -266,7 +266,7 @@ pub fn compute_p_invariant_basis(net: &PetriNet) -> Result<Vec<PInvariant>> {
 }
 
 /// Computes an exact saturated `Z`-basis for `ker_Z(C)` (integer T-invariants)
-/// using unimodular column Hermite Normal Form.
+/// using unimodular column-echelon (HNF-style) reduction.
 pub fn compute_t_invariant_basis(net: &PetriNet) -> Result<Vec<TInvariant>> {
     let matrix = net.incidence_matrix()?;
     let transitions = net.transition_ids();
@@ -386,7 +386,6 @@ fn rationals_to_ints_oriented(
     let common_den_i128 = i128::try_from(common_den)
         .map_err(|_| malformed(field, "common denominator overflowed i128"))?;
     let mut scaled = BTreeMap::new();
-    let mut gcd = 0_u128;
     for id in expected_ids {
         let entry = weights
             .get(id)
@@ -398,15 +397,9 @@ fn rationals_to_ints_oriented(
             .num
             .checked_mul(factor)
             .ok_or_else(|| malformed(field, "scaled rational overflowed i128"))?;
-        gcd = gcd_u128(gcd, integer.unsigned_abs());
         scaled.insert(id.clone(), integer);
     }
-    if gcd == 0 {
-        return Ok(scaled);
-    }
-    let gcd_i128 =
-        i128::try_from(gcd).map_err(|_| malformed(field, "gcd divisor overflowed i128"))?;
-    Ok(scaled.into_iter().map(|(k, v)| (k, v / gcd_i128)).collect())
+    Ok(scaled)
 }
 
 fn compute_p_residuals(
