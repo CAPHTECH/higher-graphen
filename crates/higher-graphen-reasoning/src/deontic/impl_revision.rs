@@ -184,32 +184,30 @@ fn apply_revise(
         .iter()
         .any(|old| conflicts_with(old, item) && old.entrenchment > item.entrenchment);
     if dominated {
-        return apply_dominated_revision(base, item, space_id);
+        return apply_dominated_revision(base, item, space_id, supersedes_lower_versions);
     }
     apply_active_revision(base, item, space_id, supersedes_lower_versions)
+}
+
+fn best_rank(base: &BeliefBase, proposition: &Id, negated: bool) -> (u32, u64) {
+    base.items
+        .iter()
+        .filter(|old| &old.proposition == proposition && old.negated == negated)
+        .map(|old| (old.entrenchment, old.version))
+        .max()
+        .unwrap_or((0, 0))
 }
 
 fn partition_dominated_conflict(
     base: &BeliefBase,
     item: &BeliefItem,
+    supersedes_lower_versions: bool,
 ) -> (Vec<BeliefItem>, BTreeSet<Id>, BTreeSet<Id>) {
-    let max_opp = base
-        .items
-        .iter()
-        .filter(|old| conflicts_with(old, item))
-        .map(|old| old.entrenchment)
-        .max()
-        .unwrap_or(0);
-    let max_same = base
-        .items
-        .iter()
-        .filter(|old| old.proposition == item.proposition && old.negated == item.negated)
-        .map(|old| old.entrenchment)
-        .max()
-        .unwrap_or(0);
-    // Keep strictly stronger polarity; on tie keep opposite (which dominates incoming `item`).
-    let keep_same = max_same > max_opp;
-    let winner_rank = max_same.max(max_opp);
+    let best_opp = best_rank(base, &item.proposition, !item.negated);
+    let best_same = best_rank(base, &item.proposition, item.negated);
+    let keep_same = best_same.0 > best_opp.0
+        || (supersedes_lower_versions && best_same.0 == best_opp.0 && best_same.1 > best_opp.1);
+    let winner = if keep_same { best_same } else { best_opp };
     let mut items = Vec::with_capacity(base.items.len());
     let mut retracted_ids = BTreeSet::new();
     let mut superseded_ids = BTreeSet::new();
@@ -218,7 +216,11 @@ fn partition_dominated_conflict(
         let is_loser = same_prop && (old.negated == item.negated) != keep_same;
         if is_loser {
             retracted_ids.insert(old.id.clone());
-            if old.entrenchment < winner_rank {
+            let is_superseded = old.entrenchment < winner.0
+                || (supersedes_lower_versions
+                    && old.entrenchment == winner.0
+                    && old.version < winner.1);
+            if is_superseded {
                 superseded_ids.insert(old.id.clone());
             }
         } else {
@@ -232,8 +234,10 @@ fn apply_dominated_revision(
     base: &BeliefBase,
     item: &BeliefItem,
     space_id: &Id,
+    supersedes_lower_versions: bool,
 ) -> Result<RevisionReport> {
-    let (items, retracted_ids, superseded_ids) = partition_dominated_conflict(base, item);
+    let (items, retracted_ids, superseded_ids) =
+        partition_dominated_conflict(base, item, supersedes_lower_versions);
     let polarity_index = build_polarity_index(&items);
     let mut unresolved_obstructions = polarity_obstructions(space_id, &polarity_index)?;
     let oid = Id::new(format!(

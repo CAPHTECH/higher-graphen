@@ -266,3 +266,60 @@ fn r3_high2_dominated_revision_rank_matrix_keeps_single_polarity() {
         assert!(pols.contains(&expect_neg));
     }
 }
+
+#[test]
+fn r4_medium1_dominated_revision_honors_version_supersession() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::deontic::{
+        revise_belief_base, BeliefBase, BeliefItem, RevisionOperation,
+    };
+    let id = |s: &str| Id::new(s).expect("id");
+    for (p_ver, np_ver, supersedes, expect_neg, expect_superseded) in [
+        (2, 1, true, false, Some("np_ex")),
+        (1, 2, true, true, Some("p_ex")),
+        (2, 1, false, true, None),
+    ] {
+        let base = BeliefBase {
+            space_id: Some(id("space/agm")),
+            items: vec![
+                BeliefItem {
+                    id: id("p_ex"),
+                    proposition: id("p"),
+                    negated: false,
+                    entrenchment: 1,
+                    version: p_ver,
+                    source: None,
+                },
+                BeliefItem {
+                    id: id("np_ex"),
+                    proposition: id("p"),
+                    negated: true,
+                    entrenchment: 1,
+                    version: np_ver,
+                    source: None,
+                },
+            ],
+        };
+        let rep = revise_belief_base(
+            &base,
+            &RevisionOperation::Revise(BeliefItem {
+                id: id("p_in"),
+                proposition: id("p"),
+                negated: false,
+                entrenchment: 0,
+                version: 1,
+                source: None,
+            }),
+            supersedes,
+        )
+        .expect("ok");
+        let pols = &rep.polarity_index[&id("p")];
+        assert_eq!(pols.len(), 1);
+        assert!(pols.contains(&expect_neg));
+        if let Some(sup_id) = expect_superseded {
+            assert!(rep.superseded_ids.contains(&id(sup_id)));
+        } else {
+            assert!(rep.superseded_ids.is_empty());
+        }
+    }
+}

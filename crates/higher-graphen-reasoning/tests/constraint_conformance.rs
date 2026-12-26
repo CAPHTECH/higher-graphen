@@ -391,3 +391,31 @@ fn r3_medium1_strict_self_loop_reports_order_cycle_not_ac3_wipeout() {
     assert!(rep.wiped_out_vars.is_empty());
     assert_eq!(rep.obstructions[0].id.as_str(), "obs/interval/order-cycle");
 }
+
+#[test]
+fn r4_high1_strict_order_tightens_implicit_i64_extrema() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::constraint::{
+        propagate_intervals, IntervalConstraint, IntervalDomain, IntervalProblem, OrderOp,
+    };
+    use std::collections::BTreeMap;
+    let id = |s: &str| Id::new(s).expect("id");
+    let mut domains = BTreeMap::new();
+    domains.insert(id("x"), IntervalDomain::default());
+    domains.insert(id("y"), IntervalDomain::default());
+    let rep = propagate_intervals(&IntervalProblem {
+        space_id: Some(id("space/i")),
+        domains,
+        constraints: vec![IntervalConstraint {
+            id: id("xy"),
+            lhs: id("x"),
+            op: OrderOp::Lt,
+            rhs: id("y"),
+            source: None,
+        }],
+    })
+    .expect("ok");
+    assert!(rep.consistent);
+    assert!(!rep.domains[&id("x")].contains(i64::MAX));
+    assert!(!rep.domains[&id("y")].contains(i64::MIN));
+}

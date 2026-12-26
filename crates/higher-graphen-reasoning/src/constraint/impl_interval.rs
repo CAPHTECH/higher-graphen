@@ -222,7 +222,7 @@ fn tighten_hi(dom: &mut IntervalDomain, new_hi: i64) -> (bool, bool) {
 
 fn tighten_lt(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, bool) {
     match eff_hi(other) {
-        EffBound::Unbounded => (false, is_empty_domain(target)),
+        EffBound::Unbounded => tighten_hi(target, i64::MAX - 1),
         EffBound::Overflow => (false, true),
         EffBound::Finite(oh) => match oh.checked_sub(1) {
             Some(bound) => tighten_hi(target, bound),
@@ -236,7 +236,7 @@ fn tighten_lt(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, boo
 
 fn tighten_gt(target: &mut IntervalDomain, other: &IntervalDomain) -> (bool, bool) {
     match eff_lo(other) {
-        EffBound::Unbounded => (false, is_empty_domain(target)),
+        EffBound::Unbounded => tighten_lo(target, i64::MIN + 1),
         EffBound::Overflow => (false, true),
         EffBound::Finite(ol) => match ol.checked_add(1) {
             Some(bound) => tighten_lo(target, bound),
