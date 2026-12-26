@@ -1,5 +1,49 @@
 # Release Notes
 
+## v0.19.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.19.0`. Zero new external dependencies.
+
+Highlights:
+
+- **Five new natural-language consistency reasoning primitives (PR #23, issues #18–#22)** —
+  implemented via strict Boundary-Driven Development (`bodd.toml`, frozen
+  `mod.rs`/`spec.rs`/`conformance.rs`, parallel fresh-context Phase B
+  implementers, Phase C composition tests) and independently audited across 5
+  Codex review rounds (`VERDICT: APPROVE`, zero CRITICAL/HIGH/MEDIUM):
+  - `higher-graphen-reasoning::argumentation` (#18): Dung Abstract
+    Argumentation (Grounded, Admissible, Complete, Preferred, Stable) with
+    ASPIC+/Amgoud–Cayrol defeat semantics and priority-aware Defeasible Logic
+    (`Strict`, `Defeasible`, `Defeater`, superiority ordering, entire-cycle
+    oscillation ambiguity aggregation).
+  - `higher-graphen-reasoning::sat` (#19): deterministic DPLL SAT solver,
+    exact deletion-based MUS extraction (with inconclusive `Unknown`
+    propagation), and bounded MARCO MCS enumeration (`ReviewStatus::Unreviewed`).
+  - `higher-graphen-reasoning::constraint` (#20): translation-invariant exact
+    `i64`/`i128` difference constraints with negative-cycle witnesses, exact
+    `i64` interval CSP (AC-3 with interior exclusions, implicit extrema, and
+    `O(V·E)` strict-order cycle prepass), and Allen's 13-relation Interval
+    Algebra (13×13 table verified across all 169 entries, PC-2).
+  - `higher-graphen-reasoning::ontology` (#21): polynomial-time $\mathcal{EL}_\bot$
+    TBox classifier (CR1–CR6 with existential bottom propagation), ABox
+    consistency checking, and deletion-minimized justification witnesses (`None`
+    when truncated).
+  - `higher-graphen-reasoning::deontic` (#22): conditional Deontic Logic
+    (`O`/`P`/`F` with `F(l) ≡ O(¬l)` signed dualities, `P(a) ∧ P(¬a)`
+    compatibility, explicit version supersession) and finite
+    entrenchment/version-ordered AGM belief revision.
+- **Cross-module composition & BoDD manifest**:
+  - Added `bodd.toml` and `tests/nl_consistency_composition.rs` verifying all
+    five primitives together on a multi-document refund/SLA specification.
+- **New example: `examples/skillmap` (PR #17, `publish = false`)**:
+  - Zero-new-dependency adaptive CLI learning coach (`skillmap-tutor`)
+    combining FCA, exact Bayesian multi-claim VOI (with `net_value <= 0`
+    auto-stop), Noisy-AND Bayesian belief updates, Tropical DAG critical path &
+    sole-bottleneck detection, and Submodular knapsack review bundling.
+
 ## v0.18.0
 
 Release scope:
