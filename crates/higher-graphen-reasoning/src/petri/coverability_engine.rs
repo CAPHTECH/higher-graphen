@@ -3,7 +3,7 @@
 use super::coverability::{
     BoundedReachabilityReport, CoverabilityEdge, CoverabilityNode, CoverabilityOptions,
     CoverabilityReport, CoverabilityStatus, DeadlockWitness, ForbiddenMarkingRule,
-    ForbiddenMarkingWitness, StarvationFinding, StarvationKind, UnboundedFinding,
+    ForbiddenMarkingWitness, StarvationFinding, StarvationKind, UnboundedFinding, WitnessKind,
 };
 use super::model::{malformed, ExtendedToken, Marking, OmegaMarking, PetriNet};
 use higher_graphen_core::{Id, Result};
@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 struct CoverabilityState<'a> {
     net: &'a PetriNet,
     options: &'a CoverabilityOptions,
+    bounded_places: BTreeSet<Id>,
     nodes: Vec<CoverabilityNode>,
     edges: Vec<CoverabilityEdge>,
     deadlocks: Vec<DeadlockWitness>,
@@ -41,6 +42,7 @@ pub(crate) fn run_coverability(
     validate_options(net, options)?;
     let root_marking = net.initial_marking()?.to_omega();
     let max_observed = root_marking.tokens.clone();
+    let bounded_places = net.bounded_place_ids();
     let root = CoverabilityNode {
         id: 0,
         marking: root_marking,
@@ -52,6 +54,7 @@ pub(crate) fn run_coverability(
     let mut state = CoverabilityState {
         net,
         options,
+        bounded_places,
         nodes: vec![root],
         edges: Vec::new(),
         deadlocks: Vec::new(),
@@ -62,7 +65,7 @@ pub(crate) fn run_coverability(
         truncated: false,
     };
     explore_coverability(&mut state)?;
-    finalize_coverability_report(state)
+    Ok(finalize_coverability_report(state))
 }
 
 pub(crate) fn run_bounded_reachability(
@@ -107,7 +110,7 @@ fn step_reachability_node(
     let current = state.markings[node_id].clone();
     let depth = state.depths[node_id];
     let trace = reconstruct_trace(&state.parents, node_id);
-    record_forbidden(
+    record_forbidden_concrete(
         &mut state.forbidden,
         &options.forbidden_rules,
         &current.to_omega(),
@@ -119,6 +122,7 @@ fn step_reachability_node(
             marking: current.to_omega(),
             trace,
             is_exact: true,
+            witness_kind: WitnessKind::Executable,
         });
         return Ok(());
     }
@@ -188,18 +192,28 @@ fn explore_coverability(state: &mut CoverabilityState<'_>) -> Result<()> {
         let current = state.nodes[node_id].marking.clone();
         let depth = state.nodes[node_id].depth;
         let trace = node_trace(&state.nodes, node_id);
-        record_forbidden(
+        let has_accelerated_ancestor = path_has_omega(&state.nodes, node_id);
+        record_forbidden_coverability(
+            state.net,
             &mut state.forbidden,
             &state.options.forbidden_rules,
             &current,
             &trace,
+            has_accelerated_ancestor,
         );
-        let enabled = enabled_omega_transitions(state.net, &current, &transitions);
+        let enabled = enabled_omega_transitions(state.net, &current, &transitions)?;
         if enabled.is_empty() {
+            let is_exact = !has_accelerated_ancestor;
+            let witness_kind = if is_exact {
+                WitnessKind::Executable
+            } else {
+                WitnessKind::SymbolicAccelerated
+            };
             state.deadlocks.push(DeadlockWitness {
-                is_exact: !current.has_omega(),
                 marking: current,
                 trace,
+                is_exact,
+                witness_kind,
             });
             continue;
         }
@@ -230,8 +244,14 @@ fn expand_coverability_node(
             return Ok(());
         }
         let raw_next = state.net.fire_omega(current, transition_id)?;
-        let (accelerated, new_unbounded) =
-            accelerate_with_ancestors(&state.nodes, &ancestors, raw_next, transition_id);
+        let (accelerated, new_unbounded) = accelerate_with_ancestors(
+            state.net,
+            &state.nodes,
+            &ancestors,
+            &state.bounded_places,
+            raw_next,
+            transition_id,
+        );
         record_max_observed(&mut state.max_observed, &accelerated);
         for finding in new_unbounded {
             state
@@ -261,9 +281,14 @@ fn expand_coverability_node(
     Ok(())
 }
 
+/// Accelerates `candidate` strictly against path ancestors using the capacity-safe
+/// well-quasi-order: bounded places must match identically (`==`), and only
+/// uncapacitated places may be promoted to `omega`.
 fn accelerate_with_ancestors(
+    net: &PetriNet,
     nodes: &[CoverabilityNode],
     ancestors: &[usize],
+    bounded_places: &BTreeSet<Id>,
     mut candidate: OmegaMarking,
     last_transition: &Id,
 ) -> (OmegaMarking, Vec<UnboundedFinding>) {
@@ -274,10 +299,10 @@ fn accelerate_with_ancestors(
         changed = false;
         for &anc_id in ancestors {
             let ancestor = &nodes[anc_id].marking;
-            if !candidate.strictly_dominates(ancestor) {
+            if !dominates_respecting_capacities(&candidate, ancestor, bounded_places) {
                 continue;
             }
-            let promoted = promote_dominated_places(&mut candidate, ancestor);
+            let promoted = promote_unbounded_places(&mut candidate, ancestor, bounded_places);
             if promoted.is_empty() {
                 continue;
             }
@@ -285,12 +310,14 @@ fn accelerate_with_ancestors(
             let ancestor_trace = node_trace(nodes, anc_id);
             let pump_trace = build_pump_trace(nodes, anc_id, parent_id, last_transition);
             for place_id in promoted {
+                let verified = verify_concrete_pump(net, &ancestor_trace, &pump_trace, &place_id);
                 findings.push(UnboundedFinding {
                     place_id,
                     marking: candidate.clone(),
                     ancestor_marking: ancestor.clone(),
                     ancestor_trace: ancestor_trace.clone(),
                     pump_trace: pump_trace.clone(),
+                    concrete_pump_verified: verified,
                 });
             }
         }
@@ -298,10 +325,35 @@ fn accelerate_with_ancestors(
     (candidate, findings)
 }
 
-fn promote_dominated_places(candidate: &mut OmegaMarking, ancestor: &OmegaMarking) -> Vec<Id> {
+fn dominates_respecting_capacities(
+    candidate: &OmegaMarking,
+    ancestor: &OmegaMarking,
+    bounded_places: &BTreeSet<Id>,
+) -> bool {
+    let mut places: BTreeSet<&Id> = candidate.tokens.keys().collect();
+    places.extend(ancestor.tokens.keys());
+    places.into_iter().all(|place_id| {
+        let cand_tok = candidate.tokens_at(place_id);
+        let anc_tok = ancestor.tokens_at(place_id);
+        if bounded_places.contains(place_id) {
+            cand_tok == anc_tok
+        } else {
+            cand_tok >= anc_tok
+        }
+    })
+}
+
+fn promote_unbounded_places(
+    candidate: &mut OmegaMarking,
+    ancestor: &OmegaMarking,
+    bounded_places: &BTreeSet<Id>,
+) -> Vec<Id> {
     let mut promoted = Vec::new();
     let keys: Vec<Id> = candidate.tokens.keys().cloned().collect();
     for place_id in keys {
+        if bounded_places.contains(&place_id) {
+            continue;
+        }
         let cand_tok = candidate.tokens_at(&place_id);
         let anc_tok = ancestor.tokens_at(&place_id);
         if cand_tok > anc_tok && !cand_tok.is_omega() {
@@ -312,6 +364,23 @@ fn promote_dominated_places(candidate: &mut OmegaMarking, ancestor: &OmegaMarkin
         }
     }
     promoted
+}
+
+fn verify_concrete_pump(
+    net: &PetriNet,
+    ancestor_trace: &[Id],
+    pump_trace: &[Id],
+    place_id: &Id,
+) -> bool {
+    let Ok(prefix) = net.replay_from_initial(ancestor_trace) else {
+        return false;
+    };
+    let Ok(pump) = net.replay_trace(&prefix.final_marking, pump_trace) else {
+        return false;
+    };
+    let before = prefix.final_marking.to_omega();
+    let after = pump.final_marking.to_omega();
+    after.dominates(&before) && after.tokens_at(place_id) > before.tokens_at(place_id)
 }
 
 fn build_pump_trace(
@@ -358,6 +427,17 @@ fn ancestor_chain(nodes: &[CoverabilityNode], node_id: usize) -> Vec<usize> {
     chain
 }
 
+fn path_has_omega(nodes: &[CoverabilityNode], node_id: usize) -> bool {
+    let mut cursor = Some(node_id);
+    while let Some(id) = cursor {
+        if nodes[id].marking.has_omega() {
+            return true;
+        }
+        cursor = nodes[id].parent;
+    }
+    false
+}
+
 fn node_trace(nodes: &[CoverabilityNode], node_id: usize) -> Vec<Id> {
     let mut trace = Vec::new();
     let mut cursor = Some(node_id);
@@ -375,12 +455,14 @@ fn enabled_omega_transitions(
     net: &PetriNet,
     marking: &OmegaMarking,
     transitions: &[Id],
-) -> Vec<Id> {
-    transitions
-        .iter()
-        .filter(|transition_id| net.is_enabled_omega(marking, transition_id))
-        .cloned()
-        .collect()
+) -> Result<Vec<Id>> {
+    let mut enabled = Vec::new();
+    for transition_id in transitions {
+        if net.is_enabled_omega(marking, transition_id)? {
+            enabled.push(transition_id.clone());
+        }
+    }
+    Ok(enabled)
 }
 
 fn record_max_observed(max_observed: &mut BTreeMap<Id, ExtendedToken>, marking: &OmegaMarking) {
@@ -394,7 +476,7 @@ fn record_max_observed(max_observed: &mut BTreeMap<Id, ExtendedToken>, marking: 
     }
 }
 
-fn record_forbidden(
+fn record_forbidden_concrete(
     witnesses: &mut Vec<ForbiddenMarkingWitness>,
     rules: &[ForbiddenMarkingRule],
     marking: &OmegaMarking,
@@ -407,28 +489,74 @@ fn record_forbidden(
                 rule_id: rule.id.clone(),
                 description: rule.description.clone(),
                 marking: marking.clone(),
-                trace: trace.to_vec(),
+                executable_trace: Some(trace.to_vec()),
+                symbolic_path: trace.to_vec(),
                 matched_by_omega: used_omega,
+                witness_kind: WitnessKind::Executable,
             });
         }
     }
 }
 
-fn finalize_coverability_report(mut state: CoverabilityState<'_>) -> Result<CoverabilityReport> {
-    let dead_transitions: BTreeSet<Id> = state
-        .net
-        .transition_ids()
-        .into_iter()
-        .filter(|id| !state.fired_transitions.contains(id))
-        .collect();
-    let starvation_findings = build_starvation_findings(
-        &dead_transitions,
-        &state.options.starvation_thresholds,
-        &state.max_observed,
-    );
+fn record_forbidden_coverability(
+    net: &PetriNet,
+    witnesses: &mut Vec<ForbiddenMarkingWitness>,
+    rules: &[ForbiddenMarkingRule],
+    marking: &OmegaMarking,
+    path: &[Id],
+    has_accelerated_ancestor: bool,
+) {
+    for rule in rules {
+        let (matched, used_omega) = rule.matches_omega(marking);
+        if !matched {
+            continue;
+        }
+        let verified_exact =
+            !used_omega && !has_accelerated_ancestor && verify_forbidden_replay(net, rule, path);
+        let (executable_trace, witness_kind) = if verified_exact {
+            (Some(path.to_vec()), WitnessKind::Executable)
+        } else {
+            (None, WitnessKind::SymbolicAccelerated)
+        };
+        witnesses.push(ForbiddenMarkingWitness {
+            rule_id: rule.id.clone(),
+            description: rule.description.clone(),
+            marking: marking.clone(),
+            executable_trace,
+            symbolic_path: path.to_vec(),
+            matched_by_omega: used_omega,
+            witness_kind,
+        });
+    }
+}
+
+fn verify_forbidden_replay(net: &PetriNet, rule: &ForbiddenMarkingRule, trace: &[Id]) -> bool {
+    let Ok(report) = net.replay_from_initial(trace) else {
+        return false;
+    };
+    rule.matches_omega(&report.final_marking.to_omega()).0
+}
+
+fn finalize_coverability_report(mut state: CoverabilityState<'_>) -> CoverabilityReport {
+    let (dead_transitions, starvation_findings) = if state.truncated {
+        (BTreeSet::new(), Vec::new())
+    } else {
+        let dead: BTreeSet<Id> = state
+            .net
+            .transition_ids()
+            .into_iter()
+            .filter(|id| !state.fired_transitions.contains(id))
+            .collect();
+        let starvation = build_starvation_findings(
+            &dead,
+            &state.options.starvation_thresholds,
+            &state.max_observed,
+        );
+        (dead, starvation)
+    };
     sort_deadlocks(&mut state.deadlocks);
     sort_forbidden(&mut state.forbidden);
-    Ok(CoverabilityReport {
+    CoverabilityReport {
         net_id: state.net.id.clone(),
         status: status_from_truncated(state.truncated),
         truncated: state.truncated,
@@ -441,7 +569,7 @@ fn finalize_coverability_report(mut state: CoverabilityState<'_>) -> Result<Cove
         starvation_findings,
         forbidden_witnesses: state.forbidden,
         max_observed_tokens: state.max_observed,
-    })
+    }
 }
 
 fn build_starvation_findings(
@@ -454,7 +582,9 @@ fn build_starvation_findings(
         findings.push(StarvationFinding {
             kind: StarvationKind::DeadTransition,
             target_id: transition_id.clone(),
-            reason: format!("transition {transition_id} was never enabled in any explored marking"),
+            reason: format!(
+                "transition {transition_id} was never enabled in any reachable marking"
+            ),
             max_observed: None,
         });
     }
@@ -553,7 +683,7 @@ fn sort_forbidden(witnesses: &mut [ForbiddenMarkingWitness]) {
     witnesses.sort_by(|a, b| {
         a.rule_id
             .cmp(&b.rule_id)
-            .then_with(|| a.trace.len().cmp(&b.trace.len()))
-            .then_with(|| a.trace.cmp(&b.trace))
+            .then_with(|| a.symbolic_path.len().cmp(&b.symbolic_path.len()))
+            .then_with(|| a.symbolic_path.cmp(&b.symbolic_path))
     });
 }

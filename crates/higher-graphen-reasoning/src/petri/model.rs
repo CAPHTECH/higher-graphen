@@ -116,7 +116,12 @@ impl Marking {
 
 /// Token count extended with `omega` (unbounded accumulation).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum ExtendedToken {
     /// Exact finite non-negative token count.
     Finite(u64),
@@ -406,17 +411,12 @@ impl PetriNet {
     }
 
     /// Checks whether `transition_id` is enabled at finite `marking`.
+    ///
+    /// Returns an error if all input places satisfy `Pre` but producing `Post`
+    /// on an uncapacitated place overflows `u64`.
     pub fn is_enabled(&self, marking: &Marking, transition_id: &Id) -> Result<bool> {
         let place_map = self.validated_context(marking, transition_id)?;
-        for (place_id, place) in &place_map {
-            let current = marking.tokens_at(place_id);
-            let pre_w = self.pre_weight(place_id, transition_id);
-            let post_w = self.post_weight(place_id, transition_id);
-            if !can_fire_place(current, pre_w, post_w, place.capacity) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        self.is_enabled_unchecked(marking, transition_id, &place_map)
     }
 
     /// Lists all transitions enabled at finite `marking` in sorted identifier order.
@@ -426,7 +426,7 @@ impl PetriNet {
         validate_marking_map("marking", &marking.tokens, &place_map)?;
         let mut enabled = Vec::new();
         for transition_id in self.transition_ids() {
-            if self.is_enabled_unchecked(marking, &transition_id, &place_map) {
+            if self.is_enabled_unchecked(marking, &transition_id, &place_map)? {
                 enabled.push(transition_id);
             }
         }
@@ -509,18 +509,61 @@ impl PetriNet {
         Ok(counts)
     }
 
+    /// Validates that `marking` references only known places and obeys place capacities.
+    pub(crate) fn validate_marking(&self, field: &str, marking: &Marking) -> Result<()> {
+        let place_map = place_capacity_map(&self.places);
+        validate_marking_map(field, &marking.tokens, &place_map)
+    }
+
+    /// Returns identifiers of places that carry a finite capacity bound.
+    pub(crate) fn bounded_place_ids(&self) -> BTreeSet<Id> {
+        self.places
+            .iter()
+            .filter_map(|place| place.capacity.is_some().then_some(place.id.clone()))
+            .collect()
+    }
+
     /// Checks whether `transition_id` is enabled at an [`OmegaMarking`].
-    pub(crate) fn is_enabled_omega(&self, marking: &OmegaMarking, transition_id: &Id) -> bool {
-        self.places.iter().all(|place| {
+    ///
+    /// Returns an error if all input places satisfy `Pre` but producing `Post`
+    /// on a finite uncapacitated place overflows `u64`.
+    pub(crate) fn is_enabled_omega(
+        &self,
+        marking: &OmegaMarking,
+        transition_id: &Id,
+    ) -> Result<bool> {
+        if !self.has_omega_inputs(marking, transition_id) {
+            return Ok(false);
+        }
+        for place in &self.places {
+            let ExtendedToken::Finite(current) = marking.tokens_at(&place.id) else {
+                continue;
+            };
             let pre_w = self.pre_weight(&place.id, transition_id);
             let post_w = self.post_weight(&place.id, transition_id);
-            match marking.tokens_at(&place.id) {
+            if !check_post_place(
+                &place.id,
+                transition_id,
+                current,
+                pre_w,
+                post_w,
+                place.capacity,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn has_omega_inputs(&self, marking: &OmegaMarking, transition_id: &Id) -> bool {
+        self.places
+            .iter()
+            .all(|place| match marking.tokens_at(&place.id) {
                 ExtendedToken::Omega => true,
                 ExtendedToken::Finite(current) => {
-                    can_fire_place(current, pre_w, post_w, place.capacity)
+                    current >= self.pre_weight(&place.id, transition_id)
                 }
-            }
-        })
+            })
     }
 
     /// Fires `transition_id` from an [`OmegaMarking`], assuming it is enabled.
@@ -587,13 +630,29 @@ impl PetriNet {
         marking: &Marking,
         transition_id: &Id,
         place_map: &BTreeMap<&Id, &Place>,
-    ) -> bool {
-        place_map.iter().all(|(place_id, place)| {
+    ) -> Result<bool> {
+        let has_inputs = place_map.iter().all(|(place_id, _)| {
+            marking.tokens_at(place_id) >= self.pre_weight(place_id, transition_id)
+        });
+        if !has_inputs {
+            return Ok(false);
+        }
+        for (&place_id, place) in place_map {
             let current = marking.tokens_at(place_id);
             let pre_w = self.pre_weight(place_id, transition_id);
             let post_w = self.post_weight(place_id, transition_id);
-            can_fire_place(current, pre_w, post_w, place.capacity)
-        })
+            if !check_post_place(
+                place_id,
+                transition_id,
+                current,
+                pre_w,
+                post_w,
+                place.capacity,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -643,17 +702,31 @@ fn canonicalize_marking(place_ids: &[Id], marking: &Marking) -> Marking {
     Marking { tokens }
 }
 
-fn can_fire_place(current: u64, pre_w: u64, post_w: u64, capacity: Option<u64>) -> bool {
-    let Some(remaining) = current.checked_sub(pre_w) else {
-        return false;
-    };
-    let Some(next) = remaining.checked_add(post_w) else {
-        return false;
-    };
-    match capacity {
-        Some(limit) => next <= limit,
-        None => true,
+fn check_post_place(
+    place_id: &Id,
+    transition_id: &Id,
+    current: u64,
+    pre_w: u64,
+    post_w: u64,
+    capacity: Option<u64>,
+) -> Result<bool> {
+    let remaining = current.checked_sub(pre_w).ok_or_else(|| {
+        malformed(
+            "transition_id",
+            format!("transition {transition_id} is not enabled at place {place_id}"),
+        )
+    })?;
+    let next_u128 = u128::from(remaining) + u128::from(post_w);
+    if let Some(limit) = capacity {
+        return Ok(next_u128 <= u128::from(limit));
     }
+    if u64::try_from(next_u128).is_err() {
+        return Err(malformed(
+            "marking",
+            format!("token overflow at place {place_id} firing {transition_id}"),
+        ));
+    }
+    Ok(true)
 }
 
 fn compute_next_place_tokens(
@@ -670,21 +743,21 @@ fn compute_next_place_tokens(
             format!("transition {transition_id} is not enabled at place {place_id}"),
         )
     })?;
-    let next = remaining.checked_add(post_w).ok_or_else(|| {
-        malformed(
-            "marking",
-            format!("token overflow at place {place_id} firing {transition_id}"),
-        )
-    })?;
+    let next_u128 = u128::from(remaining) + u128::from(post_w);
     if let Some(limit) = capacity {
-        if next > limit {
+        if next_u128 > u128::from(limit) {
             return Err(malformed(
                 "capacity",
                 format!("firing {transition_id} exceeds capacity {limit} at place {place_id}"),
             ));
         }
     }
-    Ok(next)
+    u64::try_from(next_u128).map_err(|_| {
+        malformed(
+            "marking",
+            format!("token overflow at place {place_id} firing {transition_id}"),
+        )
+    })
 }
 
 fn validate_places(places: &[Place]) -> Result<BTreeMap<&Id, &Place>> {

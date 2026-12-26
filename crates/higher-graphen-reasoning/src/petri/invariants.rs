@@ -1,6 +1,7 @@
 //! Exact integer and rational P-invariant (`y^T C = 0`) and T-invariant (`C x = 0`)
-//! verification and nullspace basis computation using checked `i128` arithmetic.
+//! verification and saturated `Z`-kernel basis computation using checked `i128` arithmetic.
 
+use super::invariants_hnf::integer_kernel_basis;
 use super::model::{malformed, Marking, PetriNet};
 use higher_graphen_core::{Id, Result};
 use serde::{Deserialize, Serialize};
@@ -19,9 +20,6 @@ pub struct Rational {
 impl Rational {
     /// Zero rational value (`0/1`).
     pub const ZERO: Self = Self { num: 0, den: 1 };
-
-    /// Unit rational value (`1/1`).
-    pub const ONE: Self = Self { num: 1, den: 1 };
 
     /// Constructs a reduced rational number, rejecting zero denominators and overflow.
     pub fn new(num: i128, den: i128) -> Result<Self> {
@@ -51,67 +49,6 @@ impl Rational {
         })
     }
 
-    /// Creates a rational number from an integer.
-    #[must_use]
-    pub const fn from_int(value: i128) -> Self {
-        Self { num: value, den: 1 }
-    }
-
-    /// Returns true when this rational number equals zero.
-    #[must_use]
-    pub const fn is_zero(self) -> bool {
-        self.num == 0
-    }
-
-    /// Checked rational subtraction.
-    pub fn checked_sub(self, other: Self) -> Result<Self> {
-        let lhs = self
-            .num
-            .checked_mul(other.den)
-            .ok_or_else(|| malformed("rational", "multiplication overflowed i128"))?;
-        let rhs = other
-            .num
-            .checked_mul(self.den)
-            .ok_or_else(|| malformed("rational", "multiplication overflowed i128"))?;
-        let num = lhs
-            .checked_sub(rhs)
-            .ok_or_else(|| malformed("rational", "subtraction overflowed i128"))?;
-        let den = self
-            .den
-            .checked_mul(other.den)
-            .ok_or_else(|| malformed("rational", "denominator overflowed i128"))?;
-        Self::new(num, den)
-    }
-
-    /// Checked rational multiplication.
-    pub fn checked_mul(self, other: Self) -> Result<Self> {
-        let num = self
-            .num
-            .checked_mul(other.num)
-            .ok_or_else(|| malformed("rational", "multiplication overflowed i128"))?;
-        let den = self
-            .den
-            .checked_mul(other.den)
-            .ok_or_else(|| malformed("rational", "denominator overflowed i128"))?;
-        Self::new(num, den)
-    }
-
-    /// Checked rational division.
-    pub fn checked_div(self, other: Self) -> Result<Self> {
-        if other.is_zero() {
-            return Err(malformed("rational", "division by zero"));
-        }
-        let num = self
-            .num
-            .checked_mul(other.den)
-            .ok_or_else(|| malformed("rational", "multiplication overflowed i128"))?;
-        let den = self
-            .den
-            .checked_mul(other.num)
-            .ok_or_else(|| malformed("rational", "denominator overflowed i128"))?;
-        Self::new(num, den)
-    }
-
     /// Validates that this rational is reduced and has a positive denominator.
     pub fn validate(self) -> Result<Self> {
         Self::new(self.num, self.den)
@@ -139,21 +76,30 @@ pub struct TInvariant {
 }
 
 /// Verification report for a P-invariant or T-invariant vector.
+///
+/// `semi_positive`, `residuals`, and `initial_weight` consistently reflect the
+/// submitted orientation (`original_weights`). `normalized_weights` holds the
+/// GCD-reduced canonical vector oriented so its first non-zero entry is positive,
+/// satisfying `original_weights = scale_factor * normalized_weights`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InvariantVerificationReport {
     /// True when every residual equals zero and the vector is non-trivial.
     pub holds: bool,
-    /// True when all weights are non-negative and at least one is strictly positive.
+    /// True when all submitted weights are non-negative and at least one is positive.
     pub semi_positive: bool,
-    /// Primitive GCD-normalized integer weights.
+    /// Canonicalized submitted integer weights (after denominator clearing for rationals).
+    pub original_weights: BTreeMap<Id, i128>,
+    /// Primitive GCD-normalized integer weights with positive leading non-zero entry.
     pub normalized_weights: BTreeMap<Id, i128>,
-    /// Exact residuals (`y^T C` keyed by transition id, or `C x` keyed by place id).
+    /// Signed scale factor relating `original_weights` to `normalized_weights`.
+    pub scale_factor: i128,
+    /// Exact residuals for `original_weights` (`y^T C` or `C x`).
     pub residuals: BTreeMap<Id, i128>,
     /// Sorted identifiers where the residual is non-zero.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub violating_ids: Vec<Id>,
-    /// Initial weighted token sum `y^T M_0` for P-invariants (`None` for T-invariants).
+    /// Initial weighted token sum `y^T M_0` for `original_weights` (`None` for T-invariants).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_weight: Option<i128>,
 }
@@ -182,31 +128,10 @@ pub struct TInvariantReproductionReport {
     pub verification: InvariantVerificationReport,
 }
 
-/// Normalizes an integer weight map by dividing by the GCD and fixing sign orientation.
+/// Normalizes an integer weight map by dividing by the GCD and orienting its first non-zero entry positive.
 pub fn normalize_int_vector(values: &BTreeMap<Id, i128>) -> Result<BTreeMap<Id, i128>> {
-    let mut divisor = 0_u128;
-    for &value in values.values() {
-        divisor = gcd_u128(divisor, value.unsigned_abs());
-    }
-    if divisor == 0 {
-        return Ok(values.clone());
-    }
-    let divisor_i128 =
-        i128::try_from(divisor).map_err(|_| malformed("weights", "gcd divisor overflowed i128"))?;
-    let flip = should_flip_sign(values);
-    let mut out = BTreeMap::new();
-    for (id, &value) in values {
-        let reduced = value / divisor_i128;
-        let oriented = if flip {
-            reduced
-                .checked_neg()
-                .ok_or_else(|| malformed("weights", "sign flip overflowed i128"))?
-        } else {
-            reduced
-        };
-        out.insert(id.clone(), oriented);
-    }
-    Ok(out)
+    let (normalized, _) = normalize_with_scale(values)?;
+    Ok(normalized)
 }
 
 /// Verifies an integer P-invariant candidate `y^T C = 0` with checked `i128` arithmetic.
@@ -217,30 +142,32 @@ pub fn verify_p_invariant(
     net.validate()?;
     let places = net.place_ids();
     let transitions = net.transition_ids();
-    let full_weights = canonicalize_int_weights("p_invariant", weights, &places)?;
-    let normalized = normalize_int_vector(&full_weights)?;
-    let non_zero = full_weights.values().any(|&v| v != 0);
-    let semi_positive = is_semi_positive(&normalized);
-    let residuals = compute_p_residuals(net, &full_weights, &places, &transitions)?;
+    let original_weights = canonicalize_int_weights("p_invariant", weights, &places)?;
+    let (normalized_weights, scale_factor) = normalize_with_scale(&original_weights)?;
+    let non_zero = original_weights.values().any(|&v| v != 0);
+    let semi_positive = is_semi_positive(&original_weights);
+    let residuals = compute_p_residuals(net, &original_weights, &places, &transitions)?;
     let violating_ids = collect_violations(&residuals);
-    let initial_weight = dot_marking(net, &full_weights, &net.initial_marking()?)?;
+    let initial_weight = dot_marking(net, &original_weights, &net.initial_marking()?)?;
     Ok(InvariantVerificationReport {
         holds: non_zero && violating_ids.is_empty(),
         semi_positive,
-        normalized_weights: normalized,
+        original_weights,
+        normalized_weights,
+        scale_factor,
         residuals,
         violating_ids,
         initial_weight: Some(initial_weight),
     })
 }
 
-/// Verifies an exact rational P-invariant candidate by clearing denominators without floats.
+/// Verifies an exact rational P-invariant candidate by clearing denominators without sign flips or floats.
 pub fn verify_p_invariant_rational(
     net: &PetriNet,
     weights: &BTreeMap<Id, Rational>,
 ) -> Result<InvariantVerificationReport> {
     let places = net.place_ids();
-    let int_weights = rationals_to_ints("p_invariant", weights, &places)?;
+    let int_weights = rationals_to_ints_oriented("p_invariant", weights, &places)?;
     verify_p_invariant(net, &int_weights)
 }
 
@@ -252,39 +179,42 @@ pub fn verify_t_invariant(
     net.validate()?;
     let places = net.place_ids();
     let transitions = net.transition_ids();
-    let full_weights = canonicalize_int_weights("t_invariant", weights, &transitions)?;
-    let normalized = normalize_int_vector(&full_weights)?;
-    let non_zero = full_weights.values().any(|&v| v != 0);
-    let semi_positive = is_semi_positive(&normalized);
-    let residuals = compute_t_residuals(net, &full_weights, &places, &transitions)?;
+    let original_weights = canonicalize_int_weights("t_invariant", weights, &transitions)?;
+    let (normalized_weights, scale_factor) = normalize_with_scale(&original_weights)?;
+    let non_zero = original_weights.values().any(|&v| v != 0);
+    let semi_positive = is_semi_positive(&original_weights);
+    let residuals = compute_t_residuals(net, &original_weights, &places, &transitions)?;
     let violating_ids = collect_violations(&residuals);
     Ok(InvariantVerificationReport {
         holds: non_zero && violating_ids.is_empty(),
         semi_positive,
-        normalized_weights: normalized,
+        original_weights,
+        normalized_weights,
+        scale_factor,
         residuals,
         violating_ids,
         initial_weight: None,
     })
 }
 
-/// Verifies an exact rational T-invariant candidate by clearing denominators without floats.
+/// Verifies an exact rational T-invariant candidate by clearing denominators without sign flips or floats.
 pub fn verify_t_invariant_rational(
     net: &PetriNet,
     weights: &BTreeMap<Id, Rational>,
 ) -> Result<InvariantVerificationReport> {
     let transitions = net.transition_ids();
-    let int_weights = rationals_to_ints("t_invariant", weights, &transitions)?;
+    let int_weights = rationals_to_ints_oriented("t_invariant", weights, &transitions)?;
     verify_t_invariant(net, &int_weights)
 }
 
-/// Checks whether the weighted token sum `y^T M` matches `y^T M_0`.
+/// Checks whether the weighted token sum `y^T M` matches `y^T M_0` for a validated marking.
 pub fn check_marking_conservation(
     net: &PetriNet,
     weights: &BTreeMap<Id, i128>,
     marking: &Marking,
 ) -> Result<ConservationCheck> {
     net.validate()?;
+    net.validate_marking("marking", marking)?;
     let places = net.place_ids();
     let full_weights = canonicalize_int_weights("p_invariant", weights, &places)?;
     let initial_weight = dot_marking(net, &full_weights, &net.initial_marking()?)?;
@@ -316,41 +246,74 @@ pub fn verify_t_invariant_reproduction(
     })
 }
 
-/// Computes an exact primitive integer basis for `ker(C^T)` (P-invariants).
+/// Computes an exact saturated `Z`-basis for `ker_Z(C^T)` (integer P-invariants)
+/// using unimodular column Hermite Normal Form.
 pub fn compute_p_invariant_basis(net: &PetriNet) -> Result<Vec<PInvariant>> {
     let matrix = net.incidence_matrix()?;
     let places = net.place_ids();
     let transposed = transpose_i128(&matrix, places.len(), net.transition_ids().len());
-    let basis_vectors = rational_nullspace(&transposed, places.len())?;
+    let basis_vectors = integer_kernel_basis(&transposed, places.len())?;
     let mut invariants = Vec::with_capacity(basis_vectors.len());
     for vec in basis_vectors {
-        let weights = slice_to_int_map(&places, &vec)?;
-        let normalized = normalize_int_vector(&weights)?;
-        let semi_positive = is_semi_positive(&normalized);
+        let weights = zip_ids(&places, &vec);
+        let semi_positive = is_semi_positive(&weights);
         invariants.push(PInvariant {
-            weights: normalized,
+            weights,
             semi_positive,
         });
     }
     Ok(invariants)
 }
 
-/// Computes an exact primitive integer basis for `ker(C)` (T-invariants).
+/// Computes an exact saturated `Z`-basis for `ker_Z(C)` (integer T-invariants)
+/// using unimodular column Hermite Normal Form.
 pub fn compute_t_invariant_basis(net: &PetriNet) -> Result<Vec<TInvariant>> {
     let matrix = net.incidence_matrix()?;
     let transitions = net.transition_ids();
-    let basis_vectors = rational_nullspace(&matrix, transitions.len())?;
+    let basis_vectors = integer_kernel_basis(&matrix, transitions.len())?;
     let mut invariants = Vec::with_capacity(basis_vectors.len());
     for vec in basis_vectors {
-        let weights = slice_to_int_map(&transitions, &vec)?;
-        let normalized = normalize_int_vector(&weights)?;
-        let semi_positive = is_semi_positive(&normalized);
+        let weights = zip_ids(&transitions, &vec);
+        let semi_positive = is_semi_positive(&weights);
         invariants.push(TInvariant {
-            weights: normalized,
+            weights,
             semi_positive,
         });
     }
     Ok(invariants)
+}
+
+fn normalize_with_scale(values: &BTreeMap<Id, i128>) -> Result<(BTreeMap<Id, i128>, i128)> {
+    let mut divisor = 0_u128;
+    for &value in values.values() {
+        divisor = gcd_u128(divisor, value.unsigned_abs());
+    }
+    if divisor == 0 {
+        return Ok((values.clone(), 0));
+    }
+    let divisor_i128 =
+        i128::try_from(divisor).map_err(|_| malformed("weights", "gcd divisor overflowed i128"))?;
+    let flip = should_flip_sign(values);
+    let scale = if flip {
+        divisor_i128
+            .checked_neg()
+            .ok_or_else(|| malformed("weights", "scale negation overflowed i128"))?
+    } else {
+        divisor_i128
+    };
+    let mut out = BTreeMap::new();
+    for (id, &value) in values {
+        let reduced = value / divisor_i128;
+        let oriented = if flip {
+            reduced
+                .checked_neg()
+                .ok_or_else(|| malformed("weights", "sign flip overflowed i128"))?
+        } else {
+            reduced
+        };
+        out.insert(id.clone(), oriented);
+    }
+    Ok((out, scale))
 }
 
 fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
@@ -373,8 +336,7 @@ fn lcm_u128(a: u128, b: u128) -> Result<u128> {
 }
 
 fn should_flip_sign(values: &BTreeMap<Id, i128>) -> bool {
-    let first_non_zero = values.values().copied().find(|&v| v != 0);
-    matches!(first_non_zero, Some(v) if v < 0)
+    matches!(values.values().copied().find(|&v| v != 0), Some(v) if v < 0)
 }
 
 fn is_semi_positive(values: &BTreeMap<Id, i128>) -> bool {
@@ -401,14 +363,13 @@ fn canonicalize_int_weights(
             return Err(malformed(field, format!("unknown identifier {key}")));
         }
     }
-    let canonical = expected_ids
+    Ok(expected_ids
         .iter()
         .map(|id| (id.clone(), weights.get(id).copied().unwrap_or(0)))
-        .collect();
-    Ok(canonical)
+        .collect())
 }
 
-fn rationals_to_ints(
+fn rationals_to_ints_oriented(
     field: &str,
     weights: &BTreeMap<Id, Rational>,
     expected_ids: &[Id],
@@ -425,6 +386,7 @@ fn rationals_to_ints(
     let common_den_i128 = i128::try_from(common_den)
         .map_err(|_| malformed(field, "common denominator overflowed i128"))?;
     let mut scaled = BTreeMap::new();
+    let mut gcd = 0_u128;
     for id in expected_ids {
         let entry = weights
             .get(id)
@@ -436,9 +398,15 @@ fn rationals_to_ints(
             .num
             .checked_mul(factor)
             .ok_or_else(|| malformed(field, "scaled rational overflowed i128"))?;
+        gcd = gcd_u128(gcd, integer.unsigned_abs());
         scaled.insert(id.clone(), integer);
     }
-    normalize_int_vector(&scaled)
+    if gcd == 0 {
+        return Ok(scaled);
+    }
+    let gcd_i128 =
+        i128::try_from(gcd).map_err(|_| malformed(field, "gcd divisor overflowed i128"))?;
+    Ok(scaled.into_iter().map(|(k, v)| (k, v / gcd_i128)).collect())
 }
 
 fn compute_p_residuals(
@@ -514,82 +482,6 @@ fn transpose_i128(matrix: &[Vec<i128>], rows: usize, cols: usize) -> Vec<Vec<i12
     transposed
 }
 
-fn slice_to_int_map(ids: &[Id], values: &[Rational]) -> Result<BTreeMap<Id, i128>> {
-    let map: BTreeMap<Id, Rational> = ids.iter().cloned().zip(values.iter().copied()).collect();
-    rationals_to_ints("nullspace", &map, ids)
-}
-
-fn rational_nullspace(matrix: &[Vec<i128>], cols: usize) -> Result<Vec<Vec<Rational>>> {
-    if cols == 0 {
-        return Ok(Vec::new());
-    }
-    let mut rref: Vec<Vec<Rational>> = matrix
-        .iter()
-        .map(|row| row.iter().map(|&v| Rational::from_int(v)).collect())
-        .collect();
-    let pivot_cols = reduce_to_rref(&mut rref, cols)?;
-    let pivot_set: BTreeSet<usize> = pivot_cols.iter().copied().collect();
-    let mut basis = Vec::new();
-    for free_col in 0..cols {
-        if pivot_set.contains(&free_col) {
-            continue;
-        }
-        let mut vec = vec![Rational::ZERO; cols];
-        vec[free_col] = Rational::ONE;
-        for (row_idx, &pivot_col) in pivot_cols.iter().enumerate() {
-            let entry = rref[row_idx][free_col];
-            vec[pivot_col] = Rational::ZERO.checked_sub(entry)?;
-        }
-        basis.push(vec);
-    }
-    Ok(basis)
-}
-
-fn reduce_to_rref(rows: &mut [Vec<Rational>], cols: usize) -> Result<Vec<usize>> {
-    let mut pivot_row = 0_usize;
-    let mut pivot_cols = Vec::new();
-    for col in 0..cols {
-        if pivot_row >= rows.len() {
-            break;
-        }
-        let Some(found) = find_pivot_row(rows, pivot_row, col) else {
-            continue;
-        };
-        rows.swap(pivot_row, found);
-        normalize_pivot_row(&mut rows[pivot_row], col)?;
-        eliminate_column(rows, pivot_row, col)?;
-        pivot_cols.push(col);
-        pivot_row += 1;
-    }
-    Ok(pivot_cols)
-}
-
-fn find_pivot_row(rows: &[Vec<Rational>], start_row: usize, col: usize) -> Option<usize> {
-    (start_row..rows.len()).find(|&idx| !rows[idx][col].is_zero())
-}
-
-fn normalize_pivot_row(row: &mut [Rational], pivot_col: usize) -> Result<()> {
-    let pivot = row[pivot_col];
-    for entry in row.iter_mut() {
-        *entry = entry.checked_div(pivot)?;
-    }
-    Ok(())
-}
-
-fn eliminate_column(rows: &mut [Vec<Rational>], pivot_row: usize, col: usize) -> Result<()> {
-    let pivot_snapshot = rows[pivot_row].clone();
-    for (idx, row) in rows.iter_mut().enumerate() {
-        if idx == pivot_row {
-            continue;
-        }
-        let factor = row[col];
-        if factor.is_zero() {
-            continue;
-        }
-        for (cell, &piv) in row.iter_mut().zip(pivot_snapshot.iter()) {
-            let delta = factor.checked_mul(piv)?;
-            *cell = cell.checked_sub(delta)?;
-        }
-    }
-    Ok(())
+fn zip_ids(ids: &[Id], values: &[i128]) -> BTreeMap<Id, i128> {
+    ids.iter().cloned().zip(values.iter().copied()).collect()
 }

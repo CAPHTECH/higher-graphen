@@ -131,6 +131,8 @@ impl CoverabilityOptions {
 }
 
 /// Completion status of a coverability or reachability exploration.
+///
+/// Serialized as a scalar string so unknown values are rejected during deserialization.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverabilityStatus {
@@ -138,6 +140,18 @@ pub enum CoverabilityStatus {
     Complete,
     /// Exploration stopped early due to `max_nodes` or `max_depth`.
     Truncated,
+}
+
+/// Distinguishes directly replayable firing traces from accelerated symbolic paths.
+///
+/// Serialized as a scalar string so unknown values are rejected during deserialization.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WitnessKind {
+    /// Concrete firing trace verified to replay from `M_0` in the net.
+    Executable,
+    /// Symbolic path in the coverability tree involving `omega` acceleration.
+    SymbolicAccelerated,
 }
 
 /// Node in a Karp-Miller coverability tree.
@@ -179,10 +193,12 @@ pub struct CoverabilityEdge {
 pub struct DeadlockWitness {
     /// Deadlocked marking.
     pub marking: OmegaMarking,
-    /// Firing sequence from `M_0` reaching this deadlock.
+    /// Firing sequence from `M_0` reaching this deadlock (symbolic when `is_exact` is false).
     pub trace: Vec<Id>,
-    /// True when the marking is purely finite and `trace` replays identically in the net.
+    /// True when no acceleration occurred along `trace` and it replays to this exact deadlock.
     pub is_exact: bool,
+    /// Whether `trace` is executable directly or symbolically accelerated.
+    pub witness_kind: WitnessKind,
 }
 
 /// Witness of unbounded token accumulation (`omega`) detected by Karp-Miller acceleration.
@@ -195,23 +211,27 @@ pub struct UnboundedFinding {
     pub marking: OmegaMarking,
     /// Strictly dominated ancestor marking.
     pub ancestor_marking: OmegaMarking,
-    /// Firing sequence from `M_0` to `ancestor_marking`.
+    /// Symbolic firing path from `M_0` to `ancestor_marking`.
     pub ancestor_trace: Vec<Id>,
-    /// Pumping firing sequence from `ancestor_marking` to the dominating successor.
+    /// Symbolic pumping firing path from `ancestor_marking` to the dominating successor.
     pub pump_trace: Vec<Id>,
+    /// True when replaying `ancestor_trace` followed by `pump_trace` concretely pumps `place_id`.
+    pub concrete_pump_verified: bool,
 }
 
-/// Category of resource starvation detected during analysis.
+/// Category of resource starvation detected during complete analysis.
+///
+/// Serialized as a scalar string so unknown values are rejected during deserialization.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StarvationKind {
-    /// A transition is never enabled at any explored marking.
+    /// A transition is never enabled at any reachable/coverable marking.
     DeadTransition,
     /// A monitored place never reaches its configured minimum token threshold.
     PlaceBelowThreshold,
 }
 
-/// Deterministic starvation finding produced by coverability analysis.
+/// Deterministic starvation finding produced by complete coverability analysis.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StarvationFinding {
@@ -226,6 +246,19 @@ pub struct StarvationFinding {
     pub max_observed: Option<ExtendedToken>,
 }
 
+/// Result of starvation analysis preserving exploration completeness status.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StarvationReport {
+    /// Whether the underlying exploration completed exhaustively.
+    pub status: CoverabilityStatus,
+    /// True when exploration hit configured limits, making starvation inconclusive.
+    pub truncated: bool,
+    /// Definitive starvation findings (empty when `truncated` is true).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<StarvationFinding>,
+}
+
 /// Witness of a forbidden marking rule violation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -236,10 +269,15 @@ pub struct ForbiddenMarkingWitness {
     pub description: String,
     /// Marking triggering the rule.
     pub marking: OmegaMarking,
-    /// Deterministic firing trace from `M_0` to `marking`.
-    pub trace: Vec<Id>,
+    /// Directly executable firing trace verified via replay (present only when exact).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_trace: Option<Vec<Id>>,
+    /// Coverability-tree path reaching `marking` (may require pumping when accelerated).
+    pub symbolic_path: Vec<Id>,
     /// True when at least one matched place carried `ExtendedToken::Omega`.
     pub matched_by_omega: bool,
+    /// Whether `executable_trace` is concrete or only a symbolic accelerated path is available.
+    pub witness_kind: WitnessKind,
 }
 
 /// Complete deterministic report from Karp-Miller coverability analysis.
@@ -264,10 +302,10 @@ pub struct CoverabilityReport {
     /// Detected unbounded places keyed deterministically by place identifier.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unbounded_places: BTreeMap<Id, UnboundedFinding>,
-    /// Transitions never enabled at any explored marking.
+    /// Transitions never enabled at any marking (empty when `truncated` is true).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub dead_transitions: BTreeSet<Id>,
-    /// Starvation findings for dead transitions and under-supplied places.
+    /// Definitive starvation findings (empty when `truncated` is true).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starvation_findings: Vec<StarvationFinding>,
     /// Forbidden marking rule violations discovered during exploration.
@@ -300,6 +338,10 @@ pub struct BoundedReachabilityReport {
 }
 
 /// Runs Karp-Miller coverability tree analysis on `net`.
+///
+/// Finite-capacity places are constrained to exact equality during dominance checks,
+/// preserving consume-before-produce capacity semantics without promoting bounded places
+/// to `omega`.
 pub fn analyze_coverability(
     net: &PetriNet,
     options: &CoverabilityOptions,
@@ -331,12 +373,14 @@ pub fn find_unbounded_places(
     Ok(analyze_coverability(net, options)?.unbounded_places)
 }
 
-/// Convenience helper returning starvation findings from coverability analysis.
-pub fn find_starvation(
-    net: &PetriNet,
-    options: &CoverabilityOptions,
-) -> Result<Vec<StarvationFinding>> {
-    Ok(analyze_coverability(net, options)?.starvation_findings)
+/// Convenience helper returning starvation findings together with completeness status.
+pub fn find_starvation(net: &PetriNet, options: &CoverabilityOptions) -> Result<StarvationReport> {
+    let report = analyze_coverability(net, options)?;
+    Ok(StarvationReport {
+        status: report.status,
+        truncated: report.truncated,
+        findings: report.starvation_findings,
+    })
 }
 
 /// Convenience helper returning forbidden marking rule violations from coverability analysis.

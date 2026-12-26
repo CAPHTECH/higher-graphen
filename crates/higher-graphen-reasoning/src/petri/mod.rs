@@ -5,6 +5,7 @@
 mod coverability;
 mod coverability_engine;
 mod invariants;
+mod invariants_hnf;
 mod model;
 mod obstruction;
 
@@ -18,7 +19,7 @@ pub use coverability::{
     find_starvation, find_unbounded_places, BoundedReachabilityReport, CoverabilityEdge,
     CoverabilityNode, CoverabilityOptions, CoverabilityReport, CoverabilityStatus, DeadlockWitness,
     ForbiddenMarkingRule, ForbiddenMarkingWitness, StarvationFinding, StarvationKind,
-    UnboundedFinding,
+    StarvationReport, UnboundedFinding, WitnessKind,
 };
 pub use invariants::{
     check_marking_conservation, compute_p_invariant_basis, compute_t_invariant_basis,

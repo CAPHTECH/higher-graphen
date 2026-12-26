@@ -3,7 +3,7 @@
 
 use super::coverability::{
     CoverabilityReport, DeadlockWitness, ForbiddenMarkingWitness, StarvationFinding,
-    UnboundedFinding,
+    UnboundedFinding, WitnessKind,
 };
 use super::model::{malformed, PetriNet};
 use crate::obstruction::{
@@ -53,18 +53,20 @@ pub fn deadlock_to_obstruction(
 ) -> Result<Obstruction> {
     let trace_text = format_trace(&witness.trace);
     let marking_text = witness.marking.summary();
+    let trace_kind = witness_kind_label(witness.witness_kind);
     let explanation = ObstructionExplanation::new(format!(
         "Petri net {} reaches a deadlock with no enabled transitions",
         net.id
     ))?
     .with_details(format!(
-        "Deadlocked marking: [{marking_text}] via trace [{trace_text}]"
+        "Deadlocked marking: [{marking_text}] via {trace_kind} path [{trace_text}]"
     ))?;
-    let counterexample = Counterexample::new("Firing trace leading to a deadlocked marking")?
+    let counterexample = Counterexample::new("Deadlock witness from Petri net analysis")?
         .with_assignment("finding_kind", "deadlock")?
         .with_assignment("net_id", net.id.as_str())?
         .with_assignment("marking", marking_text)?
         .with_assignment("trace", trace_text)?
+        .with_assignment("trace_kind", trace_kind)?
         .with_assignment("is_exact", witness.is_exact.to_string())?;
     let resolution = RequiredResolution::new(
         "Adjust initial marking, arc weights, or resource release transitions to avoid deadlock",
@@ -92,23 +94,35 @@ pub fn forbidden_marking_to_obstruction(
     context: &PetriObstructionContext,
     index: usize,
 ) -> Result<Obstruction> {
-    let trace_text = format_trace(&witness.trace);
+    let path_text = format_trace(&witness.symbolic_path);
     let marking_text = witness.marking.summary();
+    let trace_kind = witness_kind_label(witness.witness_kind);
+    let ce_description = match witness.witness_kind {
+        WitnessKind::Executable => "Executable firing trace reaching a forbidden marking",
+        WitnessKind::SymbolicAccelerated => {
+            "Symbolic coverability-tree path reaching an accelerated forbidden marking"
+        }
+    };
     let explanation = ObstructionExplanation::new(format!(
         "Petri net {} violates forbidden marking rule {}",
         net.id, witness.rule_id
     ))?
     .with_details(format!(
-        "{}: marking [{marking_text}] via trace [{trace_text}]",
+        "{}: marking [{marking_text}] via {trace_kind} path [{path_text}]",
         witness.description
     ))?;
-    let counterexample = Counterexample::new("Firing trace reaching a forbidden marking")?
+    let mut counterexample = Counterexample::new(ce_description)?
         .with_assignment("finding_kind", "forbidden_marking")?
         .with_assignment("net_id", net.id.as_str())?
         .with_assignment("rule_id", witness.rule_id.as_str())?
         .with_assignment("marking", marking_text)?
-        .with_assignment("trace", trace_text)?
+        .with_assignment("symbolic_path", path_text)?
+        .with_assignment("trace_kind", trace_kind)?
         .with_assignment("matched_by_omega", witness.matched_by_omega.to_string())?;
+    if let Some(exec_trace) = &witness.executable_trace {
+        counterexample =
+            counterexample.with_assignment("executable_trace", format_trace(exec_trace))?;
+    }
     let resolution = RequiredResolution::new(
         "Add guard places, capacities, or mutual-exclusion invariants preventing the forbidden marking",
     )?;
@@ -142,7 +156,8 @@ pub fn unbounded_to_obstruction(
         net.id, finding.place_id
     ))?
     .with_details(format!(
-        "Accelerated marking [{marking_text}] via prefix [{ancestor_text}] and pump [{pump_text}]"
+        "Accelerated marking [{marking_text}] via prefix [{ancestor_text}] and pump [{pump_text}] (concrete_pump_verified={})",
+        finding.concrete_pump_verified
     ))?;
     let counterexample = Counterexample::new("Pumping cycle witness causing omega accumulation")?
         .with_assignment("finding_kind", "unbounded_accumulation")?
@@ -150,6 +165,10 @@ pub fn unbounded_to_obstruction(
         .with_assignment("place_id", finding.place_id.as_str())?
         .with_assignment("ancestor_trace", ancestor_text)?
         .with_assignment("pump_trace", pump_text)?
+        .with_assignment(
+            "concrete_pump_verified",
+            finding.concrete_pump_verified.to_string(),
+        )?
         .with_assignment("marking", marking_text)?
         .with_path_cell(finding.place_id.clone());
     let resolution = RequiredResolution::new(
@@ -212,7 +231,9 @@ pub fn starvation_to_obstruction(
     Ok(obstruction)
 }
 
-/// Converts all findings in a [`CoverabilityReport`] into deterministic [`Obstruction`]s.
+/// Converts all definitive findings in a [`CoverabilityReport`] into deterministic [`Obstruction`]s.
+///
+/// Definitive starvation obstructions are suppressed when `report.truncated` is true.
 pub fn coverability_report_to_obstructions(
     net: &PetriNet,
     report: &CoverabilityReport,
@@ -230,10 +251,19 @@ pub fn coverability_report_to_obstructions(
     for finding in report.unbounded_places.values() {
         obstructions.push(unbounded_to_obstruction(net, finding, context)?);
     }
-    for (index, finding) in report.starvation_findings.iter().enumerate() {
-        obstructions.push(starvation_to_obstruction(net, finding, context, index)?);
+    if !report.truncated {
+        for (index, finding) in report.starvation_findings.iter().enumerate() {
+            obstructions.push(starvation_to_obstruction(net, finding, context, index)?);
+        }
     }
     Ok(obstructions)
+}
+
+fn witness_kind_label(kind: WitnessKind) -> &'static str {
+    match kind {
+        WitnessKind::Executable => "executable",
+        WitnessKind::SymbolicAccelerated => "symbolic_accelerated",
+    }
 }
 
 fn format_trace(trace: &[Id]) -> String {
