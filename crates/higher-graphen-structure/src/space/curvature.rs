@@ -554,25 +554,22 @@ fn is_sterbenz_pair(a: f64, b: f64) -> bool {
     a >= 0.5 * b && b >= 0.5 * a
 }
 
-/// Computes `sqrt(num / den) - 1 = (num - den) / (sqrt(den) * (sqrt(num) + sqrt(den)))`
-/// for near-equal Sterbenz pairs so cancellation survives inside `ExactSum`.
+/// Computes `sqrt(num / den) - 1 = t / (1 + sqrt(1 + t))` with `t = (num - den) / den`
+/// for near-equal Sterbenz pairs so exact subnormal differences and extreme scales
+/// (`2^-1022` and `2^1023`) preserve precision inside `ExactSum`.
 fn near_equal_sqrt_ratio_delta(num: f64, den: f64) -> Option<f64> {
     if !is_sterbenz_pair(num, den) {
         return None;
     }
     let diff = num - den;
-    let s_num = num.sqrt();
-    let s_den = den.sqrt();
-    let s_sum = s_num + s_den;
-    let denom = s_den * s_sum;
-    let delta = diff / denom;
-    let ok = diff.is_normal()
-        && s_num.is_normal()
-        && s_den.is_normal()
-        && s_sum.is_normal()
-        && denom.is_normal()
-        && delta.is_normal();
-    ok.then_some(delta)
+    let t = diff / den;
+    if !t.is_finite() || t <= -1.0 {
+        return None;
+    }
+    let s = (1.0 + t).sqrt();
+    let denom = 1.0 + s;
+    let delta = t / denom;
+    (s.is_normal() && denom.is_normal() && delta.is_finite()).then_some(delta)
 }
 
 fn add_vertex_parallel_terms(sum: &mut ExactSum, v_w: f64, w_e: f64, w_other: f64) -> Result<()> {

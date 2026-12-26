@@ -670,4 +670,76 @@ fn forman_near_equal_weights_preserve_small_sqrt_ratio_difference() {
         ((k_bc - expected_bc) / expected_bc).abs() < 1e-12,
         "expected {expected_bc}, got {k_bc}"
     );
+
+    // R6-02(A): subnormal exact Sterbenz diff at min normal scale 2^-1022.
+    let min_norm = f64::MIN_POSITIVE;
+    let sub_diff = f64::from_bits(1);
+    let low_input = FormanRicciInput::new(
+        vec![id("a"), id("b"), id("c")],
+        vec![edge("ab", 0, 1), edge("bc", 1, 2)],
+        vec![],
+    )
+    .with_weights(
+        vec![1.0, 1e20, 1.0],
+        vec![min_norm + sub_diff, min_norm],
+        vec![],
+    );
+    let low_rep = forman_ricci_curvature(&low_input).unwrap();
+    let k_low = low_rep.edge_curvatures[&id("ab")];
+    assert!(
+        ((k_low - expected_ab) / expected_ab).abs() < 1e-12,
+        "2^-1022 scale expected {expected_ab}, got {k_low}"
+    );
+
+    // R6-02(B): huge scale 2^1023 where sqrt(y) * (sqrt(x) + sqrt(y)) overflows.
+    let huge = 2.0_f64.powi(1023);
+    let high_input = FormanRicciInput::new(
+        vec![id("a"), id("b"), id("c")],
+        vec![edge("ab", 0, 1), edge("bc", 1, 2)],
+        vec![],
+    )
+    .with_weights(
+        vec![1.0, 1e20, 1.0],
+        vec![huge * (1.0 + f64::EPSILON), huge],
+        vec![],
+    );
+    let high_rep = forman_ricci_curvature(&high_input).unwrap();
+    let k_high = high_rep.edge_curvatures[&id("ab")];
+    assert!(
+        ((k_high - expected_ab) / expected_ab).abs() < 1e-12,
+        "2^1023 scale expected {expected_ab}, got {k_high}"
+    );
+}
+
+#[test]
+fn forman_filled_square_near_equal_face_parallel_preserves_precision() {
+    // R6-02(C): filled square near-equal face-parallel term.
+    let w_e = 1e20_f64;
+    let w_other = w_e * (1.0 + f64::EPSILON);
+    let t = (w_other - w_e) / w_e;
+    let sq_input = FormanRicciInput::new(
+        vec![id("v0"), id("v1"), id("v2"), id("v3")],
+        vec![
+            edge("e01", 0, 1),
+            edge("e12", 1, 2),
+            edge("e23", 2, 3),
+            edge("e30", 3, 0),
+        ],
+        vec![OrientedFace {
+            face_id: id("sq"),
+            boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
+        }],
+    )
+    .with_weights(
+        vec![1.0, 1.0, 1.0, 1.0],
+        vec![w_e, w_e, w_other, w_e],
+        vec![w_e],
+    );
+    let sq_rep = forman_ricci_curvature(&sq_input).unwrap();
+    let k01 = sq_rep.edge_curvatures[&id("e01")];
+    let expected_sq = 2.0 - w_e * t / (1.0 + (1.0 + t).sqrt());
+    assert!(
+        ((k01 - expected_sq) / expected_sq).abs() < 1e-12,
+        "filled square near-equal expected {expected_sq}, got {k01}"
+    );
 }
