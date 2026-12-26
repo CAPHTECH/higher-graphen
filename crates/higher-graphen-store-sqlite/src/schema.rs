@@ -1,13 +1,13 @@
 //! SQLite DDL schema initialization, WAL retry, and pragmas for `higher-graphen-store-sqlite`.
 
 use crate::codec::sql_err;
-use crate::schema_migrate::{migrate_to_v3, migrate_to_v5};
+use crate::schema_migrate::{migrate_to_v3, migrate_to_v5, migrate_to_v6};
 use higher_graphen_core::Result;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use std::time::Duration;
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
-pub const SQLITE_SCHEMA_VERSION: &str = "5";
+pub const SQLITE_SCHEMA_VERSION: &str = "6";
 
 const CONNECTION_PRAGMAS_SQL: &str = "
 PRAGMA busy_timeout = 15000;
@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS hg_mat_views (
     source_context_id TEXT,
     source_cell_types_json TEXT NOT NULL DEFAULT '[]',
     exclude_target_contexts_json TEXT NOT NULL DEFAULT '[]',
+    exclude_target_cell_types_json TEXT NOT NULL DEFAULT '[]',
     max_depth INTEGER NOT NULL,
     max_visited_per_source INTEGER,
     PRIMARY KEY (space_pk, view_id)
@@ -217,6 +218,7 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
     }
     migrate_to_v3(&tx)?;
     migrate_to_v5(&tx)?;
+    migrate_to_v6(&tx)?;
     tx.execute(
         "INSERT INTO hg_meta (key, value) VALUES ('hg_sqlite_schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
