@@ -12,5 +12,6 @@ pub mod invariant;
 pub mod model_checking;
 pub mod obstruction;
 pub mod optimization;
+pub mod petri;
 pub mod sheaf;
 pub mod uncertainty;
