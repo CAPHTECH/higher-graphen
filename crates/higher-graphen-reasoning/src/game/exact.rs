@@ -389,9 +389,9 @@ fn pack_rounded_f64(
     msb_exp: i32,
     sub_shift: usize,
 ) -> f64 {
-    let (sig_u, sticky_lo) = raw_q.shr_sticky(1 + sub_shift);
-    let mut sig = sig_u.to_u64_low();
-    let half_bit = raw_q.shr_sticky(sub_shift).0.to_u64_low() & 1 != 0;
+    let (guarded, sticky_lo) = raw_q.shr_sticky(sub_shift);
+    let half_bit = (guarded.to_u64_low() & 1) != 0;
+    let mut sig = guarded.shr_sticky(1).0.to_u64_low();
     let round_up = half_bit && (sticky_lo || has_rem || (sig & 1) != 0);
     if round_up {
         sig += 1;
@@ -420,20 +420,6 @@ fn pack_rounded_f64(
     f64::from_bits(sign | exp_bits | frac)
 }
 
-/// Computes exact `sum_i v_i^2` and checks strictly against `f64::MAX`.
-pub(crate) fn exact_sum_squares_to_f64(values: &[f64], field: &str) -> Result<f64> {
-    let (sum, exp2) = exact_sum_squares(values)?;
-    rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: sum,
-        },
-        &BigUint::one(),
-        exp2,
-        field,
-    )
-}
-
 /// Returns exact `(numerator, exp2)` such that `sum_i v_i^2 == numerator * 2^exp2`.
 pub(crate) fn exact_sum_squares(values: &[f64]) -> Result<(BigUint, i32)> {
     let mut terms = Vec::with_capacity(values.len());
@@ -455,4 +441,156 @@ pub(crate) fn exact_sum_squares(values: &[f64]) -> Result<(BigUint, i32)> {
         acc = acc.add_mag(&sq);
     }
     Ok((acc, min_exp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bigint_limb_boundaries_shifts_and_div_rem() {
+        let a = BigUint::from_u64(u64::MAX);
+        let b = BigUint::from_u64(1);
+        let c = a.add_mag(&b);
+        assert_eq!(c.0, vec![0, 0, 1]);
+        assert_eq!(c.sub_mag(&b), a);
+        assert_eq!(a.mul_mag(&a).bit_len(), 128);
+        for s in [0usize, 1, 31, 32, 33, 63, 64] {
+            let sh = a.shl(s);
+            let (back, sticky) = sh.shr_sticky(s);
+            assert_eq!(back, a, "shift={s}");
+            assert!(!sticky, "shift={s}");
+        }
+        let n = BigUint(vec![0xdead_beef, 0xcafe_babe, 0x1234_5678]);
+        let d = BigUint::from_u64((1u64 << 33) + 7);
+        let (q, r) = n.div_rem(&d);
+        assert_eq!(q.mul_mag(&d).add_mag(&r), n);
+        assert_eq!(r.cmp_mag(&d), Ordering::Less);
+        let neg = BigInt {
+            neg: true,
+            mag: BigUint::from_u64(5),
+        };
+        let pos = BigInt {
+            neg: false,
+            mag: BigUint::from_u64(5),
+        };
+        assert!(neg.add(&pos).is_zero());
+        assert_eq!(neg.cmp_val(&pos), Ordering::Less);
+        assert_eq!(neg.sub(&pos).mag, BigUint::from_u64(10));
+    }
+
+    #[test]
+    fn decode_and_round_halfway_subnormal_and_overflow_boundaries() {
+        assert_eq!(decode_f64_exact(f64::INFINITY), None);
+        assert_eq!(decode_f64_exact(f64::NAN), None);
+        assert!(decode_f64_exact(0.0).expect("0").0.is_zero());
+        assert!(decode_f64_exact(-0.0).expect("-0").0.is_zero());
+        assert_eq!(decode_f64_exact(f64::from_bits(1)).expect("eta").1, -1074);
+        assert_eq!(decode_f64_exact(f64::MIN_POSITIVE).expect("min").1, -1074);
+        let (max_m, max_e) = decode_f64_exact(f64::MAX).expect("max");
+        assert_eq!((max_m.mag.to_u64_low(), max_e), ((1u64 << 53) - 1, 971));
+
+        let num_even = BigInt {
+            neg: true,
+            mag: BigUint::from_u64((1u64 << 53) + 1),
+        };
+        assert_eq!(
+            rational_to_f64_checked(&num_even, &BigUint::one(), -54, "t").expect("ok"),
+            -0.5
+        );
+        let num_odd = BigInt {
+            neg: false,
+            mag: BigUint::from_u64((1u64 << 53) + 3),
+        };
+        let up = rational_to_f64_checked(&num_odd, &BigUint::one(), -54, "t").expect("ok");
+        assert_eq!(up, 0.5 + 2.0_f64.powi(-52));
+        let one = BigInt {
+            neg: false,
+            mag: BigUint::one(),
+        };
+        let three = BigInt {
+            neg: false,
+            mag: BigUint::from_u64(3),
+        };
+        assert_eq!(
+            rational_to_f64_checked(&one, &BigUint::one(), -1075, "t").expect("ok"),
+            0.0
+        );
+        assert_eq!(
+            rational_to_f64_checked(&three, &BigUint::one(), -1075, "t").expect("ok"),
+            f64::from_bits(2)
+        );
+        let over = BigInt {
+            neg: false,
+            mag: BigUint::from_u64(1u64 << 53),
+        };
+        assert!(rational_to_f64_checked(&over, &BigUint::one(), 971, "game.energy").is_err());
+    }
+
+    #[test]
+    fn r10_01_halfway_tie_to_even_r10_03_residual_and_r10_04_singletons() {
+        use super::super::hodge::analyze_game;
+        use super::super::model::NormalFormGame;
+        use higher_graphen_core::Id;
+        use std::collections::BTreeSet;
+        let id = |s: &str| Id::new(s).expect("id");
+        let lb = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        let g1 = NormalFormGame::new(
+            id("s:1a"),
+            vec![id("p0")],
+            vec![lb(4)],
+            vec![vec![0.0], vec![1.0], vec![1.0 + f64::EPSILON], vec![0.0]],
+        )
+        .expect("g1");
+        assert_eq!(
+            analyze_game(&g1).expect("r1").potentials[&id("profile:0")],
+            -0.5
+        );
+        let g2 = NormalFormGame::new(
+            id("s:1b"),
+            vec![id("p0")],
+            vec![lb(3)],
+            vec![vec![0.0], vec![0.0], vec![2.0_f64.powi(-538)]],
+        )
+        .expect("g2");
+        assert_eq!(analyze_game(&g2).expect("r2").total_flow_energy, 0.0);
+        let eta = f64::from_bits(1);
+        let g3 = NormalFormGame::new(
+            id("s:3"),
+            vec![id("p0"), id("p1")],
+            vec![lb(2), lb(2)],
+            vec![vec![0.0; 2], vec![0.0; 2], vec![eta, 0.0], vec![0.0; 2]],
+        )
+        .expect("g3");
+        let r3 = analyze_game(&g3).expect("r3");
+        assert_eq!(r3.hodge.gradient_ratio, 0.75);
+        assert!((r3.hodge.curl_ratio - 0.25).abs() < 1e-8);
+        assert!((r3.hodge.gradient_ratio + r3.hodge.curl_ratio - 1.0).abs() < 1e-8);
+        let g17 = NormalFormGame::new(
+            id("s:17"),
+            (0..17).map(|i| id(&format!("p{i}"))).collect(),
+            vec![lb(1); 17],
+            vec![vec![0.0; 17]],
+        )
+        .expect("g17");
+        assert_eq!(
+            analyze_game(&g17).expect("r17").potential_maxima,
+            BTreeSet::from([0])
+        );
+        let mut labels = vec![lb(1); 16];
+        labels[7] = lb(2);
+        let mut p1 = vec![0.0; 16];
+        p1[7] = 1.0;
+        let g16 = NormalFormGame::new(
+            id("s:16"),
+            (0..16).map(|i| id(&format!("p{i}"))).collect(),
+            labels,
+            vec![vec![0.0; 16], p1],
+        )
+        .expect("g16");
+        assert_eq!(
+            analyze_game(&g16).expect("r16").potential_maxima,
+            BTreeSet::from([1])
+        );
+    }
 }

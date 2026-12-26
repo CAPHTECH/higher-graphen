@@ -1,6 +1,5 @@
 //! Hodge decomposition, pure Nash enumeration, cycle witnesses, and obstructions.
 
-use super::exact::exact_sum_squares_to_f64;
 use super::exact_kronecker::{checked_component_energy, solve_exact_projection};
 use super::model::{bad_field, build_strategy_graph, NormalFormGame, StrategyGraph};
 use super::validate::validate_strategy_graph;
@@ -18,11 +17,11 @@ const MAX_CYCLE_WITNESSES: usize = 16;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameAnalysisConfig {
-    /// Maximum Conjugate Gradient iterations for the exact zero-mean gradient solve
-    /// and the residual `hodge_decompose_1_chains` call.
+    /// Maximum Conjugate Gradient iterations passed to `hodge_decompose_1_chains`
+    /// for the curl/harmonic residual solve (the gradient projection is solved exactly).
     pub max_iterations: usize,
-    /// Residual tolerance for the exact zero-mean gradient solve and the residual
-    /// `hodge_decompose_1_chains` call.
+    /// Residual tolerance passed to `hodge_decompose_1_chains` for the curl/harmonic
+    /// residual solve (the gradient projection is solved exactly).
     pub tolerance: f64,
     /// Minimum strictly positive payoff gain required to count as an improving deviation.
     pub improvement_epsilon: f64,
@@ -68,17 +67,13 @@ pub struct GameAnalysisReport {
     pub hodge: HodgeDecompositionReport,
     /// Squared L2 energy of the original payoff-difference flow (`||flow||^2`).
     pub total_flow_energy: f64,
-    /// Exactness score `||grad||^2 / ||flow||^2`.
+    /// Exact rational `||grad||^2 / ||flow||^2` rounded to `f64` (ties-to-even).
     ///
-    /// Mathematically equals `1.0` for exact potential games and identically zero flow;
-    /// finite-precision CG reconstruction may yield a value slightly different from `1.0`
-    /// within the configured solver tolerance.
+    /// Mathematically equals `1.0` for exact potential games and identically zero flow.
     pub potential_closeness: f64,
-    /// True when the normalized exact gradient solve and residual Hodge solve satisfied
-    /// the scale-aware tolerance.
+    /// True when the normalized residual Hodge solve satisfied the scale-aware tolerance.
     pub hodge_converged: bool,
-    /// Maximum normal-equation residual norm across the unit-normalized exact gradient
-    /// and residual Hodge solves.
+    /// Normal-equation residual norm from the normalized residual `hodge_decompose_1_chains` solve.
     pub normalized_residual: f64,
     /// Reconstructed zero-mean scalar node potential per 0-cell profile identifier.
     pub potentials: BTreeMap<Id, f64>,
@@ -105,29 +100,40 @@ pub fn analyze_game(game: &NormalFormGame) -> Result<GameAnalysisReport> {
 
 /// Runs game-theoretic Hodge decomposition, Nash enumeration, cycle detection,
 /// and obstruction emission on a finite N-player [`NormalFormGame`].
+///
+/// Decodes exact source-payoff differences `u[to] - u[from]` (avoiding intermediate
+/// `f64` subtraction rounding) for the exact rational Kronecker-sum ANOVA projection.
+/// Zero-flow games short-circuit without ANOVA limits; nonzero flows require at most
+/// 16 non-singleton (`n_i > 1`) players and `prod(1 + n_i) <= 65_536`.
 pub fn analyze_game_with_config(
     game: &NormalFormGame,
     config: &GameAnalysisConfig,
 ) -> Result<GameAnalysisReport> {
     validate_config(config)?;
     let graph = build_strategy_graph(game)?;
-    analyze_strategy_graph(&graph, config)
+    analyze_graph_inner(&graph, Some(game), config)
 }
 
 /// Analyzes an already-lifted [`StrategyGraph`] using the provided configuration.
 ///
-/// Validates all lifted 2-complex invariants, solves the exact rational Kronecker-sum
-/// ANOVA Laplacian pseudoinverse `B_1 B_1^T phi = B_1 f` over the product strategy
-/// space (guaranteeing exact tie preservation and exact `improvement_epsilon` comparisons
-/// across all representable `f64` scales without CG drift or division overflow), passes
-/// the divergence-free residual `f - grad` into `hodge_decompose_1_chains` (which uses a
-/// `1e-9`-regularized normal equation) for curl/harmonic decomposition, verifies
-/// scale-aware convergence, and validates all energies strictly against `f64::MAX`.
+/// Validates all lifted 2-complex invariants and projects the supplied (possibly
+/// `f64`-rounded) edge deltas via the exact rational Kronecker-sum ANOVA Laplacian
+/// pseudoinverse `B_1 B_1^T phi = B_1 f`. Zero-flow games short-circuit without ANOVA
+/// limits; nonzero flows require at most 16 non-singleton (`n_i > 1`) players and
+/// `prod(1 + n_i) <= 65_536`.
 pub fn analyze_strategy_graph(
     graph: &StrategyGraph,
     config: &GameAnalysisConfig,
 ) -> Result<GameAnalysisReport> {
     validate_config(config)?;
+    analyze_graph_inner(graph, None, config)
+}
+
+fn analyze_graph_inner(
+    graph: &StrategyGraph,
+    source_game: Option<&NormalFormGame>,
+    config: &GameAnalysisConfig,
+) -> Result<GameAnalysisReport> {
     validate_strategy_graph(graph)?;
     let (
         hodge,
@@ -137,7 +143,7 @@ pub fn analyze_strategy_graph(
         potential_maxima,
         local_potential_maxima,
         normalized_residual,
-    ) = run_exact_hodge(graph, config)?;
+    ) = run_exact_hodge(graph, source_game, config)?;
     let directed_adj = build_improving_adj(graph, config.improvement_epsilon);
     let pure_nash_equilibria = enumerate_pure_nash(&directed_adj);
     let pure_nash_profile_ids = pure_nash_equilibria
@@ -183,15 +189,14 @@ type ExactHodgeOutput = (
     f64,
 );
 
-fn run_exact_hodge(graph: &StrategyGraph, config: &GameAnalysisConfig) -> Result<ExactHodgeOutput> {
+fn run_exact_hodge(
+    graph: &StrategyGraph,
+    source_game: Option<&NormalFormGame>,
+    config: &GameAnalysisConfig,
+) -> Result<ExactHodgeOutput> {
     let mut hodge_input = graph.to_hodge_input(config.max_iterations, config.tolerance);
-    let max_abs = hodge_input
-        .edge_flow
-        .iter()
-        .map(|v| v.abs())
-        .fold(0.0_f64, f64::max);
-    let exact = solve_exact_projection(graph, max_abs, config.improvement_epsilon)?;
-    if max_abs == 0.0 {
+    let exact = solve_exact_projection(graph, source_game, config.improvement_epsilon)?;
+    if exact.max_abs_f64 == 0.0 && exact.total_energy == 0.0 {
         let hodge = hodge_decompose_1_chains(&hodge_input)?;
         return Ok((
             hodge,
@@ -203,31 +208,22 @@ fn run_exact_hodge(graph: &StrategyGraph, config: &GameAnalysisConfig) -> Result
             0.0,
         ));
     }
-    let residual_after_grad: Vec<f64> = hodge_input
-        .edge_flow
-        .iter()
-        .zip(&exact.physical_grad)
-        .map(|(&f, &g)| (f - g) / max_abs)
-        .collect();
+    let max_abs = exact.max_abs_f64;
+    let residual_after_grad = exact.normalized_residual;
     let canon = canonical_edge_order(graph);
     hodge_input.edge_flow.clone_from(&residual_after_grad);
     let rem_hodge = hodge_decompose_1_chains(&hodge_input)?;
-    let rhs_grad_norm = exact.gradient_energy.sqrt();
+    let rhs_grad_norm = if max_abs > 0.0 {
+        exact.gradient_energy.sqrt() / max_abs
+    } else {
+        0.0
+    };
     check_hodge_convergence(
         graph,
-        rhs_grad_norm / max_abs,
+        rhs_grad_norm,
         &residual_after_grad,
         rem_hodge.residual,
         config.tolerance,
-    )?;
-    let scaled_total = exact_sum_squares_to_f64(
-        &hodge_input
-            .edge_flow
-            .iter()
-            .zip(&exact.scaled_grad)
-            .map(|(&r, &g)| r + g)
-            .collect::<Vec<_>>(),
-        "game.energy",
     )?;
     let norm_res = rem_hodge.residual;
     let hodge = assemble_hodge_report(
@@ -235,7 +231,7 @@ fn run_exact_hodge(graph: &StrategyGraph, config: &GameAnalysisConfig) -> Result
         exact.physical_grad,
         exact.gradient_energy,
         exact.potential_closeness,
-        scaled_total,
+        exact.scaled_total,
         max_abs,
         rem_hodge,
         &residual_after_grad,

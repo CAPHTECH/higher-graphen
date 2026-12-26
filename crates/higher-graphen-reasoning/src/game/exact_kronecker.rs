@@ -1,43 +1,111 @@
 //! Exact Kronecker-sum ANOVA Laplacian pseudoinverse over product strategy spaces.
 
 use super::exact::{decode_f64_exact, exact_sum_squares, rational_to_f64_checked, BigInt, BigUint};
-use super::model::{bad_field, StrategyGraph};
+use super::model::{bad_field, NormalFormGame, StrategyGraph};
 use higher_graphen_core::{Id, Result};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_ANOVA_ENTRIES: usize = 65_536;
+/// Maximum number of non-singleton (`n_i > 1`) players supported by exact ANOVA projection.
+pub(crate) const MAX_ANOVA_ACTIVE_PLAYERS: usize = 16;
+/// Maximum size `prod_i (1 + n_i)` over non-singleton players for exact ANOVA projection.
+pub(crate) const MAX_ANOVA_ENTRIES: usize = 65_536;
 
-/// Complete exact rational solution for `B_1 B_1^T phi = B_1 f` and exact energy/maxima.
+/// Complete exact rational solution for `B_1 B_1^T phi = B_1 f`, residual, and maxima.
 pub(crate) struct ExactProjection {
     pub(crate) total_energy: f64,
     pub(crate) gradient_energy: f64,
     pub(crate) potential_closeness: f64,
+    pub(crate) max_abs_f64: f64,
+    pub(crate) scaled_total: f64,
     pub(crate) potentials: BTreeMap<Id, f64>,
     pub(crate) global_maxima: BTreeSet<usize>,
     pub(crate) local_maxima: BTreeSet<usize>,
-    pub(crate) scaled_grad: Vec<f64>,
     pub(crate) physical_grad: Vec<f64>,
+    pub(crate) normalized_residual: Vec<f64>,
 }
 
 /// Computes the exact Moore-Penrose gradient projection via the Kronecker-sum ANOVA
-/// decomposition of `L = sum_i n_i P_i` over `S_0 x ... x S_{k-1}`.
+/// decomposition of `L = sum_i n_i P_i` over active (non-singleton) axes.
+///
+/// When `source_game` is provided, edge deltas are decoded from exact source payoffs
+/// `u[to] - u[from]` without intermediate `f64` subtraction rounding.
 pub(crate) fn solve_exact_projection(
     graph: &StrategyGraph,
-    max_abs: f64,
+    source_game: Option<&NormalFormGame>,
     improvement_epsilon: f64,
 ) -> Result<ExactProjection> {
     let dims = infer_dims(graph)?;
-    check_anova_budget(&dims)?;
     let strides = compute_strides(&dims);
     let nv = graph.profiles.len();
-    let (edge_nums, e_min) = decode_edges(graph)?;
+    let (edge_nums, e_min) = decode_edges(graph, source_game)?;
+    let max_edge_mag = edge_nums
+        .iter()
+        .map(|m| &m.mag)
+        .max_by(|a, b| a.cmp_mag(b))
+        .cloned()
+        .unwrap_or_else(BigUint::zero);
+    if max_edge_mag.is_zero() {
+        return zero_flow_projection(graph, nv);
+    }
+    let (active_dims, active_strides) = filter_active_axes(&dims, &strides);
+    check_anova_budget(&active_dims)?;
     let rhs = compute_b1_exact(nv, graph, &edge_nums);
-    let lcm = compute_eigenvalue_lcm(&dims)?;
+    let lcm = compute_eigenvalue_lcm(&active_dims)?;
     let mut phi_num = vec![BigInt::zero(); nv];
-    anova_accumulate(&dims, &strides, &rhs, &lcm, 0, 0, 0, &mut phi_num);
-    let denom = compute_total_denom(&dims, &lcm)?;
-    let (total_num, total_exp) = exact_total_energy(&edge_nums, e_min);
+    anova_accumulate(
+        &active_dims,
+        &active_strides,
+        &rhs,
+        &lcm,
+        0,
+        0,
+        0,
+        &mut phi_num,
+    );
+    let denom = compute_total_denom(&active_dims, &lcm)?;
+    finish_exact_projection(
+        graph,
+        &edge_nums,
+        &phi_num,
+        &denom,
+        &max_edge_mag,
+        e_min,
+        improvement_epsilon,
+    )
+}
+
+fn zero_flow_projection(graph: &StrategyGraph, nv: usize) -> Result<ExactProjection> {
+    let potentials = graph
+        .profile_ids
+        .iter()
+        .map(|id| (id.clone(), 0.0))
+        .collect();
+    let all: BTreeSet<usize> = (0..nv).collect();
+    Ok(ExactProjection {
+        total_energy: 0.0,
+        gradient_energy: 0.0,
+        potential_closeness: 1.0,
+        max_abs_f64: 0.0,
+        scaled_total: 0.0,
+        potentials,
+        global_maxima: all.clone(),
+        local_maxima: all,
+        physical_grad: vec![0.0; graph.edges.len()],
+        normalized_residual: vec![0.0; graph.edges.len()],
+    })
+}
+
+fn finish_exact_projection(
+    graph: &StrategyGraph,
+    edge_nums: &[BigInt],
+    phi_num: &[BigInt],
+    denom: &BigUint,
+    max_edge_mag: &BigUint,
+    e_min: i32,
+    improvement_epsilon: f64,
+) -> Result<ExactProjection> {
+    let (total_num, total_exp) = exact_total_energy(edge_nums, e_min);
     let total_energy = rational_to_f64_checked(
         &BigInt {
             neg: false,
@@ -47,8 +115,27 @@ pub(crate) fn solve_exact_projection(
         total_exp,
         "game.energy",
     )?;
-    let (grad_nums, grad_energy_num) = compute_exact_gradients(graph, &phi_num);
-    let grad_denom_sq = denom.mul_mag(&denom);
+    let max_abs_f64 = rational_to_f64_checked(
+        &BigInt {
+            neg: false,
+            mag: max_edge_mag.clone(),
+        },
+        &BigUint::one(),
+        e_min,
+        "game.energy",
+    )?;
+    let max_sq = max_edge_mag.mul_mag(max_edge_mag);
+    let scaled_total = rational_to_f64_checked(
+        &BigInt {
+            neg: false,
+            mag: total_num.clone(),
+        },
+        &max_sq,
+        0,
+        "game.energy",
+    )?;
+    let (grad_nums, grad_energy_num) = compute_exact_gradients(graph, phi_num);
+    let grad_denom_sq = denom.mul_mag(denom);
     let gradient_energy = rational_to_f64_checked(
         &BigInt {
             neg: false,
@@ -58,35 +145,41 @@ pub(crate) fn solve_exact_projection(
         2 * e_min,
         "game.energy",
     )?;
-    let potential_closeness = if total_num.is_zero() {
-        1.0
-    } else {
-        let den_c = total_num.mul_mag(&grad_denom_sq);
-        rational_to_f64_checked(
-            &BigInt {
-                neg: false,
-                mag: grad_energy_num,
-            },
-            &den_c,
-            0,
-            "game.potential_closeness",
-        )?
-        .clamp(0.0, 1.0)
-    };
-    let (physical_grad, scaled_grad) = build_grad_vecs(&grad_nums, &denom, e_min, max_abs)?;
-    let potentials = build_potentials(graph, &phi_num, &denom, e_min)?;
+    let potential_closeness = rational_to_f64_checked(
+        &BigInt {
+            neg: false,
+            mag: grad_energy_num,
+        },
+        &total_num.mul_mag(&grad_denom_sq),
+        0,
+        "game.potential_closeness",
+    )?
+    .clamp(0.0, 1.0);
+    let (physical_grad, normalized_residual) =
+        build_grad_and_residual(edge_nums, &grad_nums, denom, max_edge_mag, e_min)?;
+    let potentials = build_potentials(graph, phi_num, denom, e_min)?;
     let (global_maxima, local_maxima) =
-        classify_maxima_exact(graph, &phi_num, &denom, e_min, improvement_epsilon)?;
+        classify_maxima_exact(graph, phi_num, denom, e_min, improvement_epsilon)?;
     Ok(ExactProjection {
         total_energy,
         gradient_energy,
         potential_closeness,
+        max_abs_f64,
+        scaled_total,
         potentials,
         global_maxima,
         local_maxima,
-        scaled_grad,
         physical_grad,
+        normalized_residual,
     })
+}
+
+fn filter_active_axes(dims: &[usize], strides: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    dims.iter()
+        .zip(strides)
+        .filter(|(&d, _)| d > 1)
+        .map(|(&d, &s)| (d, s))
+        .unzip()
 }
 
 fn infer_dims(graph: &StrategyGraph) -> Result<Vec<usize>> {
@@ -105,10 +198,10 @@ fn infer_dims(graph: &StrategyGraph) -> Result<Vec<usize>> {
 }
 
 fn check_anova_budget(dims: &[usize]) -> Result<()> {
-    if dims.len() > 16 {
+    if dims.len() > MAX_ANOVA_ACTIVE_PLAYERS {
         return Err(bad_field(
             "game.dimensions",
-            "exact Kronecker projection supports at most 16 players",
+            "exact Kronecker projection supports at most 16 non-singleton players",
         ));
     }
     let total = dims.iter().try_fold(1usize, |acc, &d| {
@@ -131,7 +224,13 @@ fn compute_strides(dims: &[usize]) -> Vec<usize> {
     strides
 }
 
-fn decode_edges(graph: &StrategyGraph) -> Result<(Vec<BigInt>, i32)> {
+fn decode_edges(
+    graph: &StrategyGraph,
+    source_game: Option<&NormalFormGame>,
+) -> Result<(Vec<BigInt>, i32)> {
+    if let Some(game) = source_game {
+        return decode_source_payoff_deltas(graph, game);
+    }
     let mut raw = Vec::with_capacity(graph.edges.len());
     let mut min_exp = i32::MAX;
     for edge in &graph.edges {
@@ -151,6 +250,45 @@ fn decode_edges(graph: &StrategyGraph) -> Result<(Vec<BigInt>, i32)> {
             } else {
                 m.shl((e - e_min) as usize)
             }
+        })
+        .collect();
+    Ok((nums, e_min))
+}
+
+fn decode_source_payoff_deltas(
+    graph: &StrategyGraph,
+    game: &NormalFormGame,
+) -> Result<(Vec<BigInt>, i32)> {
+    let mut pairs = Vec::with_capacity(graph.edges.len());
+    let mut min_exp = i32::MAX;
+    for edge in &graph.edges {
+        let (mt, et) = decode_f64_exact(game.payoffs[edge.to_idx][edge.player_idx])
+            .ok_or_else(|| bad_field("game.payoffs", "non-finite payoff"))?;
+        let (mf, ef) = decode_f64_exact(game.payoffs[edge.from_idx][edge.player_idx])
+            .ok_or_else(|| bad_field("game.payoffs", "non-finite payoff"))?;
+        if !mt.is_zero() {
+            min_exp = min_exp.min(et);
+        }
+        if !mf.is_zero() {
+            min_exp = min_exp.min(ef);
+        }
+        pairs.push((mt, et, mf, ef));
+    }
+    let e_min = if min_exp == i32::MAX { 0 } else { min_exp };
+    let nums = pairs
+        .into_iter()
+        .map(|(mt, et, mf, ef)| {
+            let t = if mt.is_zero() {
+                mt
+            } else {
+                mt.shl((et - e_min) as usize)
+            };
+            let f = if mf.is_zero() {
+                mf
+            } else {
+                mf.shl((ef - e_min) as usize)
+            };
+            t.sub(&f)
         })
         .collect();
     Ok((nums, e_min))
@@ -279,37 +417,36 @@ fn compute_exact_gradients(graph: &StrategyGraph, phi_num: &[BigInt]) -> (Vec<Bi
     (grads, sum_sq)
 }
 
-fn build_grad_vecs(
+fn build_grad_and_residual(
+    edge_nums: &[BigInt],
     grad_nums: &[BigInt],
     denom: &BigUint,
+    max_edge_mag: &BigUint,
     e_min: i32,
-    max_abs: f64,
 ) -> Result<(Vec<f64>, Vec<f64>)> {
-    let (m_scale, e_scale) = decode_f64_exact(max_abs)
-        .ok_or_else(|| bad_field("game.hodge.gradient_flow", "non-finite scale"))?;
-    let scaled_denom = denom.mul_mag(&m_scale.mag);
+    let res_denom = denom.mul_mag(max_edge_mag);
     let mut phys = Vec::with_capacity(grad_nums.len());
-    let mut scaled = Vec::with_capacity(grad_nums.len());
-    for g in grad_nums {
+    let mut norm_res = Vec::with_capacity(grad_nums.len());
+    for (f, g) in edge_nums.iter().zip(grad_nums) {
         phys.push(rational_to_f64_checked(
             g,
             denom,
             e_min,
             "game.hodge.gradient_flow",
         )?);
-        let s = if m_scale.is_zero() {
-            0.0
-        } else {
-            rational_to_f64_checked(
-                g,
-                &scaled_denom,
-                e_min - e_scale,
-                "game.hodge.gradient_flow",
-            )?
+        let d_f = BigInt {
+            neg: f.neg && !f.is_zero(),
+            mag: f.mag.mul_mag(denom),
         };
-        scaled.push(s);
+        let r_num = d_f.sub(g);
+        norm_res.push(rational_to_f64_checked(
+            &r_num,
+            &res_denom,
+            0,
+            "game.hodge.residual",
+        )?);
     }
-    Ok((phys, scaled))
+    Ok((phys, norm_res))
 }
 
 fn build_potentials(
@@ -498,7 +635,6 @@ mod tests {
 
     #[test]
     fn r9_03_max_improvement_epsilon_never_produces_nan() {
-        let payoffs = vec![vec![0.0, 0.0], vec![0.25, 0.0]];
         let game = NormalFormGame::new(
             id("s:r9_03"),
             vec![id("p0")],
@@ -506,7 +642,6 @@ mod tests {
             vec![vec![0.0], vec![0.25]],
         )
         .expect("g");
-        let _ = payoffs;
         let cfg = GameAnalysisConfig {
             improvement_epsilon: f64::MAX,
             ..GameAnalysisConfig::default()

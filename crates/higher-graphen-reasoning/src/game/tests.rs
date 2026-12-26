@@ -45,13 +45,8 @@ fn matching_pennies() -> NormalFormGame {
 }
 
 fn rock_paper_scissors() -> NormalFormGame {
-    let mat = [[0.0, -1.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 1.0, 0.0]];
-    let mut payoffs = Vec::with_capacity(9);
-    for row in mat {
-        for val in row {
-            payoffs.push(vec![val, -val]);
-        }
-    }
+    let mat = [0.0, -1.0, 1.0, 1.0, 0.0, -1.0, -1.0, 1.0, 0.0];
+    let payoffs = mat.into_iter().map(|v| vec![v, -v]).collect();
     two_player_game("space:rps", &["R", "P", "S"], &["R", "P", "S"], payoffs)
 }
 
@@ -206,19 +201,20 @@ fn three_player_game_builds_cube_complex_and_matches_potential_maxima() {
 
 #[test]
 fn zero_flow_game_handles_division_by_zero_cleanly() {
-    let game = two_player_game(
-        "space:const",
+    let r = analyze_game(&two_player_game(
+        "s:c",
         &["A", "B"],
         &["A", "B"],
-        vec![vec![5.0, 5.0]; 4],
+        vec![vec![5.0; 2]; 4],
+    ))
+    .expect("r");
+    assert!(
+        r.total_flow_energy == 0.0 && r.potential_closeness == 1.0 && r.hodge.curl_ratio == 0.0
     );
-    let report = analyze_game(&game).expect("report");
-    assert_eq!(report.total_flow_energy, 0.0);
-    assert_eq!(report.potential_closeness, 1.0);
-    assert!(report.potential_closeness.is_finite());
-    assert_eq!(report.hodge.curl_ratio, 0.0);
-    assert_eq!(report.pure_nash_equilibria, BTreeSet::from([0, 1, 2, 3]));
-    assert!(report.obstructions.is_empty());
+    assert_eq!(
+        (r.pure_nash_equilibria, r.obstructions.is_empty()),
+        (BTreeSet::from([0, 1, 2, 3]), true)
+    );
 }
 
 #[test]
@@ -339,27 +335,21 @@ fn verify_single_best_response_step(
     reported_gain: f64,
     eps: f64,
 ) {
-    assert_ne!(from[player], to[player]);
-    for i in 0..from.len() {
-        if i != player {
-            assert_eq!(from[i], to[i]);
-        }
-    }
-    let base_u = game.payoff(from).expect("from payoff")[player];
-    let next_u = game.payoff(to).expect("to payoff")[player];
-    let actual_gain = next_u - base_u;
-    assert!((actual_gain - reported_gain).abs() <= 1e-12 * actual_gain.abs().max(1.0));
-    assert!(actual_gain > eps);
-    let mut max_gain = actual_gain;
-    for s in 0..game.strategy_labels[player].len() {
-        let mut alt = from.to_vec();
-        alt[player] = s;
-        let g = game.payoff(&alt).expect("alt payoff")[player] - base_u;
-        if g > max_gain {
-            max_gain = g;
-        }
-    }
-    assert!(actual_gain + eps >= max_gain);
+    assert!(from[player] != to[player] && (0..from.len()).all(|i| i == player || from[i] == to[i]));
+    let (base, next) = (
+        game.payoff(from).expect("f")[player],
+        game.payoff(to).expect("t")[player],
+    );
+    let actual = next - base;
+    assert!((actual - reported_gain).abs() <= 1e-12 * actual.abs().max(1.0) && actual > eps);
+    let max_g = (0..game.strategy_labels[player].len())
+        .map(|s| {
+            let mut alt = from.to_vec();
+            alt[player] = s;
+            game.payoff(&alt).expect("alt")[player] - base
+        })
+        .fold(actual, f64::max);
+    assert!(actual + eps >= max_g);
 }
 
 #[test]
@@ -587,7 +577,11 @@ fn integrability_rejects_cycles_self_loops_and_cardinal_errors() {
         "{}",
         analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 0.0, 2.0, 2.0]), &cfg).unwrap_err()
     );
-    assert!(se.contains(cyc), "{se}");
+    let pe = format!(
+        "{}",
+        analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 1.5, 2.0, 1.0]), &cfg).unwrap_err()
+    );
+    assert!(se.contains(cyc) && pe.contains("non-integrable unilateral payoff deltas"));
 }
 
 fn perms_4() -> Vec<[usize; 4]> {
@@ -621,7 +615,16 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
     for r in [&r1, &r2] {
         assert_sets(r, nash, max, nash);
     }
-    assert_eq!(r1.pure_nash_profile_ids, r2.pure_nash_profile_ids);
+    let b = |r: &GameAnalysisReport| {
+        [
+            r.total_flow_energy,
+            r.hodge.gradient_energy,
+            r.hodge.curl_energy,
+            r.hodge.harmonic_energy,
+        ]
+        .map(f64::to_bits)
+    };
+    assert!(r1.pure_nash_profile_ids == r2.pure_nash_profile_ids && b(&r1) == b(&r2));
     assert!(r1
         .potentials
         .iter()
@@ -630,55 +633,51 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
 
 #[test]
 fn zero_delta_ties_invariant_to_bfs_and_edge_order() {
-    // 2^-18 is representable at 2e10, yielding an exact zero-curl common-interest tie.
-    let v = -1e10 - 2.0_f64.powi(-18);
-    let c1 = (
-        p2(&[(0.0, 0.0), (1e10, 1e10), (v, v), (1e10, 1e10)]),
-        [1, 3],
-        "profile:0_1",
-    );
-    let c2 = (
-        p2(&[(0.0, 0.0), (v, v), (1e10, 1e10), (1e10, 1e10)]),
-        [2, 3],
-        "profile:1_0",
-    );
-    let cfg = GameAnalysisConfig::default();
-    for (p, exp, ka) in [c1, c2] {
-        let mut g = build_strategy_graph(&two_player_game("space:r5", &["0", "1"], &["0", "1"], p))
-            .expect("g");
-        let e = BTreeSet::from(exp);
-        for rev in [false, true] {
-            if rev {
-                reverse_edges_and_faces(&mut g);
-            }
-            let r = analyze_strategy_graph(&g, &cfg).expect("rep");
-            assert_eq!(r.potentials[&id(ka)], r.potentials[&id("profile:1_1")]);
-            assert_eq!(
-                (
-                    &r.pure_nash_equilibria,
-                    &r.potential_maxima,
-                    &r.local_potential_maxima
-                ),
-                (&e, &e, &e)
-            );
-        }
+    let v = -1e10 - 2.0_f64.powi(-19);
+    for (p, exp, ka) in [
+        (
+            p2(&[(0.0, 0.0), (1e10, 1e10), (v, v), (1e10, 1e10)]),
+            &[1, 3][..],
+            "profile:0_1",
+        ),
+        (
+            p2(&[(0.0, 0.0), (v, v), (1e10, 1e10), (1e10, 1e10)]),
+            &[2, 3][..],
+            "profile:1_0",
+        ),
+    ] {
+        let r = analyze_game(&two_player_game("s:r5", &["0", "1"], &["0", "1"], p)).expect("rep");
+        assert_eq!(
+            r.potentials[&id(ka)].to_bits(),
+            r.potentials[&id("profile:1_1")].to_bits()
+        );
+        assert_sets(&r, exp, exp, exp);
     }
     let (m, h) = (1e10_f64, 2.0_f64.powi(-19));
-    let ps = [0.0, 0.0, m, m - 10.0 * h, m - 10.0 * h, m + h]
+    let r6: Vec<_> = [0.0, 0.0, m, m + 2.0 * h, m + h, m + h]
         .into_iter()
         .map(|x| vec![x, 0.0])
         .collect();
-    let pt = [0.0, m, m - 10.0 * h, 0.0, m - 10.0 * h, m + h]
+    let r7: Vec<_> = [0.0, 0.0, m, m - 10.0 * h, m - 10.0 * h, m + h]
+        .into_iter()
+        .map(|x| vec![x, 0.0])
+        .collect();
+    let t7: Vec<_> = [0.0, m, m - 10.0 * h, 0.0, m - 10.0 * h, m + h]
         .into_iter()
         .map(|x| vec![0.0, x])
         .collect();
     assert_rev_invariant(
-        &two_player_game("s:r7", &["0", "1", "2"], &["0", "1"], ps),
+        &two_player_game("s:r6", &["0", "1", "2"], &["0", "1"], r6),
+        &[3, 4],
+        &[3],
+    );
+    assert_rev_invariant(
+        &two_player_game("s:r7", &["0", "1", "2"], &["0", "1"], r7),
         &[2, 5],
         &[5],
     );
     assert_rev_invariant(
-        &two_player_game("s:r7", &["0", "1"], &["0", "1", "2"], pt),
+        &two_player_game("s:r7", &["0", "1"], &["0", "1", "2"], t7),
         &[1, 5],
         &[5],
     );
