@@ -318,51 +318,55 @@ fn check_bijective_player_id(
     Ok(())
 }
 
-/// Checks single-player integrability in `O(|E|)` via per-fixed-opponent fibers.
-///
-/// Using strategy `0` as the reference strategy in each fiber `(player, s_{-player})`,
-/// reconstructs relative utilities `u(s) = du(0 -> s)` and verifies every edge
-/// `(a -> b)` with `0 < a < b` satisfies `u(a) + du(a -> b) == u(b)` within tolerance.
+/// Checks single-player integrability per fixed-opponent fiber:
+/// 1. Validates ordinal acyclicity over zero-delta-contracted classes via Kahn's algorithm.
+/// 2. Checks every non-adjacent edge `(i -> j)` against the local adjacent step
+///    `du(i -> i + 1) + du(i + 1 -> j) == du(i -> j)` without reference-edge scaling.
 fn validate_delta_integrability(graph: &StrategyGraph, dims: &[usize]) -> Result<()> {
     let mut edges_by_player: Vec<Vec<usize>> = vec![Vec::new(); graph.num_players];
     for (ei, edge) in graph.edges.iter().enumerate() {
         edges_by_player[edge.player_idx].push(ei);
     }
-    let mut rel_u = vec![0.0_f64; graph.profiles.len()];
+    let mut strides = vec![1usize; dims.len()];
+    for i in (0..dims.len().saturating_sub(1)).rev() {
+        strides[i] = strides[i + 1] * dims[i + 1];
+    }
     for (player_idx, &dim) in dims.iter().enumerate() {
-        if dim < 2 {
-            continue;
+        if dim >= 2 {
+            validate_fiber_acyclicity(graph, &edges_by_player[player_idx])?;
+            validate_local_chain(graph, &edges_by_player[player_idx], strides[player_idx])?;
         }
-        validate_player_fibers(graph, player_idx, &edges_by_player[player_idx], &mut rel_u)?;
     }
     Ok(())
 }
 
-fn validate_player_fibers(
+fn validate_local_chain(
     graph: &StrategyGraph,
-    player_idx: usize,
     edge_indices: &[usize],
-    rel_u: &mut [f64],
+    stride: usize,
 ) -> Result<()> {
-    rel_u.fill(0.0);
+    let deltas: BTreeMap<(usize, usize), f64> = edge_indices
+        .iter()
+        .map(|&ei| {
+            let e = &graph.edges[ei];
+            ((e.from_idx, e.to_idx), e.payoff_delta)
+        })
+        .collect();
     for &ei in edge_indices {
-        let edge = &graph.edges[ei];
-        if graph.profiles[edge.from_idx][player_idx] == 0 {
-            rel_u[edge.to_idx] = edge.payoff_delta;
+        let e = &graph.edges[ei];
+        let mid = e.from_idx + stride;
+        if mid >= e.to_idx {
+            continue;
         }
+        let Some(&d_step) = deltas.get(&(e.from_idx, mid)) else {
+            continue;
+        };
+        let Some(&d_tail) = deltas.get(&(mid, e.to_idx)) else {
+            continue;
+        };
+        check_triangle_sum(d_step, d_tail, e.payoff_delta, &e.edge_id)?;
     }
-    for &ei in edge_indices {
-        let edge = &graph.edges[ei];
-        if graph.profiles[edge.from_idx][player_idx] > 0 {
-            check_triangle_sum(
-                rel_u[edge.from_idx],
-                edge.payoff_delta,
-                rel_u[edge.to_idx],
-                &edge.edge_id,
-            )?;
-        }
-    }
-    validate_fiber_acyclicity(graph, edge_indices)
+    Ok(())
 }
 
 fn validate_fiber_acyclicity(graph: &StrategyGraph, edge_indices: &[usize]) -> Result<()> {
@@ -559,7 +563,13 @@ fn build_quotient_adj(
         adj[v].push((u, -edge.payoff_delta));
     }
     for list in &mut adj {
-        list.sort_by_key(|&(v, _)| v);
+        list.sort_by_key(|&(v, d)| (v, d.to_bits()));
+        if list
+            .windows(2)
+            .any(|w| w[0].0 == w[1].0 && w[0].1 != w[1].1)
+        {
+            return None;
+        }
     }
     Some(adj)
 }
