@@ -67,7 +67,7 @@ fn temp_db_path(label: &str) -> std::path::PathBuf {
 #[test]
 fn evidence_ledger_and_mat_reach_drive_all_five_assurance_tiers() {
     let mut store = SqliteSpaceStore::open_in_memory().expect("open");
-    assert_eq!(SQLITE_SCHEMA_VERSION, "4");
+    assert_eq!(SQLITE_SCHEMA_VERSION, "5");
     let sp = id("space:code");
     store
         .create_space(Space::new(sp.clone(), "Code"))
@@ -289,7 +289,7 @@ fn schema_v3_migrates_in_place_to_v4_preserving_data() {
             .get_meta("hg_sqlite_schema_version")
             .expect("meta")
             .as_deref(),
-        Some("4")
+        Some("5")
     );
     let sp = id("space:legacy");
     let spec = MaterializedReachSpec::new("all_reach", sp.clone(), 3);

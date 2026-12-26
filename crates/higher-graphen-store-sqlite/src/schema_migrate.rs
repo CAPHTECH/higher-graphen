@@ -163,3 +163,31 @@ fn drop_legacy_v2_tables(conn: &Connection) -> Result<()> {
     )
     .map_err(|err| sql_err("migrate_v3.drop_legacy", err))
 }
+
+/// Additive Schema v4 -> v5 migration adding priority/bounded `hg_mat_views`
+/// columns, `hg_mat_reach.has_priority`, and the `hg_morphisms` table.
+pub(crate) fn migrate_to_v5(conn: &Connection) -> Result<()> {
+    const ALTERS: &[(&str, &str, &str)] = &[
+        (
+            "hg_mat_views",
+            "priority_relation_types_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
+        (
+            "hg_mat_views",
+            "source_cell_types_json",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
+        ("hg_mat_views", "max_visited_per_source", "INTEGER"),
+        ("hg_mat_reach", "has_priority", "INTEGER NOT NULL DEFAULT 1"),
+    ];
+    for &(table, col, ddl) in ALTERS {
+        if table_exists(conn, table)? && !table_has_column(conn, table, col)? {
+            let sql = format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}");
+            conn.execute(&sql, [])
+                .map_err(|err| sql_err("migrate_v5.alter", err))?;
+        }
+    }
+    conn.execute_batch(DDL_SQL)
+        .map_err(|err| sql_err("migrate_v5.ddl", err))
+}

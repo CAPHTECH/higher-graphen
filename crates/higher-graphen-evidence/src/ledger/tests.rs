@@ -350,3 +350,79 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn watermark_roles_preserve_serde_compat_and_three_state_freshness() {
+    let legacy: Watermark = serde_json::from_str(r#"{"key":"src/a.rs","digest":"d1"}"#)
+        .expect("legacy watermark deserializes");
+    assert_eq!(legacy.role, WatermarkRole::Required);
+
+    let cfg = AssuranceEvalConfig::default();
+    let req_ok = Watermark::new("sym", "s1").expect("req");
+    let ctx_hint = Watermark::context_hint("file", "f1").expect("ctx");
+    let r = rec(
+        "ev:ctx",
+        "fn:a",
+        "xiryu",
+        EvidenceVerdict::Verified,
+        VerificationScope::UnboundedProof,
+        1,
+    )
+    .with_watermarks(vec![req_ok, ctx_hint.clone()]);
+
+    let digests_fresh = BTreeMap::from([
+        ("sym".to_owned(), "s1".to_owned()),
+        ("file".to_owned(), "f1".to_owned()),
+    ]);
+    assert_eq!(
+        evaluate_record_freshness(&r, &digests_fresh, &cfg),
+        FreshnessState::Fresh
+    );
+
+    let digests_ctx = BTreeMap::from([
+        ("sym".to_owned(), "s1".to_owned()),
+        ("file".to_owned(), "f2".to_owned()),
+    ]);
+    assert_eq!(
+        evaluate_record_freshness(&r, &digests_ctx, &cfg),
+        FreshnessState::ContextChanged
+    );
+    let report_ctx = evaluate_assurance(&[bare_subject("fn:a")], &[r], &digests_ctx, &cfg);
+    assert_eq!(report_ctx.entries[0].tier, AssuranceTier::Unverified);
+    assert!(report_ctx.entries[0].stale_proof);
+
+    let digests_stale = BTreeMap::from([
+        ("sym".to_owned(), "s2".to_owned()),
+        ("file".to_owned(), "f1".to_owned()),
+    ]);
+    let r_stale = rec(
+        "ev:s",
+        "fn:a",
+        "xiryu",
+        EvidenceVerdict::Verified,
+        VerificationScope::UnboundedProof,
+        1,
+    )
+    .with_watermarks(vec![
+        Watermark::new("sym", "s1").expect("req"),
+        ctx_hint.clone(),
+    ]);
+    assert_eq!(
+        evaluate_record_freshness(&r_stale, &digests_stale, &cfg),
+        FreshnessState::Stale
+    );
+
+    let r_hint_only = rec(
+        "ev:ho",
+        "fn:a",
+        "xiryu",
+        EvidenceVerdict::Verified,
+        VerificationScope::UnboundedProof,
+        1,
+    )
+    .with_watermarks(vec![ctx_hint]);
+    assert_eq!(
+        evaluate_record_freshness(&r_hint_only, &digests_fresh, &cfg),
+        FreshnessState::Stale
+    );
+}

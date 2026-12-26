@@ -10,6 +10,7 @@ mod codec;
 mod evidence;
 mod mat_view;
 mod mat_view_sync;
+mod morphism;
 mod patch;
 mod patch_ops;
 mod read;
@@ -36,8 +37,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use higher_graphen_evidence::ledger::{
     AssuranceCounts, AssuranceEvalConfig, AssuranceReport, AssuranceSubject, AssuranceTier,
-    EvidenceQuery, EvidenceVerdict, LedgerEvidenceRecord, SymbolAssuranceEntry, VerificationScope,
-    Watermark,
+    EvidenceQuery, EvidenceVerdict, FreshnessState, LedgerEvidenceRecord, SymbolAssuranceEntry,
+    VerificationScope, Watermark, WatermarkRole,
 };
 pub use mat_view::MaterializedReachSpec;
 pub use patch::SqliteSpaceTx;
@@ -222,6 +223,56 @@ impl SqliteSpaceStore {
         view_id: &str,
     ) -> Result<std::collections::BTreeSet<Id>> {
         mat_view::list_reach_targets(&self.conn, space_id, view_id)
+    }
+
+    /// Lists `(target_cell_id, min_hops, has_priority)` reachable from `source_cell_id`.
+    pub fn query_materialized_reach_from_with_priority(
+        &self,
+        space_id: &Id,
+        view_id: &str,
+        source_cell_id: &Id,
+    ) -> Result<Vec<(Id, usize, bool)>> {
+        mat_view::query_reach_from_with_priority(&self.conn, space_id, view_id, source_cell_id)
+    }
+
+    /// Lists `(source_cell_id, min_hops, has_priority)` reaching `target_cell_id`.
+    pub fn query_materialized_reach_to_with_priority(
+        &self,
+        space_id: &Id,
+        view_id: &str,
+        target_cell_id: &Id,
+    ) -> Result<Vec<(Id, usize, bool)>> {
+        mat_view::query_reach_to_with_priority(&self.conn, space_id, view_id, target_cell_id)
+    }
+
+    /// Inserts or updates a persistent [`higher_graphen_structure::morphism::Morphism`].
+    pub fn upsert_morphism(
+        &mut self,
+        morphism: &higher_graphen_structure::morphism::Morphism,
+    ) -> Result<()> {
+        self.with_transaction(|tx| tx.upsert_morphism(morphism))
+    }
+
+    /// Removes a persistent morphism from `hg_morphisms`.
+    pub fn remove_morphism(&mut self, morphism_id: &Id) -> Result<bool> {
+        self.with_transaction(|tx| tx.remove_morphism(morphism_id))
+    }
+
+    /// Reads one persistent morphism from `hg_morphisms`.
+    pub fn get_morphism(
+        &self,
+        morphism_id: &Id,
+    ) -> Result<Option<higher_graphen_structure::morphism::Morphism>> {
+        morphism::get_morphism(&self.conn, morphism_id)
+    }
+
+    /// Lists persistent morphisms filtered by optional source and/or target space IDs.
+    pub fn list_morphisms(
+        &self,
+        source_space_id: Option<&Id>,
+        target_space_id: Option<&Id>,
+    ) -> Result<Vec<higher_graphen_structure::morphism::Morphism>> {
+        morphism::list_morphisms(&self.conn, source_space_id, target_space_id)
     }
 
     /// Executes `f` inside a single ACID SQLite transaction.

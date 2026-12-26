@@ -1,5 +1,45 @@
 # Release Notes
 
+## v0.16.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.16.0`. Zero new external dependencies.
+
+Highlights:
+
+- `higher-graphen-evidence`:
+  - `ledger`: 3-state watermark freshness with `WatermarkRole`
+    (`Required` default, `ContextHint`), `FreshnessState`
+    (`Fresh`, `ContextChanged`, `Stale`), `Watermark::context_hint`, and
+    `evaluate_record_freshness`. `is_record_fresh` returns `true` only on
+    `FreshnessState::Fresh`.
+- `higher-graphen-structure`:
+  - `space::subgraph_extract`: bounded k-hop subgraph extraction via
+    `SubgraphExtractInput`, `SubgraphExtraction`, `ExpandedSubgraph`, and
+    `extract_k_hop_store_in`, returning a validated `InMemorySpaceStore` with
+    `truncated` and `boundary_cell_ids`.
+- `higher-graphen-reasoning`:
+  - `correspondence::drift`: functorial drift detection with
+    `DriftDirection`, `FunctorialDriftFinding`, `FunctorialDriftReport`, and
+    `detect_functorial_drift`, enforcing `ReviewStatus::Unreviewed` on every
+    emitted obstruction and excluding `lost_structure` from `UnmappedSource`.
+- `higher-graphen-store-sqlite` (`SQLITE_SCHEMA_VERSION = "5"`):
+  - Additive in-place upgrade from Schema v4 (`migrate_to_v5`).
+  - Priority-aware and bounded materialized reachability views:
+    `hg_mat_views.{priority_relation_types_json, source_cell_types_json, max_visited_per_source}`,
+    `hg_mat_reach.has_priority`, sorted/deduplicated adjacency lists, and
+    `query_materialized_reach_{from,to}_with_priority`.
+  - Persistent `hg_morphisms` CRUD (`upsert_morphism`, `remove_morphism`,
+    `get_morphism`, `list_morphisms`).
+  - Re-exports `WatermarkRole`, `FreshnessState`, and
+    `evaluate_record_freshness`.
+  - Integration and `proptest` parity tests in `tests/v016_features.rs`.
+- Formal verification:
+  - Added `docs/specs/xiryu/v016_freshness_drift_matviews.xry`
+    (`INFINITE-STEP VERIFIED`, `k-induction`, `kernel-certified`).
+
 ## v0.15.0
 
 Release scope:

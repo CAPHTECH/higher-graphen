@@ -1,6 +1,9 @@
 //! Fail-closed assurance lattice evaluator over [`LedgerEvidenceRecord`] sets.
 
-use super::model::{AssuranceTier, EvidenceVerdict, LedgerEvidenceRecord, VerificationScope};
+use super::model::{
+    AssuranceTier, EvidenceVerdict, FreshnessState, LedgerEvidenceRecord, VerificationScope,
+    WatermarkRole,
+};
 use higher_graphen_core::Id;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -158,22 +161,55 @@ fn requires_watermark(record: &LedgerEvidenceRecord, config: &AssuranceEvalConfi
     }
 }
 
-/// Returns `true` when every watermark on `record` matches `current_digests`.
+/// Evaluates the three-state freshness of `record` against `current_digests`.
 ///
-/// Fails closed when watermarks are missing for a scope that requires them under `config`.
+/// Fails closed: when `config` requires watermarks for `record`, at least one
+/// [`WatermarkRole::Required`] watermark must be present and match; mismatches on
+/// [`WatermarkRole::ContextHint`] yield [`FreshnessState::ContextChanged`].
+#[must_use]
+pub fn evaluate_record_freshness(
+    record: &LedgerEvidenceRecord,
+    current_digests: &BTreeMap<String, String>,
+    config: &AssuranceEvalConfig,
+) -> FreshnessState {
+    let mut required_count = 0usize;
+    let mut context_changed = false;
+    for wm in &record.watermarks {
+        let matches = current_digests.get(&wm.key).map(String::as_str) == Some(wm.digest.as_str());
+        match wm.role {
+            WatermarkRole::Required => {
+                required_count += 1;
+                if !matches {
+                    return FreshnessState::Stale;
+                }
+            }
+            WatermarkRole::ContextHint => {
+                if !matches {
+                    context_changed = true;
+                }
+            }
+        }
+    }
+    if required_count == 0 && requires_watermark(record, config) {
+        return FreshnessState::Stale;
+    }
+    if context_changed {
+        FreshnessState::ContextChanged
+    } else {
+        FreshnessState::Fresh
+    }
+}
+
+/// Returns `true` when `record` evaluates to [`FreshnessState::Fresh`].
+///
+/// Both [`FreshnessState::Stale`] and [`FreshnessState::ContextChanged`] fail closed.
 #[must_use]
 pub fn is_record_fresh(
     record: &LedgerEvidenceRecord,
     current_digests: &BTreeMap<String, String>,
     config: &AssuranceEvalConfig,
 ) -> bool {
-    if record.watermarks.is_empty() {
-        return !requires_watermark(record, config);
-    }
-    record
-        .watermarks
-        .iter()
-        .all(|wm| current_digests.get(&wm.key).map(String::as_str) == Some(wm.digest.as_str()))
+    evaluate_record_freshness(record, current_digests, config) == FreshnessState::Fresh
 }
 
 /// Selects the winning coverage snapshot per subject using fail-closed tie-breaking.

@@ -1,4 +1,4 @@
-//! Shared bounded BFS rebuild and localized incremental DBSP maintenance for `hg_mat_reach`.
+//! Shared bounded priority-aware BFS rebuild and incremental DBSP maintenance for `hg_mat_reach`.
 
 use crate::codec::sql_err;
 use crate::mat_view::{list_views_by_space_pk, MaterializedReachSpec};
@@ -15,7 +15,7 @@ pub(crate) struct PatchChangeSummary {
 }
 
 struct AdjGraph {
-    fwd: BTreeMap<i64, Vec<i64>>,
+    fwd: BTreeMap<i64, Vec<(i64, bool)>>,
     rev: BTreeMap<i64, Vec<i64>>,
 }
 
@@ -46,20 +46,17 @@ pub(crate) fn rebuild_view_rows(
         .map_err(|err| sql_err("rebuild_view.delete", err))?
         .execute(params![sp_pk, spec.view_id])
         .map_err(|err| sql_err("rebuild_view.delete_exec", err))?;
-    let adj = load_adj_graph(conn, sp_pk, &spec.relation_types)?;
+    let adj = load_adj_graph(
+        conn,
+        sp_pk,
+        &spec.relation_types,
+        &spec.priority_relation_types,
+    )?;
     let excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
-    let sources = load_source_pks(conn, sp_pk, spec.source_context_id.as_ref())?;
+    let sources = load_source_pks(conn, sp_pk, spec)?;
     let mut inserted = 0usize;
     for src_pk in sources {
-        inserted += insert_source_reach(
-            conn,
-            sp_pk,
-            &spec.view_id,
-            src_pk,
-            &adj.fwd,
-            &excluded,
-            spec.max_depth,
-        )?;
+        inserted += insert_source_reach(conn, sp_pk, spec, src_pk, &adj.fwd, &excluded)?;
     }
     Ok(inserted)
 }
@@ -79,22 +76,18 @@ fn sync_single_view(
     if seed_pks.is_empty() {
         return Ok(());
     }
-    let adj = load_adj_graph(conn, sp_pk, &spec.relation_types)?;
+    let adj = load_adj_graph(
+        conn,
+        sp_pk,
+        &spec.relation_types,
+        &spec.priority_relation_types,
+    )?;
     let excluded = load_excluded_pks(conn, sp_pk, &spec.exclude_target_contexts)?;
     let affected = reverse_bfs(&seed_pks, &adj.rev, spec.max_depth);
-    let src_ctx = spec.source_context_id.as_ref();
     for src_pk in affected {
         delete_source_rows(conn, sp_pk, &spec.view_id, src_pk)?;
-        if source_matches_context(conn, src_pk, src_ctx)? {
-            insert_source_reach(
-                conn,
-                sp_pk,
-                &spec.view_id,
-                src_pk,
-                &adj.fwd,
-                &excluded,
-                spec.max_depth,
-            )?;
+        if source_matches_filter(conn, src_pk, spec)? {
+            insert_source_reach(conn, sp_pk, spec, src_pk, &adj.fwd, &excluded)?;
         }
     }
     Ok(())
@@ -174,9 +167,30 @@ fn resolve_surviving_pks(conn: &Connection, ids: &BTreeSet<Id>) -> Result<BTreeS
     Ok(pks)
 }
 
-fn load_adj_graph(conn: &Connection, sp_pk: i64, relation_types: &[String]) -> Result<AdjGraph> {
-    let mut fwd: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
-    let mut rev: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+fn record_edge(
+    fwd_map: &mut BTreeMap<i64, BTreeMap<i64, bool>>,
+    rev_map: &mut BTreeMap<i64, BTreeSet<i64>>,
+    from_pk: i64,
+    to_pk: i64,
+    edge_prio: bool,
+) {
+    fwd_map
+        .entry(from_pk)
+        .or_default()
+        .entry(to_pk)
+        .and_modify(|prev| *prev = *prev || edge_prio)
+        .or_insert(edge_prio);
+    rev_map.entry(to_pk).or_default().insert(from_pk);
+}
+
+fn load_adj_graph(
+    conn: &Connection,
+    sp_pk: i64,
+    relation_types: &[String],
+    priority_types: &[String],
+) -> Result<AdjGraph> {
+    let mut fwd_map: BTreeMap<i64, BTreeMap<i64, bool>> = BTreeMap::new();
+    let mut rev_map: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     let mut stmt = conn
         .prepare_cached(
             "SELECT from_pk, to_pk, relation_type, orientation FROM hg_incidences WHERE space_pk = ?1",
@@ -197,13 +211,20 @@ fn load_adj_graph(conn: &Connection, sp_pk: i64, relation_types: &[String]) -> R
         if !relation_types.is_empty() && !relation_types.iter().any(|r| r == &rel) {
             continue;
         }
-        fwd.entry(from_pk).or_default().push(to_pk);
-        rev.entry(to_pk).or_default().push(from_pk);
+        let edge_prio = priority_types.is_empty() || priority_types.iter().any(|r| r == &rel);
+        record_edge(&mut fwd_map, &mut rev_map, from_pk, to_pk, edge_prio);
         if orient == "undirected" {
-            fwd.entry(to_pk).or_default().push(from_pk);
-            rev.entry(from_pk).or_default().push(to_pk);
+            record_edge(&mut fwd_map, &mut rev_map, to_pk, from_pk, edge_prio);
         }
     }
+    let fwd = fwd_map
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect();
+    let rev = rev_map
+        .into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect();
     Ok(AdjGraph { fwd, rev })
 }
 
@@ -235,10 +256,10 @@ fn load_excluded_pks(
 fn load_source_pks(
     conn: &Connection,
     sp_pk: i64,
-    source_context: Option<&Id>,
+    spec: &MaterializedReachSpec,
 ) -> Result<BTreeSet<i64>> {
     let mut out = BTreeSet::new();
-    let (sql, ctx_val) = match source_context {
+    let (sql, ctx_val) = match &spec.source_context_id {
         Some(ctx) => (
             "SELECT cell_pk FROM hg_cell_contexts WHERE space_pk = ?1 AND context_id = ?2",
             Some(ctx.as_str()),
@@ -254,7 +275,16 @@ fn load_source_pks(
     }
     .map_err(|err| sql_err("mat_src.query", err))?;
     collect_pks(rows, &mut out)?;
-    Ok(out)
+    if spec.source_cell_types.is_empty() {
+        return Ok(out);
+    }
+    let mut filtered = BTreeSet::new();
+    for pk in out {
+        if cell_matches_types(conn, pk, &spec.source_cell_types)? {
+            filtered.insert(pk);
+        }
+    }
+    Ok(filtered)
 }
 
 fn collect_pks(mut rows: rusqlite::Rows<'_>, out: &mut BTreeSet<i64>) -> Result<()> {
@@ -270,21 +300,36 @@ fn collect_pks(mut rows: rusqlite::Rows<'_>, out: &mut BTreeSet<i64>) -> Result<
     Ok(())
 }
 
-fn source_matches_context(
+fn cell_matches_types(conn: &Connection, cell_pk: i64, allowed: &[String]) -> Result<bool> {
+    if allowed.is_empty() {
+        return Ok(true);
+    }
+    let ctype: Option<String> = conn
+        .prepare_cached("SELECT cell_type FROM hg_cells WHERE cell_pk = ?1")
+        .map_err(|err| sql_err("mat_src_type.prepare", err))?
+        .query_row(params![cell_pk], |r| r.get(0))
+        .optional()
+        .map_err(|err| sql_err("mat_src_type.query", err))?;
+    Ok(ctype.is_some_and(|t| allowed.iter().any(|a| a == &t)))
+}
+
+fn source_matches_filter(
     conn: &Connection,
     src_pk: i64,
-    source_context: Option<&Id>,
+    spec: &MaterializedReachSpec,
 ) -> Result<bool> {
-    let Some(ctx) = source_context else {
-        return Ok(true);
-    };
-    let found: Option<i64> = conn
-        .prepare_cached("SELECT 1 FROM hg_cell_contexts WHERE cell_pk = ?1 AND context_id = ?2")
-        .map_err(|err| sql_err("mat_src_ctx.prepare", err))?
-        .query_row(params![src_pk, ctx.as_str()], |r| r.get(0))
-        .optional()
-        .map_err(|err| sql_err("mat_src_ctx.query", err))?;
-    Ok(found.is_some())
+    if let Some(ref ctx) = spec.source_context_id {
+        let found: Option<i64> = conn
+            .prepare_cached("SELECT 1 FROM hg_cell_contexts WHERE cell_pk = ?1 AND context_id = ?2")
+            .map_err(|err| sql_err("mat_src_ctx.prepare", err))?
+            .query_row(params![src_pk, ctx.as_str()], |r| r.get(0))
+            .optional()
+            .map_err(|err| sql_err("mat_src_ctx.query", err))?;
+        if found.is_none() {
+            return Ok(false);
+        }
+    }
+    cell_matches_types(conn, src_pk, &spec.source_cell_types)
 }
 
 fn reverse_bfs(
@@ -312,51 +357,100 @@ fn reverse_bfs(
 
 fn forward_bfs(
     src_pk: i64,
-    fwd: &BTreeMap<i64, Vec<i64>>,
+    fwd: &BTreeMap<i64, Vec<(i64, bool)>>,
     max_depth: usize,
-) -> BTreeMap<i64, usize> {
-    let mut visited = BTreeMap::new();
-    let mut queue: VecDeque<(i64, usize)> = VecDeque::from([(src_pk, 0)]);
-    while let Some((curr, depth)) = queue.pop_front() {
+    max_visited: Option<usize>,
+) -> BTreeMap<i64, (usize, bool)> {
+    let mut reached: BTreeMap<i64, (usize, bool)> = BTreeMap::new();
+    let mut visited: BTreeMap<i64, (usize, bool)> = BTreeMap::from([(src_pk, (0, true))]);
+    let mut queue: VecDeque<(i64, usize, bool)> = VecDeque::from([(src_pk, 0, true)]);
+    while let Some((curr, depth, is_prio)) = queue.pop_front() {
         if depth >= max_depth {
             continue;
         }
         let Some(succs) = fwd.get(&curr) else {
             continue;
         };
-        for &next in succs {
-            if next != src_pk && !visited.contains_key(&next) {
-                visited.insert(next, depth + 1);
-                queue.push_back((next, depth + 1));
+        for &(next, edge_prio) in succs {
+            let (nh, nd) = (depth + 1, is_prio && edge_prio);
+            if !should_enqueue(next, nh, nd, max_visited, &mut visited) {
+                continue;
             }
+            if next != src_pk {
+                update_reached(&mut reached, next, nh, nd);
+            }
+            queue.push_back((next, nh, nd));
         }
     }
-    visited
+    reached
+}
+
+fn should_enqueue(
+    next: i64,
+    nh: usize,
+    nd: bool,
+    max_visited: Option<usize>,
+    visited: &mut BTreeMap<i64, (usize, bool)>,
+) -> bool {
+    match visited.get_mut(&next) {
+        Some((ph, pd)) => {
+            if nh < *ph || (nd && !*pd) {
+                *ph = (*ph).min(nh);
+                *pd = *pd || nd;
+                true
+            } else {
+                false
+            }
+        }
+        None => {
+            if max_visited.is_some_and(|cap| visited.len() >= cap) {
+                return false;
+            }
+            visited.insert(next, (nh, nd));
+            true
+        }
+    }
+}
+
+fn update_reached(reached: &mut BTreeMap<i64, (usize, bool)>, tgt: i64, nh: usize, nd: bool) {
+    reached
+        .entry(tgt)
+        .and_modify(|(ph, pd)| {
+            *ph = (*ph).min(nh);
+            *pd = *pd || nd;
+        })
+        .or_insert((nh, nd));
 }
 
 fn insert_source_reach(
     conn: &Connection,
     sp_pk: i64,
-    view_id: &str,
+    spec: &MaterializedReachSpec,
     src_pk: i64,
-    fwd: &BTreeMap<i64, Vec<i64>>,
+    fwd: &BTreeMap<i64, Vec<(i64, bool)>>,
     excluded: &BTreeSet<i64>,
-    max_depth: usize,
 ) -> Result<usize> {
-    let reached = forward_bfs(src_pk, fwd, max_depth);
+    let reached = forward_bfs(src_pk, fwd, spec.max_depth, spec.max_visited_per_source);
     let mut stmt = conn
         .prepare_cached(
-            "INSERT INTO hg_mat_reach (space_pk, view_id, source_pk, target_pk, min_hops)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO hg_mat_reach (space_pk, view_id, source_pk, target_pk, min_hops, has_priority)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .map_err(|err| sql_err("mat_insert.prepare", err))?;
     let mut count = 0usize;
-    for (tgt_pk, hops) in reached {
+    for (tgt_pk, (hops, has_prio)) in reached {
         if excluded.contains(&tgt_pk) {
             continue;
         }
-        stmt.execute(params![sp_pk, view_id, src_pk, tgt_pk, hops as i64])
-            .map_err(|err| sql_err("mat_insert.exec", err))?;
+        stmt.execute(params![
+            sp_pk,
+            spec.view_id,
+            src_pk,
+            tgt_pk,
+            hops as i64,
+            i64::from(has_prio),
+        ])
+        .map_err(|err| sql_err("mat_insert.exec", err))?;
         count += 1;
     }
     Ok(count)

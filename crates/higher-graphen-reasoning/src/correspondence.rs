@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod detection;
+pub mod drift;
 
 pub use detection::derive_correspondence_candidates;
+pub use drift::{
+    detect_functorial_drift, DriftDirection, FunctorialDriftFinding, FunctorialDriftReport,
+};
 
 /// Input scope for deterministic correspondence generation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

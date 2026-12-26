@@ -155,6 +155,54 @@ impl AssuranceTier {
     }
 }
 
+/// Role controlling how a [`Watermark`] mismatch affects freshness evaluation.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WatermarkRole {
+    /// Mismatch or absence marks the record [`FreshnessState::Stale`].
+    #[default]
+    Required,
+    /// Mismatch or absence marks the record [`FreshnessState::ContextChanged`] when all required watermarks match.
+    ContextHint,
+}
+
+impl WatermarkRole {
+    /// Stable lower snake case string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::ContextHint => "context_hint",
+        }
+    }
+}
+
+/// Three-state freshness verdict for an evidence record against current artifact digests.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreshnessState {
+    /// All required and context-hint watermarks match current digests.
+    Fresh,
+    /// All required watermarks match, but at least one context-hint watermark changed or is missing.
+    ContextChanged,
+    /// Required watermarks are missing (when required) or at least one required watermark mismatched.
+    Stale,
+}
+
+impl FreshnessState {
+    /// Stable lower snake case string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::ContextChanged => "context_changed",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 /// Content digest watermark anchoring an evidence record to a specific artifact version.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -163,14 +211,27 @@ pub struct Watermark {
     pub key: String,
     /// Recorded digest value (for example, lowercase hex SHA-256).
     pub digest: String,
+    /// Freshness role; defaults to [`WatermarkRole::Required`] for backwards compatibility.
+    #[serde(default)]
+    pub role: WatermarkRole,
 }
 
 impl Watermark {
-    /// Creates a validated watermark ensuring both `key` and `digest` are non-empty.
+    /// Creates a validated required watermark ensuring both `key` and `digest` are non-empty.
     pub fn new(key: impl AsRef<str>, digest: impl AsRef<str>) -> Result<Self> {
         Ok(Self {
             key: normalize_nonempty("watermark.key", key.as_ref())?,
             digest: normalize_nonempty("watermark.digest", digest.as_ref())?,
+            role: WatermarkRole::Required,
+        })
+    }
+
+    /// Creates a validated context-hint watermark (mismatches report [`FreshnessState::ContextChanged`]).
+    pub fn context_hint(key: impl AsRef<str>, digest: impl AsRef<str>) -> Result<Self> {
+        Ok(Self {
+            key: normalize_nonempty("watermark.key", key.as_ref())?,
+            digest: normalize_nonempty("watermark.digest", digest.as_ref())?,
+            role: WatermarkRole::ContextHint,
         })
     }
 
