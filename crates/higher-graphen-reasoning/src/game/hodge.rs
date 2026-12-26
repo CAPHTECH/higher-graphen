@@ -16,9 +16,11 @@ const MAX_CYCLE_WITNESSES: usize = 16;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameAnalysisConfig {
-    /// Maximum Conjugate Gradient iterations passed to `hodge_decompose_1_chains`.
+    /// Maximum Conjugate Gradient iterations for the exact zero-mean gradient solve
+    /// and the residual `hodge_decompose_1_chains` call.
     pub max_iterations: usize,
-    /// Residual tolerance passed to `hodge_decompose_1_chains`.
+    /// Residual tolerance for the exact zero-mean gradient solve and the residual
+    /// `hodge_decompose_1_chains` call.
     pub tolerance: f64,
     /// Minimum strictly positive payoff gain required to count as an improving deviation.
     pub improvement_epsilon: f64,
@@ -64,11 +66,17 @@ pub struct GameAnalysisReport {
     pub hodge: HodgeDecompositionReport,
     /// Squared L2 energy of the original payoff-difference flow (`||flow||^2`).
     pub total_flow_energy: f64,
-    /// Exactness score `||grad||^2 / ||flow||^2` (`1.0` for exact potential games and identically zero flow).
+    /// Exactness score `||grad||^2 / ||flow||^2`.
+    ///
+    /// Mathematically equals `1.0` for exact potential games and identically zero flow;
+    /// finite-precision CG reconstruction may yield a value slightly different from `1.0`
+    /// within the configured solver tolerance.
     pub potential_closeness: f64,
-    /// True when the normalized Hodge CG solves satisfied the scale-aware tolerance.
+    /// True when the normalized exact gradient solve and residual Hodge solve satisfied
+    /// the scale-aware tolerance.
     pub hodge_converged: bool,
-    /// Maximum normal-equation residual norm on the unit-normalized Hodge solves.
+    /// Maximum normal-equation residual norm across the unit-normalized exact gradient
+    /// and residual Hodge solves.
     pub normalized_residual: f64,
     /// Reconstructed zero-mean scalar node potential per 0-cell profile identifier.
     pub potentials: BTreeMap<Id, f64>,
@@ -106,18 +114,21 @@ pub fn analyze_game_with_config(
 
 /// Analyzes an already-lifted [`StrategyGraph`] using the provided configuration.
 ///
-/// Validates all lifted 2-complex invariants, normalizes nonzero payoff flows before
-/// invoking `hodge_decompose_1_chains`, verifies scale-aware CG convergence, and
-/// restores physical scales with finite-range checks.
+/// Validates all lifted 2-complex invariants, normalizes nonzero payoff flows,
+/// computes the exact zero-mean graph-Laplacian projection `B_1 B_1^T phi = B_1 f`
+/// via unregularized zero-mean-projected CG per connected component (avoiding ridge
+/// bias on exact potential ties), passes the divergence-free residual `f - grad` into
+/// `hodge_decompose_1_chains` (which uses a `1e-9`-regularized normal equation) for
+/// curl/harmonic decomposition, verifies scale-aware convergence, and restores
+/// physical scales with finite-range checks.
 pub fn analyze_strategy_graph(
     graph: &StrategyGraph,
     config: &GameAnalysisConfig,
 ) -> Result<GameAnalysisReport> {
     validate_config(config)?;
     validate_strategy_graph(graph)?;
-    let (hodge, total_flow_energy, potential_closeness, scaled_grad, normalized_residual, max_abs) =
+    let (hodge, total_flow_energy, potential_closeness, scaled_pots, normalized_residual, max_abs) =
         run_scaled_hodge(graph, config)?;
-    let scaled_pots = reconstruct_potentials(graph, &scaled_grad);
     let pot_scale = if max_abs == 0.0 { 1.0 } else { max_abs };
     let pot_eps = if max_abs == 0.0 {
         config.improvement_epsilon
@@ -176,49 +187,103 @@ fn run_scaled_hodge(
         .fold(0.0_f64, f64::max);
     if max_abs == 0.0 {
         let hodge = hodge_decompose_1_chains(&hodge_input)?;
-        let zero_grad = hodge.gradient_flow.clone();
-        return Ok((hodge, 0.0, 1.0, zero_grad, 0.0, 0.0));
+        let zero_pots = vec![0.0; graph.profile_ids.len()];
+        return Ok((hodge, 0.0, 1.0, zero_pots, 0.0, 0.0));
     }
     let scaled_flow: Vec<f64> = hodge_input.edge_flow.iter().map(|v| v / max_abs).collect();
-    hodge_input.edge_flow.clone_from(&scaled_flow);
-    let scaled_hodge = hodge_decompose_1_chains(&hodge_input)?;
-    check_hodge_convergence(graph, &scaled_flow, &scaled_hodge, config.tolerance)?;
-    let scaled_total: f64 = scaled_flow.iter().map(|v| v * v).sum();
+    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, &scaled_flow);
+    let (scaled_phi, it_g, res_g) =
+        solve_zero_mean_laplacian(graph, &rhs_grad, config.max_iterations, config.tolerance);
+    let scaled_grad = apply_b1_t(graph, &scaled_phi);
+    let residual_after_grad: Vec<f64> = scaled_flow
+        .iter()
+        .zip(&scaled_grad)
+        .map(|(f, g)| f - g)
+        .collect();
+    hodge_input.edge_flow.clone_from(&residual_after_grad);
+    let rem_hodge = hodge_decompose_1_chains(&hodge_input)?;
+    check_hodge_convergence(
+        graph,
+        &rhs_grad,
+        &residual_after_grad,
+        res_g,
+        rem_hodge.residual,
+        config.tolerance,
+    )?;
+    let scaled_total = dot(&scaled_flow, &scaled_flow);
+    let scaled_hodge = assemble_hodge_report(
+        scaled_total,
+        scaled_grad,
+        &residual_after_grad,
+        rem_hodge,
+        it_g,
+        res_g,
+    );
     let potential_closeness = (scaled_hodge.gradient_energy / scaled_total).clamp(0.0, 1.0);
-    let scaled_grad = scaled_hodge.gradient_flow.clone();
     let norm_res = scaled_hodge.residual;
     let (hodge, total_flow_energy) = rescale_hodge_report(scaled_hodge, scaled_total, max_abs)?;
     Ok((
         hodge,
         total_flow_energy,
         potential_closeness,
-        scaled_grad,
+        scaled_phi,
         norm_res,
         max_abs,
     ))
 }
 
+fn assemble_hodge_report(
+    scaled_total: f64,
+    gradient_flow: Vec<f64>,
+    residual_after_grad: &[f64],
+    rem: HodgeDecompositionReport,
+    it_g: usize,
+    res_g: f64,
+) -> HodgeDecompositionReport {
+    let curl_flow = rem.curl_flow;
+    let harmonic_flow: Vec<f64> = residual_after_grad
+        .iter()
+        .zip(&curl_flow)
+        .map(|(r, c)| r - c)
+        .collect();
+    let gradient_energy = dot(&gradient_flow, &gradient_flow);
+    let curl_energy = dot(&curl_flow, &curl_flow);
+    let harmonic_energy = dot(&harmonic_flow, &harmonic_flow);
+    HodgeDecompositionReport {
+        gradient_flow,
+        curl_flow,
+        harmonic_flow,
+        gradient_energy,
+        curl_energy,
+        harmonic_energy,
+        gradient_ratio: gradient_energy / scaled_total,
+        curl_ratio: curl_energy / scaled_total,
+        harmonic_ratio: harmonic_energy / scaled_total,
+        top_curl_edges: rem.top_curl_edges,
+        iterations_used: it_g + rem.iterations_used,
+        residual: res_g.max(rem.residual),
+    }
+}
+
 fn check_hodge_convergence(
     graph: &StrategyGraph,
-    scaled_flow: &[f64],
-    scaled_hodge: &HodgeDecompositionReport,
+    rhs_grad: &[f64],
+    residual_after_grad: &[f64],
+    res_grad: f64,
+    res_rem: f64,
     tolerance: f64,
 ) -> Result<()> {
-    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, scaled_flow);
-    let residual_after_grad: Vec<f64> = scaled_flow
-        .iter()
-        .zip(&scaled_hodge.gradient_flow)
-        .map(|(f, g)| f - g)
-        .collect();
-    let rhs_curl = compute_b2_t(graph, &residual_after_grad);
-    let rhs_scale = l2_norm(&rhs_grad).max(l2_norm(&rhs_curl)).max(1.0);
+    let rhs_curl = compute_b2_t(graph, residual_after_grad);
+    let rhs_scale = l2_norm(rhs_grad).max(l2_norm(&rhs_curl)).max(1.0);
     let hodge_tol = tolerance * rhs_scale;
-    if !scaled_hodge.residual.is_finite() || scaled_hodge.residual > hodge_tol {
+    let grad_ok = res_grad.is_finite() && res_grad <= hodge_tol;
+    let rem_ok = res_rem.is_finite() && res_rem <= hodge_tol;
+    if !grad_ok || !rem_ok {
+        let max_res = if !grad_ok { res_grad } else { res_rem };
         return Err(bad_field(
             "game.hodge.residual",
             format!(
-                "Hodge decomposition did not converge (normalized residual {:.3e} > tol {:.3e})",
-                scaled_hodge.residual, hodge_tol
+                "Hodge decomposition did not converge (normalized residual {max_res:.3e} > tol {hodge_tol:.3e})"
             ),
         ));
     }
@@ -301,8 +366,141 @@ fn compute_b2_t(graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
 fn l2_norm(values: &[f64]) -> f64 {
-    values.iter().map(|v| v * v).sum::<f64>().sqrt()
+    dot(values, values).sqrt()
+}
+
+fn apply_b1_t(graph: &StrategyGraph, phi: &[f64]) -> Vec<f64> {
+    graph
+        .edges
+        .iter()
+        .map(|e| phi[e.to_idx] - phi[e.from_idx])
+        .collect()
+}
+
+fn apply_laplacian(nv: usize, graph: &StrategyGraph, phi: &[f64]) -> Vec<f64> {
+    compute_b1(nv, graph, &apply_b1_t(graph, phi))
+}
+
+fn solve_zero_mean_laplacian(
+    graph: &StrategyGraph,
+    rhs: &[f64],
+    max_iterations: usize,
+    tolerance: f64,
+) -> (Vec<f64>, usize, f64) {
+    let nv = graph.profile_ids.len();
+    let components = connected_components(nv, graph);
+    let mut r = rhs.to_vec();
+    project_component_zero_mean(&mut r, &components);
+    let rhs_norm = l2_norm(&r).max(1.0);
+    let loose_tol = tolerance * rhs_norm;
+    let target_tol = loose_tol.min(1e-14 * rhs_norm);
+    let mut x = vec![0.0; nv];
+    let mut p = r.clone();
+    let mut rs_old = dot(&r, &r);
+    let mut iters = 0usize;
+    for _ in 0..max_iterations {
+        if rs_old.sqrt() <= target_tol {
+            break;
+        }
+        let Some(rs_new) = cg_laplacian_step(graph, &components, &mut x, &mut r, &mut p, rs_old)
+        else {
+            break;
+        };
+        iters += 1;
+        if cg_step_converged(rs_old, rs_new, target_tol, loose_tol) {
+            break;
+        }
+        update_search_direction(&r, &mut p, rs_new / rs_old);
+        rs_old = rs_new;
+    }
+    project_component_zero_mean(&mut x, &components);
+    let lx = apply_laplacian(nv, graph, &x);
+    let mut r_true: Vec<f64> = rhs.iter().zip(&lx).map(|(b, y)| b - y).collect();
+    project_component_zero_mean(&mut r_true, &components);
+    (x, iters, l2_norm(&r_true))
+}
+
+fn cg_laplacian_step(
+    graph: &StrategyGraph,
+    components: &[Vec<usize>],
+    x: &mut [f64],
+    r: &mut [f64],
+    p: &mut [f64],
+    rs_old: f64,
+) -> Option<f64> {
+    let ap = apply_laplacian(graph.profile_ids.len(), graph, p);
+    let denom = dot(p, &ap);
+    if !denom.is_finite() || denom <= 0.0 {
+        return None;
+    }
+    let alpha = rs_old / denom;
+    for i in 0..x.len() {
+        x[i] += alpha * p[i];
+        r[i] -= alpha * ap[i];
+    }
+    project_component_zero_mean(r, components);
+    Some(dot(r, r))
+}
+
+fn cg_step_converged(rs_old: f64, rs_new: f64, target_tol: f64, loose_tol: f64) -> bool {
+    let res = rs_new.sqrt();
+    res <= target_tol || (rs_new >= rs_old && res <= loose_tol)
+}
+
+fn update_search_direction(r: &[f64], p: &mut [f64], beta: f64) {
+    for (pi, &ri) in p.iter_mut().zip(r.iter()) {
+        *pi = ri + beta * *pi;
+    }
+}
+
+fn connected_components(nv: usize, graph: &StrategyGraph) -> Vec<Vec<usize>> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for edge in &graph.edges {
+        adj[edge.from_idx].push(edge.to_idx);
+        adj[edge.to_idx].push(edge.from_idx);
+    }
+    let mut visited = vec![false; nv];
+    let mut components = Vec::new();
+    for start in 0..nv {
+        if !visited[start] {
+            components.push(collect_component(start, &adj, &mut visited));
+        }
+    }
+    components
+}
+
+fn collect_component(start: usize, adj: &[Vec<usize>], visited: &mut [bool]) -> Vec<usize> {
+    let mut queue = VecDeque::from([start]);
+    let mut members = Vec::new();
+    visited[start] = true;
+    while let Some(u) = queue.pop_front() {
+        members.push(u);
+        for &v in &adj[u] {
+            if !visited[v] {
+                visited[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    members
+}
+
+fn project_component_zero_mean(values: &mut [f64], components: &[Vec<usize>]) {
+    for members in components {
+        if members.is_empty() {
+            continue;
+        }
+        let sum: f64 = members.iter().map(|&idx| values[idx]).sum();
+        let mean = sum / (members.len() as f64);
+        for &idx in members {
+            values[idx] -= mean;
+        }
+    }
 }
 
 fn validate_config(config: &GameAnalysisConfig) -> Result<()> {
@@ -325,49 +523,6 @@ fn validate_config(config: &GameAnalysisConfig) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-fn reconstruct_potentials(graph: &StrategyGraph, grad_flow: &[f64]) -> Vec<f64> {
-    let nv = graph.profile_ids.len();
-    let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); nv];
-    for (edge, &g) in graph.edges.iter().zip(grad_flow.iter()) {
-        adj[edge.from_idx].push((edge.to_idx, g));
-        adj[edge.to_idx].push((edge.from_idx, -g));
-    }
-    let mut phi = vec![0.0; nv];
-    let mut visited = vec![false; nv];
-    for start in 0..nv {
-        if visited[start] {
-            continue;
-        }
-        visit_component(start, &adj, &mut visited, &mut phi);
-    }
-    normalize_zero_mean(&mut phi);
-    phi
-}
-
-fn visit_component(start: usize, adj: &[Vec<(usize, f64)>], visited: &mut [bool], phi: &mut [f64]) {
-    let mut queue = VecDeque::from([start]);
-    visited[start] = true;
-    while let Some(u) = queue.pop_front() {
-        for &(v, delta) in &adj[u] {
-            if !visited[v] {
-                visited[v] = true;
-                phi[v] = phi[u] + delta;
-                queue.push_back(v);
-            }
-        }
-    }
-}
-
-fn normalize_zero_mean(values: &mut [f64]) {
-    if values.is_empty() {
-        return;
-    }
-    let mean = values.iter().sum::<f64>() / (values.len() as f64);
-    for v in values {
-        *v -= mean;
-    }
 }
 
 fn find_global_maxima(potentials: &[f64], eps: f64) -> BTreeSet<usize> {

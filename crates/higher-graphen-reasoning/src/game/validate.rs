@@ -9,33 +9,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const INTEGRABILITY_REL_TOL: f64 = 1e-9;
 
-/// Verifies that lifting a game with strategy dimensions `dims` stays within
-/// [`MAX_LIFTED_GRAPH_BYTES`] before allocating 0-, 1-, or 2-cells.
-pub(crate) fn check_lifted_graph_budget(dims: &[usize]) -> Result<()> {
+/// Verifies that lifting a game with strategy dimensions `dims` and `player_ids`
+/// stays within [`MAX_LIFTED_GRAPH_BYTES`] before allocating 0-, 1-, or 2-cells.
+///
+/// Includes fixed struct sizes, profile tuple heap storage, generated profile/edge/face
+/// identifier strings, repeated cloned `player_id` string payloads, and the
+/// construction-time edge-lookup `BTreeMap` estimate.
+pub(crate) fn check_lifted_graph_budget(dims: &[usize], player_ids: &[Id]) -> Result<()> {
     let profiles = checked_product(dims)?;
     let edges = expected_edge_count(dims)?;
     let faces = expected_face_count(dims)?;
-    let overflow = || {
-        bad_field(
-            "game.dimensions",
-            "lifted strategy graph allocation overflow",
-        )
-    };
-    let p_bytes = profiles
-        .checked_mul(std::mem::size_of::<Id>() + std::mem::size_of::<Vec<usize>>())
-        .ok_or_else(overflow)?;
-    let e_bytes = edges
-        .checked_mul(std::mem::size_of::<DeviationEdge>())
-        .ok_or_else(overflow)?;
-    let f_bytes = faces
-        .checked_mul(
-            std::mem::size_of::<DeviationSquare>() + 4 * std::mem::size_of::<(usize, i8)>(),
-        )
-        .ok_or_else(overflow)?;
+    let p_bytes = estimate_profile_bytes(dims, profiles)?;
+    let e_bytes = estimate_edge_bytes(dims, player_ids, profiles, edges)?;
+    let f_bytes = estimate_face_bytes(dims.len(), profiles, faces)?;
     let total = p_bytes
         .checked_add(e_bytes)
         .and_then(|v| v.checked_add(f_bytes))
-        .ok_or_else(overflow)?;
+        .ok_or_else(budget_overflow)?;
     if total > MAX_LIFTED_GRAPH_BYTES {
         return Err(bad_field(
             "game.dimensions",
@@ -47,6 +37,98 @@ pub(crate) fn check_lifted_graph_budget(dims: &[usize]) -> Result<()> {
     Ok(())
 }
 
+fn budget_overflow() -> higher_graphen_core::CoreError {
+    bad_field(
+        "game.dimensions",
+        "lifted strategy graph allocation overflow",
+    )
+}
+
+fn max_decimal_len(count: usize) -> usize {
+    let mut n = count.saturating_sub(1);
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+fn estimate_profile_bytes(dims: &[usize], profiles: usize) -> Result<usize> {
+    let id_digits = dims.iter().try_fold(
+        8usize.saturating_add(dims.len().saturating_sub(1)),
+        |acc, &d| {
+            acc.checked_add(max_decimal_len(d))
+                .ok_or_else(budget_overflow)
+        },
+    )?;
+    let tuple_bytes = dims
+        .len()
+        .checked_mul(std::mem::size_of::<usize>())
+        .ok_or_else(budget_overflow)?;
+    let per_profile = (std::mem::size_of::<Id>() + std::mem::size_of::<Vec<usize>>())
+        .checked_add(tuple_bytes)
+        .and_then(|v| v.checked_add(id_digits))
+        .ok_or_else(budget_overflow)?;
+    profiles
+        .checked_mul(per_profile)
+        .ok_or_else(budget_overflow)
+}
+
+fn estimate_edge_bytes(
+    dims: &[usize],
+    player_ids: &[Id],
+    profiles: usize,
+    edges: usize,
+) -> Result<usize> {
+    let edge_id_len = 8usize
+        .checked_add(max_decimal_len(dims.len()))
+        .and_then(|v| v.checked_add(2 * max_decimal_len(profiles)))
+        .ok_or_else(budget_overflow)?;
+    let lookup_per_edge =
+        2 * (std::mem::size_of::<(usize, usize)>() + 2 * std::mem::size_of::<usize>());
+    let per_edge = std::mem::size_of::<DeviationEdge>()
+        .checked_add(edge_id_len)
+        .and_then(|v| v.checked_add(lookup_per_edge))
+        .ok_or_else(budget_overflow)?;
+    let base_bytes = edges.checked_mul(per_edge).ok_or_else(budget_overflow)?;
+    let pid_bytes = dims
+        .iter()
+        .zip(player_ids.iter())
+        .try_fold(0usize, |acc, (&d, pid)| {
+            let e_p = player_edge_count(profiles, d)?;
+            let b = e_p
+                .checked_mul(pid.as_str().len())
+                .ok_or_else(budget_overflow)?;
+            acc.checked_add(b).ok_or_else(budget_overflow)
+        })?;
+    base_bytes
+        .checked_add(pid_bytes)
+        .ok_or_else(budget_overflow)
+}
+
+fn estimate_face_bytes(num_players: usize, profiles: usize, faces: usize) -> Result<usize> {
+    let face_id_len = 10usize
+        .checked_add(2 * max_decimal_len(num_players))
+        .and_then(|v| v.checked_add(4 * max_decimal_len(profiles)))
+        .ok_or_else(budget_overflow)?;
+    let per_face = (std::mem::size_of::<DeviationSquare>()
+        + 4 * std::mem::size_of::<(usize, i8)>())
+    .checked_add(face_id_len)
+    .ok_or_else(budget_overflow)?;
+    faces.checked_mul(per_face).ok_or_else(budget_overflow)
+}
+
+fn player_edge_count(total_profiles: usize, dim: usize) -> Result<usize> {
+    let pairs = dim
+        .checked_mul(dim.saturating_sub(1))
+        .map(|v| v / 2)
+        .ok_or_else(budget_overflow)?;
+    (total_profiles / dim)
+        .checked_mul(pairs)
+        .ok_or_else(budget_overflow)
+}
+
 /// Validates all lifted normal-form game invariants on a [`StrategyGraph`].
 ///
 /// Ensures unique 0-cell IDs, canonically sorted complete Cartesian product of
@@ -55,8 +137,8 @@ pub(crate) fn check_lifted_graph_budget(dims: &[usize]) -> Result<()> {
 /// canonically oriented 2-player deviation squares.
 pub(crate) fn validate_strategy_graph(graph: &StrategyGraph) -> Result<()> {
     let dims = validate_profiles(graph)?;
-    let edge_lookup = validate_edges(graph, &dims)?;
-    validate_delta_integrability(graph, &edge_lookup)?;
+    validate_edges(graph, &dims)?;
+    validate_delta_integrability(graph, &dims)?;
     validate_faces(graph, &dims)?;
     Ok(())
 }
@@ -139,10 +221,7 @@ fn verify_contiguous_product(
     Ok(dims)
 }
 
-fn validate_edges(
-    graph: &StrategyGraph,
-    dims: &[usize],
-) -> Result<BTreeMap<(usize, usize), usize>> {
+fn validate_edges(graph: &StrategyGraph, dims: &[usize]) -> Result<()> {
     let mut seen_ids = BTreeSet::new();
     let mut lookup = BTreeMap::new();
     let mut player_ids = BTreeMap::new();
@@ -175,7 +254,7 @@ fn validate_edges(
             ),
         ));
     }
-    Ok(lookup)
+    Ok(())
 }
 
 fn validate_single_edge(
@@ -242,23 +321,48 @@ fn check_bijective_player_id(
     Ok(())
 }
 
-/// Checks single-player triangle cocycle consistency: `du(a->b) + du(b->c) == du(a->c)`.
-fn validate_delta_integrability(
-    graph: &StrategyGraph,
-    lookup: &BTreeMap<(usize, usize), usize>,
-) -> Result<()> {
-    let mut outgoing: Vec<Vec<(usize, f64)>> = vec![Vec::new(); graph.profiles.len()];
-    for edge in &graph.edges {
-        outgoing[edge.from_idx].push((edge.to_idx, edge.payoff_delta));
+/// Checks single-player integrability in `O(|E|)` via per-fixed-opponent fibers.
+///
+/// Using strategy `0` as the reference strategy in each fiber `(player, s_{-player})`,
+/// reconstructs relative utilities `u(s) = du(0 -> s)` and verifies every edge
+/// `(a -> b)` with `0 < a < b` satisfies `u(a) + du(a -> b) == u(b)` within tolerance.
+fn validate_delta_integrability(graph: &StrategyGraph, dims: &[usize]) -> Result<()> {
+    let mut edges_by_player: Vec<Vec<usize>> = vec![Vec::new(); graph.num_players];
+    for (ei, edge) in graph.edges.iter().enumerate() {
+        edges_by_player[edge.player_idx].push(ei);
     }
-    for e12 in &graph.edges {
-        for &(v3, d23) in &outgoing[e12.to_idx] {
-            if let Some(&e13_idx) = lookup.get(&(e12.from_idx, v3)) {
-                let e13 = &graph.edges[e13_idx];
-                if e13.player_idx == e12.player_idx {
-                    check_triangle_sum(e12.payoff_delta, d23, e13.payoff_delta, &e13.edge_id)?;
-                }
-            }
+    let mut rel_u = vec![0.0_f64; graph.profiles.len()];
+    for (player_idx, &dim) in dims.iter().enumerate() {
+        if dim < 2 {
+            continue;
+        }
+        validate_player_fibers(graph, player_idx, &edges_by_player[player_idx], &mut rel_u)?;
+    }
+    Ok(())
+}
+
+fn validate_player_fibers(
+    graph: &StrategyGraph,
+    player_idx: usize,
+    edge_indices: &[usize],
+    rel_u: &mut [f64],
+) -> Result<()> {
+    rel_u.fill(0.0);
+    for &ei in edge_indices {
+        let edge = &graph.edges[ei];
+        if graph.profiles[edge.from_idx][player_idx] == 0 {
+            rel_u[edge.to_idx] = edge.payoff_delta;
+        }
+    }
+    for &ei in edge_indices {
+        let edge = &graph.edges[ei];
+        if graph.profiles[edge.from_idx][player_idx] > 0 {
+            check_triangle_sum(
+                rel_u[edge.from_idx],
+                edge.payoff_delta,
+                rel_u[edge.to_idx],
+                &edge.edge_id,
+            )?;
         }
     }
     Ok(())

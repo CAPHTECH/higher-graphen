@@ -594,6 +594,63 @@ fn potential_maxima_respects_small_gaps_without_forced_tolerance_floor() {
 }
 
 #[test]
+fn exact_potential_ties_are_preserved_without_ridge_bias() {
+    let game = two_player_game(
+        "space:tie_ci",
+        &["A0", "A1"],
+        &["B0", "B1"],
+        vec![
+            vec![1.0, 1.0],
+            vec![1.0, 1.0],
+            vec![0.0, 0.0],
+            vec![-1.0, -1.0],
+        ],
+    );
+    let report = analyze_game(&game).expect("report");
+    let p0 = report.potentials[&id("profile:0_0")];
+    let p1 = report.potentials[&id("profile:0_1")];
+    assert!((p0 - p1).abs() < 1e-14, "p0={p0}, p1={p1}");
+    assert_eq!(report.pure_nash_equilibria, BTreeSet::from([0, 1]));
+    assert_eq!(report.potential_maxima, BTreeSet::from([0, 1]));
+    assert_eq!(report.local_potential_maxima, BTreeSet::from([0, 1]));
+}
+
+#[test]
+fn lifted_budget_rejects_long_player_id_payload() {
+    let long_pid = Id::new("p".repeat(4096)).expect("valid long id");
+    let game = NormalFormGame::new(
+        id("space:long_pid"),
+        vec![long_pid],
+        vec![(0..1000).map(|i| i.to_string()).collect()],
+        vec![vec![0.0]; 1000],
+    )
+    .expect("payoff table fits");
+    assert!(build_strategy_graph(&game).is_err());
+}
+
+#[test]
+fn large_single_player_fiber_validates_linearly() {
+    let n = 500usize;
+    let game = NormalFormGame::new(
+        id("space:fiber_500"),
+        vec![id("p0")],
+        vec![(0..n).map(|i| i.to_string()).collect()],
+        (0..n).map(|i| vec![i as f64]).collect(),
+    )
+    .expect("valid 500-strategy game");
+    let mut graph = build_strategy_graph(&game).expect("graph fits budget");
+    assert!(super::validate::validate_strategy_graph(&graph).is_ok());
+    // Tamper a non-reference edge (from_idx = 200 > 0) and verify rejection.
+    let bad_edge = graph
+        .edges
+        .iter_mut()
+        .find(|e| e.from_idx == 200 && e.to_idx == 400)
+        .expect("edge 200->400");
+    bad_edge.payoff_delta += 1.0;
+    assert!(super::validate::validate_strategy_graph(&graph).is_err());
+}
+
+#[test]
 fn subnormal_energy_does_not_underflow_to_zero() {
     // 1-player 4-strategy game: 3 edges of delta 1e-162 -> exact energy 3e-324 (~5e-324 subnormal).
     let game = NormalFormGame::new(

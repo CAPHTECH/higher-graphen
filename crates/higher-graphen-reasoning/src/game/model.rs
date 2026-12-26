@@ -234,7 +234,7 @@ impl StrategyGraph {
 pub fn build_strategy_graph(game: &NormalFormGame) -> Result<StrategyGraph> {
     game.validate()?;
     let dims = game.dimensions();
-    super::validate::check_lifted_graph_budget(&dims)?;
+    super::validate::check_lifted_graph_budget(&dims, &game.player_ids)?;
     let strides = compute_strides(&dims);
     let profiles = enumerate_profiles(&dims);
     let profile_ids = build_profile_ids(&profiles)?;
