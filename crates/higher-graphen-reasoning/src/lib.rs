@@ -6,6 +6,7 @@
 pub mod abstract_interpretation;
 pub mod completion;
 pub mod correspondence;
+pub mod game;
 pub mod gluing;
 pub mod incidence;
 pub mod invariant;
