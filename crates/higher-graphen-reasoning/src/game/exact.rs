@@ -77,8 +77,8 @@ impl BigUint {
     pub(crate) fn sub_mag(&self, rhs: &Self) -> Self {
         let mut out = Vec::with_capacity(self.0.len());
         let mut borrow = 0i64;
-        for i in 0..self.0.len() {
-            let a = i64::from(self.0[i]);
+        for (i, &limb) in self.0.iter().enumerate() {
+            let a = i64::from(limb);
             let b = i64::from(*rhs.0.get(i).unwrap_or(&0));
             let mut diff = a - b - borrow;
             if diff < 0 {
