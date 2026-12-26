@@ -272,8 +272,8 @@ pub enum ProofTag {
     DefeasiblyProvable,
     /// Defeasibly refuted (`+∂` for complement).
     DefeasiblyRefuted,
-    /// Unresolved atom due to competing rules without decisive superiority, an undefeated
-    /// defeater, or an oscillation cycle.
+    /// Unresolved atom due to contradictory strict derivations/facts, competing rules without
+    /// decisive superiority, an undefeated defeater, or an oscillation cycle.
     Ambiguous,
 }
 
@@ -290,7 +290,8 @@ pub struct DefeasibleReport {
     /// Atoms definitively or defeasibly provable as negative literals.
     #[serde(default)]
     pub provable_negative: BTreeSet<Id>,
-    /// Atoms unresolved due to competing rules, undefeated defeaters, or oscillation cycles.
+    /// Atoms unresolved due to contradictory strict derivations/facts, competing rules,
+    /// undefeated defeaters, or oscillation cycles.
     #[serde(default)]
     pub ambiguous_atoms: BTreeSet<Id>,
     /// Rule IDs that fired but were overridden by strictly superior rules/defeaters.
