@@ -300,7 +300,15 @@ pub use distance::{
 pub mod dowker;
 pub use dowker::{analyze_dowker_complex, DowkerHomologyReport, DowkerInput};
 
+pub mod transport;
+pub use transport::{
+    sinkhorn_transport, space_wasserstein_distance, SinkhornTransportReport, SpaceWassersteinInput,
+    SpaceWassersteinReport,
+};
+
 #[cfg(test)]
 mod dowker_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transport_tests;

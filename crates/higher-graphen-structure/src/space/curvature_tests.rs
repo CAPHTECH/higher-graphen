@@ -1,0 +1,343 @@
+use super::curvature::{
+    forman_ricci_curvature, ollivier_ricci_curvature, FormanRicciInput, FormanRicciReport,
+    OllivierRicciInput, OllivierRicciReport,
+};
+use crate::space::{
+    Cell, InMemorySpaceStore, Incidence, IncidenceOrientation, OrientedEdge, OrientedFace, Space,
+    SpaceWriter,
+};
+use higher_graphen_core::Id;
+
+fn id(s: &str) -> Id {
+    Id::new(s).expect("valid id")
+}
+
+fn edge(name: &str, from: usize, to: usize) -> OrientedEdge {
+    OrientedEdge {
+        edge_id: id(name),
+        from_idx: from,
+        to_idx: to,
+    }
+}
+
+fn build_space(nodes: &[&str], edges: &[(&str, &str, &str, Option<f64>)]) -> InMemorySpaceStore {
+    let mut store = InMemorySpaceStore::new();
+    let sp = id("space:g");
+    store.create_space(Space::new(sp.clone(), "g")).unwrap();
+    for &n in nodes {
+        store
+            .insert_cell(Cell::new(id(n), sp.clone(), 0, "node"))
+            .unwrap();
+    }
+    for &(eid, u, v, w) in edges {
+        let mut inc = Incidence::new(
+            id(eid),
+            sp.clone(),
+            id(u),
+            id(v),
+            "link",
+            IncidenceOrientation::Undirected,
+        );
+        if let Some(weight) = w {
+            inc = inc.with_weight(weight);
+        }
+        store.insert_incidence(inc).unwrap();
+    }
+    store
+}
+
+fn build_barbell_complex() -> FormanRicciInput {
+    let cells = vec![id("v0"), id("v1"), id("v2"), id("v3"), id("v4"), id("v5")];
+    let edges = vec![
+        edge("e01", 0, 1),
+        edge("e12", 1, 2),
+        edge("e20", 2, 0),
+        edge("e23_bridge", 2, 3),
+        edge("e34", 3, 4),
+        edge("e45", 4, 5),
+        edge("e53", 5, 3),
+    ];
+    let faces = vec![
+        OrientedFace {
+            face_id: id("f_left"),
+            boundary_edges: vec![(0, 1), (1, 1), (2, 1)],
+        },
+        OrientedFace {
+            face_id: id("f_right"),
+            boundary_edges: vec![(4, 1), (5, 1), (6, 1)],
+        },
+    ];
+    FormanRicciInput::new(cells, edges, faces)
+}
+
+#[test]
+fn forman_clique_positive_and_bridge_negative_with_sorted_witnesses() {
+    let rep = forman_ricci_curvature(&build_barbell_complex()).unwrap();
+    assert_eq!(rep.edge_curvatures[&id("e23_bridge")], -2.0);
+    assert_eq!(rep.edge_curvatures[&id("e01")], 3.0);
+    assert_eq!(rep.edge_curvatures[&id("e12")], 2.0);
+    assert_eq!(rep.negative_bottlenecks.len(), 1);
+    assert_eq!(rep.negative_bottlenecks[0].edge_id, id("e23_bridge"));
+    assert_eq!(rep.positive_cores[0].edge_id, id("e01"));
+    assert_eq!(rep.positive_cores[1].edge_id, id("e45"));
+}
+
+#[test]
+fn forman_weighted_graph_and_tree_match_analytical_values() {
+    let cells = vec![id("r"), id("a"), id("b"), id("c")];
+    let edges = vec![edge("ra", 0, 1), edge("rb", 0, 2), edge("rc", 0, 3)];
+    let star = FormanRicciInput::new(cells.clone(), edges.clone(), vec![]);
+    let rep_unw = forman_ricci_curvature(&star).unwrap();
+    assert!((rep_unw.edge_curvatures[&id("ra")] - 0.0).abs() < 1e-12);
+
+    let weighted = star.with_weights(vec![2.0, 1.0, 1.0, 1.0], vec![1.0, 1.0, 1.0], vec![]);
+    let rep_w = forman_ricci_curvature(&weighted).unwrap();
+    // F(ra) = 1 * ((2 + 1) - 2 * 2) = -1.0
+    assert!((rep_w.edge_curvatures[&id("ra")] - (-1.0)).abs() < 1e-12);
+    assert!(rep_w.mean_curvature < 0.0);
+}
+
+#[test]
+fn ollivier_positive_on_clique_and_negative_on_barbell_bridge() {
+    let k4_edges = [
+        ("e01", "v0", "v1", None),
+        ("e02", "v0", "v2", None),
+        ("e03", "v0", "v3", None),
+        ("e12", "v1", "v2", None),
+        ("e13", "v1", "v3", None),
+        ("e23", "v2", "v3", None),
+    ];
+    let k4 = build_space(&["v0", "v1", "v2", "v3"], &k4_edges);
+    let k4_rep =
+        ollivier_ricci_curvature(&k4, &OllivierRicciInput::new(id("space:g")).with_alpha(0.0))
+            .unwrap();
+    assert!(
+        k4_rep.all_converged,
+        "max_err={}",
+        k4_rep.max_marginal_error
+    );
+    for &k in k4_rep.edge_curvatures.values() {
+        assert!((k - (2.0 / 3.0)).abs() < 1e-2, "got {k}");
+    }
+
+    let barbell_edges = [
+        ("e01", "v0", "v1", None),
+        ("e12", "v1", "v2", None),
+        ("e20", "v2", "v0", None),
+        ("bridge", "v2", "v3", None),
+        ("e34", "v3", "v4", None),
+        ("e45", "v4", "v5", None),
+        ("e53", "v5", "v3", None),
+    ];
+    let barbell = build_space(&["v0", "v1", "v2", "v3", "v4", "v5"], &barbell_edges);
+    let rep = ollivier_ricci_curvature(
+        &barbell,
+        &OllivierRicciInput::new(id("space:g")).with_alpha(0.5),
+    )
+    .unwrap();
+    assert!(rep.all_converged);
+    let bridge_k = rep.edge_curvatures[&id("bridge")];
+    assert!(
+        (bridge_k - (-1.0 / 3.0)).abs() < 1e-3,
+        "bridge_k = {bridge_k}"
+    );
+    assert_eq!(rep.negative_bottlenecks[0].edge_id, id("bridge"));
+    assert!(rep.edge_curvatures[&id("e01")] > 0.5);
+}
+
+#[test]
+fn curvature_rejects_invalid_inputs() {
+    let bad_alpha = OllivierRicciInput::new(id("space:g")).with_alpha(1.0);
+    let store = build_space(&["a", "b"], &[("ab", "a", "b", None)]);
+    assert!(ollivier_ricci_curvature(&store, &bad_alpha).is_err());
+    assert!(ollivier_ricci_curvature(
+        &store,
+        &OllivierRicciInput::new(id("space:g")).with_alpha(-0.1)
+    )
+    .is_err());
+
+    let bad_weight_store = build_space(&["a", "b"], &[("ab", "a", "b", Some(0.0))]);
+    assert!(
+        ollivier_ricci_curvature(&bad_weight_store, &OllivierRicciInput::new(id("space:g")))
+            .is_err()
+    );
+
+    let bad_forman = FormanRicciInput::new(vec![id("a"), id("b")], vec![edge("aa", 0, 0)], vec![]);
+    assert!(forman_ricci_curvature(&bad_forman).is_err());
+    let bad_fw = FormanRicciInput::new(vec![id("a"), id("b")], vec![edge("ab", 0, 1)], vec![])
+        .with_weights(vec![1.0, 0.0], vec![], vec![]);
+    assert!(forman_ricci_curvature(&bad_fw).is_err());
+}
+
+#[test]
+fn curvature_reports_are_deterministic_and_roundtrip_serde_json() {
+    let f_rep = forman_ricci_curvature(&build_barbell_complex()).unwrap();
+    let f_json = serde_json::to_string(&f_rep).unwrap();
+    let f_dec: FormanRicciReport = serde_json::from_str(&f_json).unwrap();
+    assert_eq!(f_rep, f_dec);
+    let mut bad_f: serde_json::Value = serde_json::from_str(&f_json).unwrap();
+    bad_f["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<FormanRicciReport>(bad_f).is_err());
+
+    let store = build_space(
+        &["a", "b", "c"],
+        &[
+            ("ab", "a", "b", None),
+            ("bc", "b", "c", None),
+            ("ca", "c", "a", None),
+        ],
+    );
+    let o_rep = ollivier_ricci_curvature(&store, &OllivierRicciInput::new(id("space:g"))).unwrap();
+    let o_json = serde_json::to_string(&o_rep).unwrap();
+    let o_dec: OllivierRicciReport = serde_json::from_str(&o_json).unwrap();
+    assert_eq!(o_rep, o_dec);
+    let mut bad_o: serde_json::Value = serde_json::from_str(&o_json).unwrap();
+    bad_o["unknown"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<OllivierRicciReport>(bad_o).is_err());
+}
+
+#[test]
+fn forman_complete_k4_and_filled_square_match_theorem_2_2() {
+    let cells = vec![id("v0"), id("v1"), id("v2"), id("v3")];
+    let k4_edges = vec![
+        edge("e01", 0, 1),
+        edge("e02", 0, 2),
+        edge("e03", 0, 3),
+        edge("e12", 1, 2),
+        edge("e13", 1, 3),
+        edge("e23", 2, 3),
+    ];
+    let k4_faces = vec![
+        OrientedFace {
+            face_id: id("f012"),
+            boundary_edges: vec![(0, 1), (3, 1), (1, -1)],
+        },
+        OrientedFace {
+            face_id: id("f013"),
+            boundary_edges: vec![(0, 1), (4, 1), (2, -1)],
+        },
+        OrientedFace {
+            face_id: id("f023"),
+            boundary_edges: vec![(1, 1), (5, 1), (2, -1)],
+        },
+        OrientedFace {
+            face_id: id("f123"),
+            boundary_edges: vec![(3, 1), (5, 1), (4, -1)],
+        },
+    ];
+    let k4_rep =
+        forman_ricci_curvature(&FormanRicciInput::new(cells.clone(), k4_edges, k4_faces)).unwrap();
+    for &k in k4_rep.edge_curvatures.values() {
+        assert!((k - 4.0).abs() < 1e-12, "K4 edge expected 4.0, got {k}");
+    }
+
+    let sq_edges = vec![
+        edge("e01", 0, 1),
+        edge("e12", 1, 2),
+        edge("e23", 2, 3),
+        edge("e30", 3, 0),
+    ];
+    let sq_faces = vec![OrientedFace {
+        face_id: id("sq"),
+        boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
+    }];
+    let sq_rep = forman_ricci_curvature(&FormanRicciInput::new(cells, sq_edges, sq_faces)).unwrap();
+    for &k in sq_rep.edge_curvatures.values() {
+        assert!((k - 2.0).abs() < 1e-12, "square edge expected 2.0, got {k}");
+    }
+}
+
+#[test]
+fn pure_tree_has_negative_forman_and_ollivier_curvature() {
+    let nodes = ["a", "b", "c", "d", "e", "f"];
+    let edges = [
+        ("ab", "a", "b", None),
+        ("cb", "c", "b", None),
+        ("bd", "b", "d", None),
+        ("de", "d", "e", None),
+        ("df", "d", "f", None),
+    ];
+    let store = build_space(&nodes, &edges);
+    let o_rep = ollivier_ricci_curvature(
+        &store,
+        &OllivierRicciInput::new(id("space:g")).with_alpha(0.0),
+    )
+    .unwrap();
+    assert!(o_rep.all_converged);
+    assert!((o_rep.edge_curvatures[&id("bd")] - (-2.0 / 3.0)).abs() < 1e-3);
+
+    let cells: Vec<Id> = nodes.iter().map(|&n| id(n)).collect();
+    let f_edges = vec![
+        edge("ab", 0, 1),
+        edge("cb", 2, 1),
+        edge("bd", 1, 3),
+        edge("de", 3, 4),
+        edge("df", 3, 5),
+    ];
+    let f_rep = forman_ricci_curvature(&FormanRicciInput::new(cells, f_edges, vec![])).unwrap();
+    assert!((f_rep.edge_curvatures[&id("bd")] - (-2.0)).abs() < 1e-12);
+    assert_eq!(f_rep.negative_bottlenecks[0].edge_id, id("bd"));
+}
+
+#[test]
+fn ollivier_is_invariant_to_edge_insertion_order() {
+    let edges_a = [
+        ("e1", "a", "b", None),
+        ("e2", "b", "c", None),
+        ("e3", "c", "a", None),
+        ("e4", "c", "d", None),
+    ];
+    let edges_b = [
+        ("e4", "c", "d", None),
+        ("e2", "b", "c", None),
+        ("e3", "c", "a", None),
+        ("e1", "a", "b", None),
+    ];
+    let rep_a = ollivier_ricci_curvature(
+        &build_space(&["a", "b", "c", "d"], &edges_a),
+        &OllivierRicciInput::new(id("space:g")),
+    )
+    .unwrap();
+    let rep_b = ollivier_ricci_curvature(
+        &build_space(&["d", "c", "b", "a"], &edges_b),
+        &OllivierRicciInput::new(id("space:g")),
+    )
+    .unwrap();
+    assert_eq!(rep_a, rep_b);
+}
+
+#[test]
+fn forman_rejects_duplicates_and_bad_faces() {
+    let dup_v = FormanRicciInput::new(vec![id("a"), id("a")], vec![], vec![]);
+    assert!(forman_ricci_curvature(&dup_v).is_err());
+    let dup_e = FormanRicciInput::new(
+        vec![id("a"), id("b")],
+        vec![edge("e", 0, 1), edge("e", 1, 0)],
+        vec![],
+    );
+    assert!(forman_ricci_curvature(&dup_e).is_err());
+    let bad_sign = FormanRicciInput::new(
+        vec![id("a"), id("b")],
+        vec![edge("e", 0, 1)],
+        vec![OrientedFace {
+            face_id: id("f"),
+            boundary_edges: vec![(0, 2)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&bad_sign).is_err());
+    let dup_face_edge = FormanRicciInput::new(
+        vec![id("a"), id("b")],
+        vec![edge("e", 0, 1)],
+        vec![OrientedFace {
+            face_id: id("f"),
+            boundary_edges: vec![(0, 1), (0, -1)],
+        }],
+    );
+    assert!(forman_ricci_curvature(&dup_face_edge).is_err());
+    let bad_len = FormanRicciInput::new(vec![id("a"), id("b")], vec![], vec![]).with_weights(
+        vec![1.0],
+        vec![],
+        vec![],
+    );
+    assert!(forman_ricci_curvature(&bad_len).is_err());
+}

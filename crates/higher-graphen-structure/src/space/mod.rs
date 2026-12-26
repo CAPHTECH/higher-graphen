@@ -3,6 +3,7 @@
 pub mod adapter;
 pub mod cochange;
 pub mod coverage;
+pub mod curvature;
 pub mod dbsp;
 pub mod egraph;
 pub mod fca;
@@ -27,6 +28,7 @@ use std::collections::BTreeSet;
 pub use adapter::*;
 pub use cochange::*;
 pub use coverage::*;
+pub use curvature::*;
 pub use dbsp::*;
 pub use egraph::*;
 pub use fca::*;
@@ -46,6 +48,8 @@ pub use zset::*;
 
 #[cfg(test)]
 mod cochange_tests;
+#[cfg(test)]
+mod curvature_tests;
 #[cfg(test)]
 mod dbsp_tests;
 #[cfg(test)]
