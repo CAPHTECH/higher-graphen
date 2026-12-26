@@ -5,6 +5,9 @@ use higher_graphen_structure::space::{HodgeDecompositionInput, OrientedEdge, Ori
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Upper bound on byte allocation for the flat profile payoff table.
+const MAX_PROFILE_TABLE_BYTES: usize = 128 * 1024 * 1024;
+
 /// Finite N-player normal-form game with lexicographically indexed payoffs.
 ///
 /// Strategy profiles are ordered in row-major lexicographic order over
@@ -51,7 +54,7 @@ impl NormalFormGame {
     ) -> Result<Self> {
         validate_dimensions(&player_ids, &strategy_labels)?;
         let dims: Vec<usize> = strategy_labels.iter().map(Vec::len).collect();
-        let total = checked_product(&dims)?;
+        let total = checked_profile_count(&dims, player_ids.len())?;
         let num_players = player_ids.len();
         let mut payoffs: Vec<Option<Vec<f64>>> = vec![None; total];
         for (profile, payoff) in entries {
@@ -84,7 +87,7 @@ impl NormalFormGame {
     pub fn validate(&self) -> Result<()> {
         validate_dimensions(&self.player_ids, &self.strategy_labels)?;
         let dims = self.dimensions();
-        let expected = checked_product(&dims)?;
+        let expected = checked_profile_count(&dims, self.num_players())?;
         if self.payoffs.len() != expected {
             return Err(bad_field(
                 "game.payoffs",
@@ -315,11 +318,32 @@ fn validate_payoff_vec(num_players: usize, payoff: &[f64]) -> Result<()> {
     Ok(())
 }
 
-fn checked_product(dims: &[usize]) -> Result<usize> {
+pub(crate) fn checked_product(dims: &[usize]) -> Result<usize> {
     dims.iter().try_fold(1usize, |acc, &d| {
         acc.checked_mul(d)
             .ok_or_else(|| bad_field("game.dimensions", "strategy profile count overflow"))
     })
+}
+
+fn checked_profile_count(dims: &[usize], num_players: usize) -> Result<usize> {
+    let total = checked_product(dims)?;
+    let opt_bytes = total
+        .checked_mul(std::mem::size_of::<Option<Vec<f64>>>())
+        .ok_or_else(|| bad_field("game.dimensions", "payoff table allocation overflow"))?;
+    let vec_bytes = total
+        .checked_mul(num_players)
+        .and_then(|n| n.checked_mul(std::mem::size_of::<f64>()))
+        .ok_or_else(|| bad_field("game.dimensions", "payoff entry allocation overflow"))?;
+    let total_bytes = opt_bytes
+        .checked_add(vec_bytes)
+        .ok_or_else(|| bad_field("game.dimensions", "payoff allocation size overflow"))?;
+    if total_bytes > MAX_PROFILE_TABLE_BYTES {
+        return Err(bad_field(
+            "game.dimensions",
+            format!("payoff table exceeds allocation limit of {MAX_PROFILE_TABLE_BYTES} bytes"),
+        ));
+    }
+    Ok(total)
 }
 
 fn compute_strides(dims: &[usize]) -> Vec<usize> {
@@ -349,7 +373,10 @@ fn profile_index_for_dims(dims: &[usize], profile: &[usize]) -> Result<usize> {
                 format!("strategy index {s} out of bounds for size {limit}"),
             ));
         }
-        idx = idx * limit + s;
+        idx = idx
+            .checked_mul(limit)
+            .and_then(|v| v.checked_add(s))
+            .ok_or_else(|| bad_field("game.profile", "profile index calculation overflow"))?;
     }
     Ok(idx)
 }
@@ -430,6 +457,14 @@ fn append_player_edges(
     for s_to in (s_from + 1)..limit {
         let to_idx = from_idx + (s_to - s_from) * stride;
         let payoff_delta = game.payoffs[to_idx][player_idx] - game.payoffs[from_idx][player_idx];
+        if !payoff_delta.is_finite() {
+            return Err(bad_field(
+                "game.edges.payoff_delta",
+                format!(
+                    "payoff delta overflows f64 on player {player_idx} deviation {from_idx}->{to_idx}"
+                ),
+            ));
+        }
         let edge_id = Id::new(format!("dev:p{player_idx}:{from_idx}->{to_idx}"))?;
         let edge_idx = edges.len();
         lookup.insert((from_idx, to_idx), edge_idx);

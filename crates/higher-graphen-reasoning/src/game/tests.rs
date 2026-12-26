@@ -166,7 +166,11 @@ fn matching_pennies_is_pure_curl_with_cycle_and_obstruction() {
     assert_eq!(report.best_response_cycles.len(), 1);
     let cycle = &report.best_response_cycles[0];
     assert_eq!(cycle.profile_indices.len(), 4);
-    assert!(cycle.step_gains.iter().all(|&g| g > 0.0));
+    assert_cycle_is_best_response(
+        &game,
+        cycle,
+        GameAnalysisConfig::default().improvement_epsilon,
+    );
     assert_eq!(report.obstructions.len(), 1);
     let obs = &report.obstructions[0];
     assert_eq!(
@@ -193,6 +197,10 @@ fn rock_paper_scissors_is_pure_curl_with_cycle_and_obstruction() {
     assert!(report.hodge.harmonic_ratio < 1e-6);
     assert!(report.pure_nash_equilibria.is_empty());
     assert!(!report.best_response_cycles.is_empty());
+    let eps = GameAnalysisConfig::default().improvement_epsilon;
+    for cycle in &report.best_response_cycles {
+        assert_cycle_is_best_response(&game, cycle, eps);
+    }
     assert_eq!(report.obstructions.len(), 1);
     let r2 = analyze_strategy_graph(&graph, &GameAnalysisConfig::default()).expect("repeat");
     assert_eq!(report, r2);
@@ -321,7 +329,208 @@ fn three_player_cyclic_game_emits_obstruction_and_cycle_witness() {
     assert!(report.hodge.curl_ratio > 0.0);
     assert!(report.pure_nash_equilibria.is_empty());
     assert!(!report.best_response_cycles.is_empty());
+    let eps = GameAnalysisConfig::default().improvement_epsilon;
+    for cycle in &report.best_response_cycles {
+        assert_cycle_is_best_response(&game, cycle, eps);
+    }
     assert_eq!(report.obstructions.len(), 1);
+}
+
+fn scale_game(game: &NormalFormGame, factor: f64) -> NormalFormGame {
+    let payoffs = game
+        .payoffs
+        .iter()
+        .map(|row| row.iter().map(|&v| v * factor).collect())
+        .collect();
+    NormalFormGame::new(
+        game.space_id.clone(),
+        game.player_ids.clone(),
+        game.strategy_labels.clone(),
+        payoffs,
+    )
+    .expect("scaled game")
+}
+
+fn assert_cycle_is_best_response(game: &NormalFormGame, cycle: &BestResponseCycle, eps: f64) {
+    let len = cycle.profile_indices.len();
+    assert!(len >= 2);
+    assert_eq!(cycle.profile_ids.len(), len);
+    assert_eq!(cycle.deviating_players.len(), len);
+    assert_eq!(cycle.step_gains.len(), len);
+    let unique: BTreeSet<usize> = cycle.profile_indices.iter().copied().collect();
+    assert_eq!(unique.len(), len);
+    let dims = game.dimensions();
+    let profiles: Vec<Vec<usize>> = (0..game.profile_count())
+        .map(|idx| flat_to_profile(idx, &dims))
+        .collect();
+    let mut gain_sum = 0.0;
+    for k in 0..len {
+        let from_idx = cycle.profile_indices[k];
+        let to_idx = cycle.profile_indices[(k + 1) % len];
+        let p = cycle.deviating_players[k];
+        verify_single_best_response_step(
+            game,
+            &profiles[from_idx],
+            &profiles[to_idx],
+            p,
+            cycle.step_gains[k],
+            eps,
+        );
+        gain_sum += cycle.step_gains[k];
+    }
+    assert!((gain_sum - cycle.total_gain).abs() <= 1e-12 * gain_sum.max(1.0));
+}
+
+fn flat_to_profile(mut flat: usize, dims: &[usize]) -> Vec<usize> {
+    let mut out = vec![0usize; dims.len()];
+    for i in (0..dims.len()).rev() {
+        out[i] = flat % dims[i];
+        flat /= dims[i];
+    }
+    out
+}
+
+fn verify_single_best_response_step(
+    game: &NormalFormGame,
+    from: &[usize],
+    to: &[usize],
+    player: usize,
+    reported_gain: f64,
+    eps: f64,
+) {
+    assert_ne!(from[player], to[player]);
+    for i in 0..from.len() {
+        if i != player {
+            assert_eq!(from[i], to[i]);
+        }
+    }
+    let base_u = game.payoff(from).expect("from payoff")[player];
+    let next_u = game.payoff(to).expect("to payoff")[player];
+    let actual_gain = next_u - base_u;
+    assert!((actual_gain - reported_gain).abs() <= 1e-12 * actual_gain.abs().max(1.0));
+    assert!(actual_gain > eps);
+    let mut max_gain = actual_gain;
+    for s in 0..game.strategy_labels[player].len() {
+        let mut alt = from.to_vec();
+        alt[player] = s;
+        let g = game.payoff(&alt).expect("alt payoff")[player] - base_u;
+        if g > max_gain {
+            max_gain = g;
+        }
+    }
+    assert!(actual_gain + eps >= max_gain);
+}
+
+#[test]
+fn scale_invariance_holds_for_tiny_and_huge_payoffs() {
+    for scale in [1e-10, 1e10] {
+        let mp = scale_game(&matching_pennies(), scale);
+        let mp_rep = analyze_game(&mp).expect("scaled mp");
+        assert!(mp_rep.hodge_converged);
+        assert!(
+            mp_rep.potential_closeness < 1e-6,
+            "scale={scale}, got {}",
+            mp_rep.potential_closeness
+        );
+        assert!(mp_rep.hodge.curl_ratio > 0.999999);
+        assert!(mp_rep.pure_nash_equilibria.is_empty());
+        assert!(!mp_rep.best_response_cycles.is_empty());
+        assert_eq!(mp_rep.obstructions.len(), 1);
+
+        let coord = scale_game(&coordination_game(), scale);
+        let coord_rep = analyze_game(&coord).expect("scaled coord");
+        assert!(coord_rep.hodge_converged);
+        assert!(coord_rep.potential_closeness > 0.999999);
+        assert!(coord_rep.hodge.curl_ratio < 1e-6);
+        assert_eq!(coord_rep.pure_nash_equilibria, BTreeSet::from([0, 3]));
+        assert_eq!(coord_rep.potential_maxima, BTreeSet::from([0]));
+        assert_eq!(coord_rep.local_potential_maxima, BTreeSet::from([0, 3]));
+    }
+}
+
+#[test]
+fn unconverged_hodge_solve_fails_closed() {
+    let game = two_player_game(
+        "space:unconv",
+        &["A", "B"],
+        &["A", "B"],
+        vec![
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            vec![1.0, 1.0],
+        ],
+    );
+    let cfg = GameAnalysisConfig {
+        max_iterations: 1,
+        tolerance: 1e-10,
+        improvement_epsilon: 1e-12,
+    };
+    let err = analyze_game_with_config(&game, &cfg);
+    assert!(err.is_err(), "expected unconverged solve to fail closed");
+    let ok = analyze_game_with_config(
+        &game,
+        &GameAnalysisConfig {
+            max_iterations: 50,
+            ..cfg
+        },
+    )
+    .expect("converged solve");
+    assert!(ok.hodge_converged);
+    assert!(ok.potential_closeness > 0.999999);
+}
+
+#[test]
+fn strategy_graph_validation_rejects_incomplete_and_tampered_graphs() {
+    let base = build_strategy_graph(&prisoners_dilemma()).expect("pd graph");
+    let mut missing_edge = base.clone();
+    missing_edge.edges.pop();
+    assert!(analyze_strategy_graph(&missing_edge, &GameAnalysisConfig::default()).is_err());
+
+    let mut dup_pid = base.clone();
+    dup_pid.profile_ids[1] = dup_pid.profile_ids[0].clone();
+    assert!(analyze_strategy_graph(&dup_pid, &GameAnalysisConfig::default()).is_err());
+
+    let two_profiles_no_edges = StrategyGraph {
+        space_id: id("space:bad"),
+        num_players: 1,
+        profile_ids: vec![id("p:0"), id("p:1")],
+        profiles: vec![vec![0], vec![1]],
+        edges: vec![],
+        faces: vec![],
+    };
+    assert!(
+        analyze_strategy_graph(&two_profiles_no_edges, &GameAnalysisConfig::default()).is_err()
+    );
+
+    let mut bad_sign = base.clone();
+    bad_sign.faces[0].boundary_edges[0].1 = -1;
+    assert!(analyze_strategy_graph(&bad_sign, &GameAnalysisConfig::default()).is_err());
+}
+
+#[test]
+fn overflow_payoff_deltas_energies_and_allocations_fail_closed() {
+    let inf_delta = two_player_game(
+        "space:inf_delta",
+        &["A", "B"],
+        &["A", "B"],
+        vec![
+            vec![-f64::MAX, 0.0],
+            vec![0.0, 0.0],
+            vec![f64::MAX, 0.0],
+            vec![0.0, 0.0],
+        ],
+    );
+    assert!(build_strategy_graph(&inf_delta).is_err());
+
+    let huge_energy = scale_game(&matching_pennies(), 1e200);
+    assert!(analyze_game(&huge_energy).is_err());
+
+    let players: Vec<Id> = (0..63).map(|i| id(&format!("p{i}"))).collect();
+    let labels = vec![vec!["0".to_owned(), "1".to_owned()]; 63];
+    assert!(
+        NormalFormGame::from_profile_payoffs(id("space:big"), players, labels, vec![]).is_err()
+    );
 }
 
 #[test]

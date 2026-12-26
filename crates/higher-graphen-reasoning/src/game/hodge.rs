@@ -1,6 +1,7 @@
 //! Hodge decomposition, pure Nash enumeration, cycle witnesses, and obstructions.
 
 use super::model::{bad_field, build_strategy_graph, NormalFormGame, StrategyGraph};
+use super::validate::validate_strategy_graph;
 use crate::obstruction::{
     Counterexample, Obstruction, ObstructionExplanation, ObstructionType, RequiredResolution,
 };
@@ -9,7 +10,6 @@ use higher_graphen_structure::space::{hodge_decompose_1_chains, HodgeDecompositi
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-const ZERO_FLOW_ENERGY_EPS: f64 = 1e-18;
 const MAX_CYCLE_WITNESSES: usize = 16;
 
 /// Configuration parameters for game-theoretic Hodge decomposition.
@@ -34,7 +34,11 @@ impl Default for GameAnalysisConfig {
     }
 }
 
-/// Deterministic strictly improving best-response cycle witness.
+/// Deterministic strictly improving `improvement_epsilon`-best-response cycle witness.
+///
+/// Each step is a strictly improving unilateral deviation whose gain is within
+/// `improvement_epsilon` of that player's maximum available unilateral gain from
+/// the current strategy profile.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BestResponseCycle {
@@ -60,8 +64,12 @@ pub struct GameAnalysisReport {
     pub hodge: HodgeDecompositionReport,
     /// Squared L2 energy of the original payoff-difference flow (`||flow||^2`).
     pub total_flow_energy: f64,
-    /// Exactness score `||grad||^2 / ||flow||^2` (`1.0` when total flow energy is zero).
+    /// Exactness score `||grad||^2 / ||flow||^2` (`1.0` only for identically zero flow).
     pub potential_closeness: f64,
+    /// True when the normalized Hodge CG solves satisfied the scale-aware tolerance.
+    pub hodge_converged: bool,
+    /// Maximum normal-equation residual norm on the unit-normalized Hodge solves.
+    pub normalized_residual: f64,
     /// Reconstructed zero-mean scalar node potential per 0-cell profile identifier.
     pub potentials: BTreeMap<Id, f64>,
     /// Profile indices attaining the global maximum reconstructed potential.
@@ -72,7 +80,7 @@ pub struct GameAnalysisReport {
     pub pure_nash_equilibria: BTreeSet<usize>,
     /// Pure Nash equilibrium 0-cell profile identifiers.
     pub pure_nash_profile_ids: BTreeSet<Id>,
-    /// Deterministic strictly improving best-response cycle witnesses.
+    /// Deterministic strictly improving `improvement_epsilon`-best-response cycle witnesses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub best_response_cycles: Vec<BestResponseCycle>,
     /// Obstructions emitted when no pure Nash equilibrium exists.
@@ -97,29 +105,28 @@ pub fn analyze_game_with_config(
 }
 
 /// Analyzes an already-lifted [`StrategyGraph`] using the provided configuration.
+///
+/// Validates all lifted 2-complex invariants, normalizes nonzero payoff flows before
+/// invoking `hodge_decompose_1_chains`, verifies scale-aware CG convergence, and
+/// restores physical scales with finite-range checks.
 pub fn analyze_strategy_graph(
     graph: &StrategyGraph,
     config: &GameAnalysisConfig,
 ) -> Result<GameAnalysisReport> {
     validate_config(config)?;
     validate_strategy_graph(graph)?;
-    let hodge_input = graph.to_hodge_input(config.max_iterations, config.tolerance);
-    let hodge = hodge_decompose_1_chains(&hodge_input)?;
-    let total_flow_energy: f64 = hodge_input.edge_flow.iter().map(|v| v * v).sum();
-    let potential_closeness = if total_flow_energy <= ZERO_FLOW_ENERGY_EPS {
-        1.0
+    let (hodge, total_flow_energy, potential_closeness, scaled_grad, normalized_residual, max_abs) =
+        run_scaled_hodge(graph, config)?;
+    let scaled_pots = reconstruct_potentials(graph, &scaled_grad);
+    let pot_scale = if max_abs == 0.0 { 1.0 } else { max_abs };
+    let pot_eps = if max_abs == 0.0 {
+        config.improvement_epsilon
     } else {
-        (hodge.gradient_energy / total_flow_energy).clamp(0.0, 1.0)
+        (config.improvement_epsilon / max_abs).max(config.tolerance * 100.0)
     };
-    let pot_values = reconstruct_potentials(graph, &hodge.gradient_flow);
-    let potentials = graph
-        .profile_ids
-        .iter()
-        .cloned()
-        .zip(pot_values.iter().copied())
-        .collect();
-    let potential_maxima = find_global_maxima(&pot_values, config.improvement_epsilon);
-    let local_potential_maxima = find_local_maxima(graph, &pot_values, config.improvement_epsilon);
+    let potential_maxima = find_global_maxima(&scaled_pots, pot_eps);
+    let local_potential_maxima = find_local_maxima(graph, &scaled_pots, pot_eps);
+    let potentials = build_potential_map(graph, &scaled_pots, pot_scale)?;
     let directed_adj = build_improving_adj(graph, config.improvement_epsilon);
     let pure_nash_equilibria = enumerate_pure_nash(&directed_adj);
     let pure_nash_profile_ids = pure_nash_equilibria
@@ -143,6 +150,8 @@ pub fn analyze_strategy_graph(
         hodge,
         total_flow_energy,
         potential_closeness,
+        hodge_converged: true,
+        normalized_residual,
         potentials,
         potential_maxima,
         local_potential_maxima,
@@ -151,6 +160,143 @@ pub fn analyze_strategy_graph(
         best_response_cycles,
         obstructions,
     })
+}
+
+type ScaledHodgeOutput = (HodgeDecompositionReport, f64, f64, Vec<f64>, f64, f64);
+
+fn run_scaled_hodge(
+    graph: &StrategyGraph,
+    config: &GameAnalysisConfig,
+) -> Result<ScaledHodgeOutput> {
+    let mut hodge_input = graph.to_hodge_input(config.max_iterations, config.tolerance);
+    let max_abs = hodge_input
+        .edge_flow
+        .iter()
+        .map(|v| v.abs())
+        .fold(0.0_f64, f64::max);
+    if max_abs == 0.0 {
+        let hodge = hodge_decompose_1_chains(&hodge_input)?;
+        let zero_grad = hodge.gradient_flow.clone();
+        return Ok((hodge, 0.0, 1.0, zero_grad, 0.0, 0.0));
+    }
+    let scaled_flow: Vec<f64> = hodge_input.edge_flow.iter().map(|v| v / max_abs).collect();
+    hodge_input.edge_flow.clone_from(&scaled_flow);
+    let scaled_hodge = hodge_decompose_1_chains(&hodge_input)?;
+    check_hodge_convergence(graph, &scaled_flow, &scaled_hodge, config.tolerance)?;
+    let scaled_total: f64 = scaled_flow.iter().map(|v| v * v).sum();
+    let potential_closeness = (scaled_hodge.gradient_energy / scaled_total).clamp(0.0, 1.0);
+    let scaled_grad = scaled_hodge.gradient_flow.clone();
+    let norm_res = scaled_hodge.residual;
+    let (hodge, total_flow_energy) = rescale_hodge_report(scaled_hodge, scaled_total, max_abs)?;
+    Ok((
+        hodge,
+        total_flow_energy,
+        potential_closeness,
+        scaled_grad,
+        norm_res,
+        max_abs,
+    ))
+}
+
+fn check_hodge_convergence(
+    graph: &StrategyGraph,
+    scaled_flow: &[f64],
+    scaled_hodge: &HodgeDecompositionReport,
+    tolerance: f64,
+) -> Result<()> {
+    let rhs_grad = compute_b1(graph.profile_ids.len(), graph, scaled_flow);
+    let residual_after_grad: Vec<f64> = scaled_flow
+        .iter()
+        .zip(&scaled_hodge.gradient_flow)
+        .map(|(f, g)| f - g)
+        .collect();
+    let rhs_curl = compute_b2_t(graph, &residual_after_grad);
+    let rhs_scale = l2_norm(&rhs_grad).max(l2_norm(&rhs_curl)).max(1.0);
+    let hodge_tol = tolerance * rhs_scale;
+    if !scaled_hodge.residual.is_finite() || scaled_hodge.residual > hodge_tol {
+        return Err(bad_field(
+            "game.hodge.residual",
+            format!(
+                "Hodge decomposition did not converge (normalized residual {:.3e} > tol {:.3e})",
+                scaled_hodge.residual, hodge_tol
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn rescale_hodge_report(
+    mut rep: HodgeDecompositionReport,
+    scaled_total: f64,
+    max_abs: f64,
+) -> Result<(HodgeDecompositionReport, f64)> {
+    let scale_sq = max_abs * max_abs;
+    let total_energy = ensure_finite(scaled_total * scale_sq, "game.energy")?;
+    rep.gradient_energy = ensure_finite(rep.gradient_energy * scale_sq, "game.energy")?;
+    rep.curl_energy = ensure_finite(rep.curl_energy * scale_sq, "game.energy")?;
+    rep.harmonic_energy = ensure_finite(rep.harmonic_energy * scale_sq, "game.energy")?;
+    rep.residual = ensure_finite(rep.residual * max_abs, "game.hodge.residual")?;
+    rescale_vec(&mut rep.gradient_flow, max_abs, "game.hodge.gradient_flow")?;
+    rescale_vec(&mut rep.curl_flow, max_abs, "game.hodge.curl_flow")?;
+    rescale_vec(&mut rep.harmonic_flow, max_abs, "game.hodge.harmonic_flow")?;
+    for witness in &mut rep.top_curl_edges {
+        witness.curl_value =
+            ensure_finite(witness.curl_value * max_abs, "game.hodge.curl_witness")?;
+    }
+    Ok((rep, total_energy))
+}
+
+fn rescale_vec(values: &mut [f64], scale: f64, field: &str) -> Result<()> {
+    for v in values {
+        *v = ensure_finite(*v * scale, field)?;
+    }
+    Ok(())
+}
+
+fn ensure_finite(val: f64, field: &str) -> Result<f64> {
+    if val.is_finite() {
+        Ok(val)
+    } else {
+        Err(bad_field(field, "computed value overflows f64"))
+    }
+}
+
+fn build_potential_map(
+    graph: &StrategyGraph,
+    scaled_pots: &[f64],
+    scale: f64,
+) -> Result<BTreeMap<Id, f64>> {
+    let mut map = BTreeMap::new();
+    for (pid, &val) in graph.profile_ids.iter().zip(scaled_pots.iter()) {
+        map.insert(pid.clone(), ensure_finite(val * scale, "game.potentials")?);
+    }
+    Ok(map)
+}
+
+fn compute_b1(nv: usize, graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
+    let mut div = vec![0.0; nv];
+    for (edge, &f) in graph.edges.iter().zip(flow.iter()) {
+        div[edge.to_idx] += f;
+        div[edge.from_idx] -= f;
+    }
+    div
+}
+
+fn compute_b2_t(graph: &StrategyGraph, flow: &[f64]) -> Vec<f64> {
+    graph
+        .faces
+        .iter()
+        .map(|face| {
+            face.boundary_edges
+                .iter()
+                .map(|&(ei, sign)| (sign as f64) * flow[ei])
+                .sum()
+        })
+        .collect()
+}
+
+fn l2_norm(values: &[f64]) -> f64 {
+    values.iter().map(|v| v * v).sum::<f64>().sqrt()
 }
 
 fn validate_config(config: &GameAnalysisConfig) -> Result<()> {
@@ -171,30 +317,6 @@ fn validate_config(config: &GameAnalysisConfig) -> Result<()> {
             "game.config.improvement_epsilon",
             "improvement_epsilon must be finite and non-negative",
         ));
-    }
-    Ok(())
-}
-
-fn validate_strategy_graph(graph: &StrategyGraph) -> Result<()> {
-    if graph.profile_ids.is_empty() || graph.profile_ids.len() != graph.profiles.len() {
-        return Err(bad_field(
-            "game.graph.profiles",
-            "profile_ids and profiles must be non-empty and equal length",
-        ));
-    }
-    for edge in &graph.edges {
-        if !edge.payoff_delta.is_finite() {
-            return Err(bad_field(
-                "game.graph.edges",
-                format!("non-finite payoff_delta on edge {}", edge.edge_id),
-            ));
-        }
-        if edge.from_idx == edge.to_idx {
-            return Err(bad_field(
-                "game.graph.edges",
-                format!("self-loop edge {} is invalid", edge.edge_id),
-            ));
-        }
     }
     Ok(())
 }

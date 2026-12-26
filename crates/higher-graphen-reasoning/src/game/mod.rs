@@ -13,6 +13,7 @@ mod hodge;
 mod model;
 #[cfg(test)]
 mod tests;
+mod validate;
 
 pub use hodge::{
     analyze_game, analyze_game_with_config, analyze_strategy_graph, BestResponseCycle,
