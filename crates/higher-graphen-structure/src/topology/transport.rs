@@ -7,14 +7,18 @@
 //! Note: [`SinkhornTransportReport::transport_cost`] and
 //! [`SpaceWassersteinReport::distance`] return the unregularized cost
 //! `⟨P_ε*, C⟩` of the entropic coupling. This is a **biased approximation** to
-//! exact Wasserstein-1 on non-degenerate positive-distance distributions (e.g.,
-//! on a uniform 2-point space with distance `d > 0`,
-//! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), though degenerate singleton or
-//! zero-cost cases can have zero entropic bias. Exact metric axioms (identity
-//! of indiscernibles and triangle inequality) are **not** guaranteed for any
-//! `epsilon > 0`; smaller `epsilon` reduces entropic bias within `f64`
-//! precision limits, but never yields an exact metric in general. Non-finite
-//! intermediate or output values fail closed with a numeric-range error.
+//! exact Wasserstein-1 and can carry positive entropic bias for `epsilon > 0`
+//! (e.g., on a uniform 2-point space with distance `d > 0`,
+//! `⟨P_ε*, C⟩ = d / (1 + exp(d / ε)) > 0`), though cases with constant cost over
+//! all feasible couplings (such as singleton support, zero-cost transport, or
+//! uniform `{0,1} -> {2,3}` on a line with cost `2`) have zero bias for all
+//! `epsilon > 0`. Exact metric axioms (identity of indiscernibles and triangle
+//! inequality) are **not** guaranteed for any `epsilon > 0`; smaller `epsilon`
+//! reduces entropic bias within `f64` precision limits, but never yields an
+//! exact metric in general. Non-finite Sinkhorn intermediates/outputs and
+//! unrepresentable required shortest-path distances fail closed with a
+//! numeric-range error, whereas nonessential overflowing Dijkstra candidate
+//! walks (such as reverse walks on `1e308` edges) are skipped.
 //! Converting internal centered log potentials back to physical `dual_u` /
 //! `dual_v` can also lose reconstruction fidelity across extreme `f64` ranges,
 //! including tiny subnormal `epsilon` or normal `epsilon` with large cost
@@ -733,10 +737,10 @@ fn build_ground_cost_matrix(
 /// ground distances.
 ///
 /// The returned `distance` is the unregularized cost `⟨P_ε*, C⟩` of the entropic
-/// coupling. Non-degenerate positive-distance transport carries positive entropic
-/// bias for any `epsilon > 0` (though degenerate singleton or zero-cost cases can
-/// have zero bias); smaller `epsilon` reduces bias within `f64` precision limits
-/// without yielding an exact metric in general.
+/// coupling. It can carry positive entropic bias for any `epsilon > 0` (though
+/// constant-cost cases such as singleton support, zero-cost transport, or uniform
+/// `{0,1} -> {2,3}` on a line have zero bias); smaller `epsilon` reduces bias
+/// within `f64` precision limits without yielding an exact metric in general.
 pub fn space_wasserstein_distance<R: SpaceReader + ?Sized>(
     reader: &R,
     input: &SpaceWassersteinInput,

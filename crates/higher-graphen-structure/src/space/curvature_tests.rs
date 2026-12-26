@@ -602,3 +602,45 @@ fn forman_preserves_exact_cancellation_for_g3_counterexamples() {
         assert_eq!(k, 2.0, "expected exact 2.0, got {k:e}");
     }
 }
+
+#[test]
+fn forman_avoids_subnormal_intermediate_and_intra_group_cancellation() {
+    // R4-03: filled square where direct (w_e/w_f)*sqrt(w_e) hits a subnormal intermediate.
+    let sq_cells = vec![id("v0"), id("v1"), id("v2"), id("v3")];
+    let sq_edges = vec![
+        edge("e01", 0, 1),
+        edge("e12", 1, 2),
+        edge("e23", 2, 3),
+        edge("e30", 3, 0),
+    ];
+    let sq_faces = vec![OrientedFace {
+        face_id: id("sq"),
+        boundary_edges: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
+    }];
+    let subnormal_sq = FormanRicciInput::new(sq_cells, sq_edges, sq_faces).with_weights(
+        vec![2e-209, 2e-209, 2e-209, 2e-209],
+        vec![1e-100, 1e-100, 1e230, 1e-100],
+        vec![3e173],
+    );
+    let rep_sq = forman_ricci_curvature(&subnormal_sq).unwrap();
+    let k01 = rep_sq.edge_curvatures[&id("e01")];
+    let expected_sq = 4e-209 - (1e-208 / 3.0);
+    assert!(k01 > 0.0, "expected positive curvature, got {k01:e}");
+    assert!(
+        ((k01 - expected_sq) / expected_sq).abs() < 1e-12,
+        "expected {expected_sq:e}, got {k01:e}"
+    );
+
+    // R4-04: 3-vertex path a-b-c with unit edges, w_a=w_c=1, w_b=1e20 -> exact F(ab) = 1.0.
+    let path_cells = vec![id("a"), id("b"), id("c")];
+    let path_edges = vec![edge("ab", 0, 1), edge("bc", 1, 2)];
+    let path = FormanRicciInput::new(path_cells, path_edges, vec![]).with_weights(
+        vec![1.0, 1e20, 1.0],
+        vec![1.0, 1.0],
+        vec![],
+    );
+    let rep_path = forman_ricci_curvature(&path).unwrap();
+    for &k in rep_path.edge_curvatures.values() {
+        assert_eq!(k, 1.0, "expected exact 1.0, got {k:e}");
+    }
+}

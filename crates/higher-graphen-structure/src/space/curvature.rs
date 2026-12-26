@@ -426,13 +426,13 @@ impl<'a> FormanComplex<'a> {
         }
     }
 
-    fn parallel_penalties(&self, ei: usize) -> Result<(f64, f64)> {
+    fn accumulate_parallel_terms(&self, ei: usize, sum: &mut ExactSum) -> Result<()> {
         let edge = &self.edges[ei];
-        let mut shared_vertices: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut shared_vertices: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &v in &[edge.from_idx, edge.to_idx] {
             for &other in &self.vertex_edges[v] {
                 if other != ei {
-                    *shared_vertices.entry(other).or_insert(0.0) += self.v_weights[v];
+                    shared_vertices.entry(other).or_default().push(v);
                 }
             }
         }
@@ -445,44 +445,94 @@ impl<'a> FormanComplex<'a> {
             }
         }
         let w_e = self.e_weights[ei];
-        let mut vertex_penalty = 0.0f64;
-        for (&other, &v_sum) in &shared_vertices {
+        for (&other, verts) in &shared_vertices {
             if !shared_faces.contains_key(&other) {
-                let term = exact_vertex_parallel_term(v_sum, w_e, self.e_weights[other])?;
-                vertex_penalty = ensure_finite("curvature.numeric_range", vertex_penalty + term)?;
+                let w_other = self.e_weights[other];
+                for &v in verts {
+                    let term = exact_vertex_parallel_term(self.v_weights[v], w_e, w_other)?;
+                    sum.add(-term)?;
+                }
             }
         }
-        let mut face_penalty = 0.0f64;
         for (&other, face_indices) in &shared_faces {
             if !shared_vertices.contains_key(&other) {
                 let w_other = self.e_weights[other];
                 for &fi in face_indices {
                     let term = exact_face_parallel_term(w_e, w_other, self.f_weights[fi])?;
-                    face_penalty = ensure_finite("curvature.numeric_range", face_penalty + term)?;
+                    sum.add(-term)?;
                 }
             }
         }
-        Ok((vertex_penalty, face_penalty))
+        Ok(())
     }
 
     fn edge_curvature(&self, ei: usize) -> Result<f64> {
         let edge = &self.edges[ei];
         let w_e = self.e_weights[ei];
-        let mut coface_sum = 0.0f64;
+        let mut sum = ExactSum::default();
         for &fi in &self.edge_faces[ei] {
-            let term = exact_coface_term(w_e, self.f_weights[fi])?;
-            coface_sum = ensure_finite("curvature.numeric_range", coface_sum + term)?;
+            sum.add(exact_coface_term(w_e, self.f_weights[fi])?)?;
         }
-        let vertex_sum = ensure_finite(
-            "curvature.numeric_range",
-            self.v_weights[edge.from_idx] + self.v_weights[edge.to_idx],
-        )?;
-        let (vertex_penalty, face_penalty) = self.parallel_penalties(ei)?;
-        // Group canceling coface/face and vertex/vertex terms before adding across scales.
-        let coface_delta = ensure_finite("curvature.numeric_range", coface_sum - face_penalty)?;
-        let vertex_delta = ensure_finite("curvature.numeric_range", vertex_sum - vertex_penalty)?;
-        ensure_finite("curvature.numeric_range", coface_delta + vertex_delta)
+        sum.add(self.v_weights[edge.from_idx])?;
+        sum.add(self.v_weights[edge.to_idx])?;
+        self.accumulate_parallel_terms(ei, &mut sum)?;
+        sum.finish()
     }
+}
+
+/// Exact Shewchuk grow-expansion accumulator preserving cancellation across wide scales.
+#[derive(Default)]
+struct ExactSum {
+    partials: Vec<f64>,
+}
+
+impl ExactSum {
+    fn add(&mut self, mut x: f64) -> Result<()> {
+        ensure_finite("curvature.numeric_range", x)?;
+        if x == 0.0 {
+            return Ok(());
+        }
+        let mut next = Vec::with_capacity(self.partials.len() + 1);
+        for &y in &self.partials {
+            let mut y = y;
+            if x.abs() < y.abs() {
+                std::mem::swap(&mut x, &mut y);
+            }
+            let (hi, lo) = two_sum(x, y);
+            if !hi.is_finite() || !lo.is_finite() {
+                return Err(bad_field(
+                    "curvature.numeric_range",
+                    "numeric range overflow produced non-finite curvature value",
+                ));
+            }
+            if lo != 0.0 {
+                next.push(lo);
+            }
+            x = hi;
+        }
+        if x != 0.0 {
+            next.push(x);
+        }
+        self.partials = next;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<f64> {
+        let mut total = 0.0f64;
+        for p in self.partials.into_iter().rev() {
+            total = ensure_finite("curvature.numeric_range", total + p)?;
+        }
+        Ok(total)
+    }
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let b_virt = s - a;
+    let a_virt = s - b_virt;
+    let b_round = b - b_virt;
+    let a_round = a - a_virt;
+    (s, a_round + b_round)
 }
 
 fn positive_power_term(field: &str, log_value: f64) -> Result<f64> {
@@ -494,24 +544,28 @@ fn exact_coface_term(w_e: f64, w_f: f64) -> Result<f64> {
     if w_e == w_f {
         return Ok(w_e);
     }
-    let direct = (w_e / w_f) * w_e;
-    if direct.is_finite() && direct > 0.0 {
+    let ratio = w_e / w_f;
+    let direct = ratio * w_e;
+    if ratio.is_normal() && direct.is_normal() {
         return Ok(direct);
     }
     positive_power_term("curvature.numeric_range", 2.0 * w_e.ln() - w_f.ln())
 }
 
-fn exact_vertex_parallel_term(v_sum: f64, w_e: f64, w_other: f64) -> Result<f64> {
+fn exact_vertex_parallel_term(v_w: f64, w_e: f64, w_other: f64) -> Result<f64> {
     if w_e == w_other {
-        return Ok(v_sum);
+        return Ok(v_w);
     }
-    let direct = v_sum * (w_e.sqrt() / w_other.sqrt());
-    if direct.is_finite() && direct > 0.0 {
+    let se = w_e.sqrt();
+    let so = w_other.sqrt();
+    let ratio = se / so;
+    let direct = v_w * ratio;
+    if se.is_normal() && so.is_normal() && ratio.is_normal() && direct.is_normal() {
         return Ok(direct);
     }
     positive_power_term(
         "curvature.numeric_range",
-        v_sum.ln() + 0.5 * w_e.ln() - 0.5 * w_other.ln(),
+        v_w.ln() + 0.5 * w_e.ln() - 0.5 * w_other.ln(),
     )
 }
 
@@ -519,8 +573,17 @@ fn exact_face_parallel_term(w_e: f64, w_other: f64, w_f: f64) -> Result<f64> {
     if w_e == w_other {
         return exact_coface_term(w_e, w_f);
     }
-    let direct = ((w_e / w_f) * w_e.sqrt()) * w_other.sqrt();
-    if direct.is_finite() && direct > 0.0 {
+    let ratio = w_e / w_f;
+    let se = w_e.sqrt();
+    let so = w_other.sqrt();
+    let left = ratio * se;
+    let direct = left * so;
+    if ratio.is_normal()
+        && se.is_normal()
+        && so.is_normal()
+        && left.is_normal()
+        && direct.is_normal()
+    {
         return Ok(direct);
     }
     positive_power_term(
