@@ -10,6 +10,7 @@ members = [
     "crates/higher-graphen-runtime",
     "examples/architecture",
     "examples/feed",
+    "examples/skillmap",
     "tools/highergraphen-cli",
 ]
 resolver = "2"
