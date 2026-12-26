@@ -1,6 +1,7 @@
 //! Hodge decomposition, pure Nash enumeration, cycle witnesses, and obstructions.
 
-use super::exact_kronecker::{checked_component_energy, solve_exact_projection};
+use super::exact::{BigInt, BigUint};
+use super::exact_kronecker::{checked_component_energy, scale_epsilon, solve_exact_projection};
 use super::model::{bad_field, build_strategy_graph, NormalFormGame, StrategyGraph};
 use super::validate::validate_strategy_graph;
 use crate::obstruction::{
@@ -9,6 +10,7 @@ use crate::obstruction::{
 use higher_graphen_core::{Confidence, Id, Provenance, Result, Severity, SourceKind, SourceRef};
 use higher_graphen_structure::space::{hodge_decompose_1_chains, HodgeDecompositionReport};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_CYCLE_WITNESSES: usize = 16;
@@ -135,28 +137,21 @@ fn analyze_graph_inner(
     config: &GameAnalysisConfig,
 ) -> Result<GameAnalysisReport> {
     validate_strategy_graph(graph)?;
-    let (
-        hodge,
-        total_flow_energy,
-        potential_closeness,
-        potentials,
-        potential_maxima,
-        local_potential_maxima,
-        normalized_residual,
-    ) = run_exact_hodge(graph, source_game, config)?;
-    let directed_adj = build_improving_adj(graph, config.improvement_epsilon);
+    let stage = run_exact_hodge(graph, source_game, config)?;
+    let (edge_shift, eps_scaled) = scale_epsilon(stage.e_min, config.improvement_epsilon)?;
+    let directed_adj = build_improving_adj(graph, &stage.edge_nums, edge_shift, &eps_scaled);
     let pure_nash_equilibria = enumerate_pure_nash(&directed_adj);
     let pure_nash_profile_ids = pure_nash_equilibria
         .iter()
         .map(|&idx| graph.profile_ids[idx].clone())
         .collect();
-    let br_adj = build_best_response_adj(graph, config.improvement_epsilon);
+    let br_adj = build_best_response_adj(directed_adj, &eps_scaled);
     let best_response_cycles = find_best_response_cycles(graph, &br_adj);
     let obstructions = if pure_nash_equilibria.is_empty() {
         vec![build_no_nash_obstruction(
             graph,
-            &hodge,
-            potential_closeness,
+            &stage.hodge,
+            stage.potential_closeness,
             &best_response_cycles,
         )?]
     } else {
@@ -164,14 +159,14 @@ fn analyze_graph_inner(
     };
     Ok(GameAnalysisReport {
         space_id: graph.space_id.clone(),
-        hodge,
-        total_flow_energy,
-        potential_closeness,
+        hodge: stage.hodge,
+        total_flow_energy: stage.total_flow_energy,
+        potential_closeness: stage.potential_closeness,
         hodge_converged: true,
-        normalized_residual,
-        potentials,
-        potential_maxima,
-        local_potential_maxima,
+        normalized_residual: stage.normalized_residual,
+        potentials: stage.potentials,
+        potential_maxima: stage.potential_maxima,
+        local_potential_maxima: stage.local_potential_maxima,
         pure_nash_equilibria,
         pure_nash_profile_ids,
         best_response_cycles,
@@ -179,15 +174,17 @@ fn analyze_graph_inner(
     })
 }
 
-type ExactHodgeOutput = (
-    HodgeDecompositionReport,
-    f64,
-    f64,
-    BTreeMap<Id, f64>,
-    BTreeSet<usize>,
-    BTreeSet<usize>,
-    f64,
-);
+struct ExactHodgeOutput {
+    hodge: HodgeDecompositionReport,
+    total_flow_energy: f64,
+    potential_closeness: f64,
+    potentials: BTreeMap<Id, f64>,
+    potential_maxima: BTreeSet<usize>,
+    local_potential_maxima: BTreeSet<usize>,
+    normalized_residual: f64,
+    edge_nums: Vec<BigInt>,
+    e_min: i32,
+}
 
 fn run_exact_hodge(
     graph: &StrategyGraph,
@@ -198,26 +195,24 @@ fn run_exact_hodge(
     let exact = solve_exact_projection(graph, source_game, config.improvement_epsilon)?;
     if exact.max_abs_f64 == 0.0 && exact.total_energy == 0.0 {
         let hodge = hodge_decompose_1_chains(&hodge_input)?;
-        return Ok((
+        return Ok(ExactHodgeOutput {
             hodge,
-            0.0,
-            1.0,
-            exact.potentials,
-            exact.global_maxima,
-            exact.local_maxima,
-            0.0,
-        ));
+            total_flow_energy: 0.0,
+            potential_closeness: 1.0,
+            potentials: exact.potentials,
+            potential_maxima: exact.global_maxima,
+            local_potential_maxima: exact.local_maxima,
+            normalized_residual: 0.0,
+            edge_nums: exact.edge_nums,
+            e_min: exact.e_min,
+        });
     }
     let max_abs = exact.max_abs_f64;
     let residual_after_grad = exact.normalized_residual;
     let canon = canonical_edge_order(graph);
     hodge_input.edge_flow.clone_from(&residual_after_grad);
     let rem_hodge = hodge_decompose_1_chains(&hodge_input)?;
-    let rhs_grad_norm = if max_abs > 0.0 {
-        exact.gradient_energy.sqrt() / max_abs
-    } else {
-        0.0
-    };
+    let rhs_grad_norm = exact.scaled_grad_energy.sqrt();
     check_hodge_convergence(
         graph,
         rhs_grad_norm,
@@ -236,15 +231,17 @@ fn run_exact_hodge(
         rem_hodge,
         &residual_after_grad,
     )?;
-    Ok((
+    Ok(ExactHodgeOutput {
         hodge,
-        exact.total_energy,
-        exact.potential_closeness,
-        exact.potentials,
-        exact.global_maxima,
-        exact.local_maxima,
-        norm_res,
-    ))
+        total_flow_energy: exact.total_energy,
+        potential_closeness: exact.potential_closeness,
+        potentials: exact.potentials,
+        potential_maxima: exact.global_maxima,
+        local_potential_maxima: exact.local_maxima,
+        normalized_residual: norm_res,
+        edge_nums: exact.edge_nums,
+        e_min: exact.e_min,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -382,23 +379,33 @@ fn validate_config(config: &GameAnalysisConfig) -> Result<()> {
 struct DirectedStep {
     to_idx: usize,
     player_idx: usize,
+    gain_scaled: BigUint,
     gain: f64,
 }
 
-fn build_improving_adj(graph: &StrategyGraph, eps: f64) -> Vec<Vec<DirectedStep>> {
+fn build_improving_adj(
+    graph: &StrategyGraph,
+    edge_nums: &[BigInt],
+    edge_shift: usize,
+    eps_scaled: &BigUint,
+) -> Vec<Vec<DirectedStep>> {
     let mut adj = vec![Vec::new(); graph.profile_ids.len()];
-    for edge in &graph.edges {
-        if edge.payoff_delta > eps {
-            adj[edge.from_idx].push(DirectedStep {
-                to_idx: edge.to_idx,
+    for (edge, num) in graph.edges.iter().zip(edge_nums) {
+        if num.is_zero() {
+            continue;
+        }
+        let gain_scaled = num.mag.shl(edge_shift);
+        if gain_scaled.cmp_mag(eps_scaled) == Ordering::Greater {
+            let (src, dst) = if num.neg {
+                (edge.to_idx, edge.from_idx)
+            } else {
+                (edge.from_idx, edge.to_idx)
+            };
+            adj[src].push(DirectedStep {
+                to_idx: dst,
                 player_idx: edge.player_idx,
-                gain: edge.payoff_delta,
-            });
-        } else if -edge.payoff_delta > eps {
-            adj[edge.to_idx].push(DirectedStep {
-                to_idx: edge.from_idx,
-                player_idx: edge.player_idx,
-                gain: -edge.payoff_delta,
+                gain_scaled,
+                gain: edge.payoff_delta.abs(),
             });
         }
     }
@@ -416,28 +423,32 @@ fn enumerate_pure_nash(improving_adj: &[Vec<DirectedStep>]) -> BTreeSet<usize> {
         .collect()
 }
 
-fn build_best_response_adj(graph: &StrategyGraph, eps: f64) -> Vec<Vec<DirectedStep>> {
-    let improving = build_improving_adj(graph, eps);
+fn build_best_response_adj(
+    improving: Vec<Vec<DirectedStep>>,
+    eps_scaled: &BigUint,
+) -> Vec<Vec<DirectedStep>> {
     improving
         .into_iter()
-        .map(|steps| filter_best_responses(steps, eps))
+        .map(|steps| filter_best_responses(steps, eps_scaled))
         .collect()
 }
 
-fn filter_best_responses(steps: Vec<DirectedStep>, eps: f64) -> Vec<DirectedStep> {
-    let mut best_by_player: BTreeMap<usize, f64> = BTreeMap::new();
+fn filter_best_responses(steps: Vec<DirectedStep>, eps_scaled: &BigUint) -> Vec<DirectedStep> {
+    let mut best_by_player: BTreeMap<usize, BigUint> = BTreeMap::new();
     for step in &steps {
-        let entry = best_by_player.entry(step.player_idx).or_insert(step.gain);
-        if step.gain > *entry {
-            *entry = step.gain;
+        let entry = best_by_player
+            .entry(step.player_idx)
+            .or_insert_with(|| step.gain_scaled.clone());
+        if step.gain_scaled.cmp_mag(entry) == Ordering::Greater {
+            *entry = step.gain_scaled.clone();
         }
     }
     steps
         .into_iter()
         .filter(|step| {
-            best_by_player
-                .get(&step.player_idx)
-                .is_some_and(|&best| step.gain + eps >= best)
+            best_by_player.get(&step.player_idx).is_some_and(|best| {
+                step.gain_scaled.add_mag(eps_scaled).cmp_mag(best) != Ordering::Less
+            })
         })
         .collect()
 }
@@ -612,4 +623,90 @@ fn build_cycle_counterexample(
         ce = ce.with_path_cell(pid.clone());
     }
     Ok(ce)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::DeviationEdge;
+    use super::*;
+
+    fn id(value: &str) -> Id {
+        Id::new(value).expect("valid id")
+    }
+
+    fn mk_1p4(ds: &[f64]) -> StrategyGraph {
+        let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        let edges = pairs
+            .iter()
+            .zip(ds)
+            .map(|(&(f, t), &d)| DeviationEdge {
+                edge_id: id(&format!("e:{f}->{t}")),
+                from_idx: f,
+                to_idx: t,
+                player_idx: 0,
+                player_id: id("p0"),
+                payoff_delta: d,
+            })
+            .collect();
+        let profile_ids = (0..4).map(|i| id(&format!("p:{i}"))).collect();
+        let profiles = (0..4).map(|i| vec![i]).collect();
+        StrategyGraph {
+            space_id: id("space:int"),
+            num_players: 1,
+            profile_ids,
+            profiles,
+            edges,
+            faces: vec![],
+        }
+    }
+
+    fn perms_4() -> Vec<[usize; 4]> {
+        let mut out = Vec::with_capacity(24);
+        for a in 0..4 {
+            for b in (0..4).filter(|&b| b != a) {
+                for c in (0..4).filter(|&c| c != a && c != b) {
+                    out.push([a, b, c, 6 - a - b - c]);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn integrability_rejects_cycles_self_loops_and_cardinal_errors() {
+        let cfg = GameAnalysisConfig::default();
+        let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+        let check_perms = |base: [f64; 6], needle: &str| {
+            for perm in perms_4() {
+                let mut ds = [0.0; 6];
+                for (idx, &(a, b)) in pairs.iter().enumerate() {
+                    let (ra, rb, d) = (perm[a], perm[b], base[idx]);
+                    let (f, t, v) = if ra < rb { (ra, rb, d) } else { (rb, ra, -d) };
+                    ds[pairs.iter().position(|&p| p == (f, t)).unwrap()] = v;
+                }
+                let e = format!(
+                    "{}",
+                    analyze_strategy_graph(&mk_1p4(&ds), &cfg).unwrap_err()
+                );
+                assert!(e.contains(needle), "{needle}: {e}");
+            }
+        };
+        let cyc = "non-integrable unilateral preference cycle";
+        for mag in [1e10, 1e14, 1e15] {
+            check_perms([mag, mag, mag, 1.0, -1.0, 1.0], cyc);
+        }
+        check_perms(
+            [1e15, 1e15, 1e15, 1.0, 1.0, 1.0],
+            "non-integrable unilateral payoff deltas",
+        );
+        let se = format!(
+            "{}",
+            analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 0.0, 2.0, 2.0]), &cfg).unwrap_err()
+        );
+        let pe = format!(
+            "{}",
+            analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 1.5, 2.0, 1.0]), &cfg).unwrap_err()
+        );
+        assert!(se.contains(cyc) && pe.contains("non-integrable unilateral payoff deltas"));
+    }
 }

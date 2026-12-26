@@ -349,7 +349,7 @@ pub(crate) fn rational_to_f64_checked(
 fn round_rational_to_f64(neg: bool, num: &BigUint, den: &BigUint, exp2: i32) -> f64 {
     let est_exp = num.bit_len() as i32 - den.bit_len() as i32 + exp2;
     if est_exp < -1077 {
-        return 0.0;
+        return if neg { -0.0 } else { 0.0 };
     }
     let mut e = est_exp;
     let (mut q, mut rem) = scaled_div_rem(num, den, 53 - (e - exp2));
@@ -397,7 +397,7 @@ fn pack_rounded_f64(
         sig += 1;
     }
     if sig == 0 {
-        return 0.0;
+        return if neg { -0.0 } else { 0.0 };
     }
     let sign = if neg { 1u64 << 63 } else { 0 };
     if msb_exp < -1022 {
@@ -525,6 +525,125 @@ mod tests {
             mag: BigUint::from_u64(1u64 << 53),
         };
         assert!(rational_to_f64_checked(&over, &BigUint::one(), 971, "game.energy").is_err());
+    }
+
+    #[test]
+    fn r11_01_source_game_exact_nash_and_cycles() {
+        use super::super::hodge::{analyze_game, analyze_game_with_config, GameAnalysisConfig};
+        use super::super::model::NormalFormGame;
+        use higher_graphen_core::Id;
+        use std::collections::BTreeSet;
+        let id = |s: &str| Id::new(s).expect("id");
+        let lb = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        let g_a = NormalFormGame::new(
+            id("s:r11a"),
+            vec![id("p0")],
+            vec![lb(2)],
+            vec![vec![-(2.0_f64.powi(-54))], vec![1.0]],
+        )
+        .expect("g_a");
+        let cfg_a = GameAnalysisConfig {
+            improvement_epsilon: 1.0,
+            ..GameAnalysisConfig::default()
+        };
+        let r_a = analyze_game_with_config(&g_a, &cfg_a).expect("r_a");
+        assert_eq!(r_a.potential_maxima, BTreeSet::from([1]));
+        assert_eq!(r_a.local_potential_maxima, BTreeSet::from([1]));
+        assert_eq!(r_a.pure_nash_equilibria, BTreeSet::from([1]));
+
+        let (eps, delta) = (1e-12_f64, 2.0_f64.powi(-95));
+        let g_b = NormalFormGame::new(
+            id("s:r11b"),
+            vec![id("p0"), id("p1")],
+            vec![lb(2), lb(2)],
+            vec![
+                vec![eps, -delta],
+                vec![-delta, eps],
+                vec![-delta, eps],
+                vec![eps, -delta],
+            ],
+        )
+        .expect("g_b");
+        let r_b = analyze_game(&g_b).expect("r_b");
+        assert!(r_b.pure_nash_equilibria.is_empty());
+        assert!(!r_b.best_response_cycles.is_empty());
+        assert!(!r_b.obstructions.is_empty());
+    }
+
+    #[test]
+    fn r11_02_scaled_grad_norm_and_r11_03_signed_zero() {
+        use super::super::exact_kronecker::solve_exact_projection;
+        use super::super::hodge::{analyze_game, GameAnalysisConfig};
+        use super::super::model::{build_strategy_graph, NormalFormGame};
+        use higher_graphen_core::Id;
+        let id = |s: &str| Id::new(s).expect("id");
+        let lb = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        let eta = f64::from_bits(1);
+        let mk_cube = |scale: f64| {
+            let payoffs = (0..8)
+                .map(|i| vec![0.0, 0.0, if (i & 1) == 1 { scale } else { 0.0 }])
+                .collect();
+            NormalFormGame::new(
+                id("s:r11c"),
+                vec![id("p0"), id("p1"), id("p2")],
+                vec![lb(2); 3],
+                payoffs,
+            )
+            .expect("cube")
+        };
+        let (g_eta, g_one) = (mk_cube(eta), mk_cube(1.0));
+        let gr_eta = build_strategy_graph(&g_eta).expect("gr_eta");
+        let p_eta = solve_exact_projection(
+            &gr_eta,
+            Some(&g_eta),
+            GameAnalysisConfig::default().improvement_epsilon,
+        )
+        .expect("p_eta");
+        assert_eq!(p_eta.gradient_energy, 0.0);
+        assert_eq!(p_eta.scaled_grad_energy, 4.0);
+        assert_eq!(p_eta.scaled_grad_energy.sqrt(), 2.0);
+        let (r_eta, r_one) = (
+            analyze_game(&g_eta).expect("re"),
+            analyze_game(&g_one).expect("ro"),
+        );
+        assert_eq!(
+            r_eta.normalized_residual.to_bits(),
+            r_one.normalized_residual.to_bits()
+        );
+
+        let neg_one = BigInt {
+            neg: true,
+            mag: BigUint::one(),
+        };
+        assert_eq!(
+            rational_to_f64_checked(&neg_one, &BigUint::one(), -1075, "t")
+                .expect("ok")
+                .to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            rational_to_f64_checked(&neg_one, &BigUint::one(), -1078, "t")
+                .expect("ok")
+                .to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            rational_to_f64_checked(&BigInt::zero(), &BigUint::one(), -1075, "t")
+                .expect("ok")
+                .to_bits(),
+            0.0_f64.to_bits()
+        );
+        let g_z = NormalFormGame::new(
+            id("s:r11z"),
+            vec![id("p0")],
+            vec![lb(2)],
+            vec![vec![0.0], vec![eta]],
+        )
+        .expect("g_z");
+        assert_eq!(
+            analyze_game(&g_z).expect("rz").potentials[&id("profile:0")].to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 
     #[test]

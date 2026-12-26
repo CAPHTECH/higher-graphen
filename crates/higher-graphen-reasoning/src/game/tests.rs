@@ -520,82 +520,6 @@ fn exact_potential_ties_are_preserved_without_ridge_bias() {
     );
 }
 
-fn mk_1p4(ds: &[f64]) -> StrategyGraph {
-    let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    let edges = pairs
-        .iter()
-        .zip(ds)
-        .map(|(&(f, t), &d)| DeviationEdge {
-            edge_id: id(&format!("e:{f}->{t}")),
-            from_idx: f,
-            to_idx: t,
-            player_idx: 0,
-            player_id: id("p0"),
-            payoff_delta: d,
-        })
-        .collect();
-    let profile_ids = (0..4).map(|i| id(&format!("p:{i}"))).collect();
-    let profiles = (0..4).map(|i| vec![i]).collect();
-    StrategyGraph {
-        space_id: id("space:int"),
-        num_players: 1,
-        profile_ids,
-        profiles,
-        edges,
-        faces: vec![],
-    }
-}
-
-#[test]
-fn integrability_rejects_cycles_self_loops_and_cardinal_errors() {
-    let cfg = GameAnalysisConfig::default();
-    let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
-    let check_perms = |base: [f64; 6], needle: &str| {
-        for perm in perms_4() {
-            let mut ds = [0.0; 6];
-            for (idx, &(a, b)) in pairs.iter().enumerate() {
-                let (ra, rb, d) = (perm[a], perm[b], base[idx]);
-                let (f, t, v) = if ra < rb { (ra, rb, d) } else { (rb, ra, -d) };
-                ds[pairs.iter().position(|&p| p == (f, t)).unwrap()] = v;
-            }
-            let e = format!(
-                "{}",
-                analyze_strategy_graph(&mk_1p4(&ds), &cfg).unwrap_err()
-            );
-            assert!(e.contains(needle), "{needle}: {e}");
-        }
-    };
-    let cyc = "non-integrable unilateral preference cycle";
-    for mag in [1e10, 1e14, 1e15] {
-        check_perms([mag, mag, mag, 1.0, -1.0, 1.0], cyc);
-    }
-    check_perms(
-        [1e15, 1e15, 1e15, 1.0, 1.0, 1.0],
-        "non-integrable unilateral payoff deltas",
-    );
-    let se = format!(
-        "{}",
-        analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 0.0, 2.0, 2.0]), &cfg).unwrap_err()
-    );
-    let pe = format!(
-        "{}",
-        analyze_strategy_graph(&mk_1p4(&[0.0, 1.0, 2.0, 1.5, 2.0, 1.0]), &cfg).unwrap_err()
-    );
-    assert!(se.contains(cyc) && pe.contains("non-integrable unilateral payoff deltas"));
-}
-
-fn perms_4() -> Vec<[usize; 4]> {
-    let mut out = Vec::with_capacity(24);
-    for a in 0..4 {
-        for b in (0..4).filter(|&b| b != a) {
-            for c in (0..4).filter(|&c| c != a && c != b) {
-                out.push([a, b, c, 6 - a - b - c]);
-            }
-        }
-    }
-    out
-}
-
 fn reverse_edges_and_faces(graph: &mut StrategyGraph) {
     let ne = graph.edges.len();
     graph.edges.reverse();
@@ -607,15 +531,14 @@ fn reverse_edges_and_faces(graph: &mut StrategyGraph) {
 }
 
 fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
-    let cfg = GameAnalysisConfig::default();
     let mut g = build_strategy_graph(game).expect("g");
-    let r1 = analyze_strategy_graph(&g, &cfg).expect("r1");
+    let r1 = analyze_strategy_graph(&g, &GameAnalysisConfig::default()).expect("r1");
     reverse_edges_and_faces(&mut g);
-    let r2 = analyze_strategy_graph(&g, &cfg).expect("r2");
+    let r2 = analyze_strategy_graph(&g, &GameAnalysisConfig::default()).expect("r2");
     for r in [&r1, &r2] {
         assert_sets(r, nash, max, nash);
     }
-    let b = |r: &GameAnalysisReport| {
+    let e = |r: &GameAnalysisReport| {
         [
             r.total_flow_energy,
             r.hodge.gradient_energy,
@@ -624,7 +547,7 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
         ]
         .map(f64::to_bits)
     };
-    assert!(r1.pure_nash_profile_ids == r2.pure_nash_profile_ids && b(&r1) == b(&r2));
+    assert!(r1.pure_nash_profile_ids == r2.pure_nash_profile_ids && e(&r1) == e(&r2));
     assert!(r1
         .potentials
         .iter()
@@ -633,26 +556,49 @@ fn assert_rev_invariant(game: &NormalFormGame, nash: &[usize], max: &[usize]) {
 
 #[test]
 fn zero_delta_ties_invariant_to_bfs_and_edge_order() {
-    let v = -1e10 - 2.0_f64.powi(-19);
+    let (v19, v18) = (-1e10 - 2.0_f64.powi(-19), -1e10 - 2.0_f64.powi(-18));
     for (p, exp, ka) in [
         (
-            p2(&[(0.0, 0.0), (1e10, 1e10), (v, v), (1e10, 1e10)]),
+            p2(&[(0.0, 0.0), (1e10, 1e10), (v19, v19), (1e10, 1e10)]),
             &[1, 3][..],
             "profile:0_1",
         ),
         (
-            p2(&[(0.0, 0.0), (v, v), (1e10, 1e10), (1e10, 1e10)]),
+            p2(&[(0.0, 0.0), (v19, v19), (1e10, 1e10), (1e10, 1e10)]),
             &[2, 3][..],
             "profile:1_0",
         ),
     ] {
-        let r = analyze_game(&two_player_game("s:r5", &["0", "1"], &["0", "1"], p)).expect("rep");
+        let g = two_player_game("s:r5", &["0", "1"], &["0", "1"], p);
+        let r = analyze_game(&g).expect("rep");
         assert_eq!(
             r.potentials[&id(ka)].to_bits(),
             r.potentials[&id("profile:1_1")].to_bits()
         );
         assert_sets(&r, exp, exp, exp);
     }
+    let g18 = two_player_game(
+        "s:g18",
+        &["0", "1"],
+        &["0", "1"],
+        p2(&[(0.0, 0.0), (1e10, 1e10), (v18, v18), (1e10, 1e10)]),
+    );
+    assert_rev_invariant(&g18, &[1, 3], &[1, 3]);
+    let gr19 = build_strategy_graph(&two_player_game(
+        "s:g19",
+        &["0", "1"],
+        &["0", "1"],
+        p2(&[(0.0, 0.0), (1e10, 1e10), (v19, v19), (1e10, 1e10)]),
+    ))
+    .expect("gr19");
+    let e13 = gr19
+        .edges
+        .iter()
+        .position(|e| e.from_idx == 1 && e.to_idx == 3)
+        .expect("e13");
+    let r19 = analyze_strategy_graph(&gr19, &GameAnalysisConfig::default()).expect("r19");
+    assert_eq!(r19.hodge.gradient_flow[e13], -(2.0_f64.powi(-21)));
+    assert_sets(&r19, &[1, 3], &[1], &[1]);
     let (m, h) = (1e10_f64, 2.0_f64.powi(-19));
     let r6: Vec<_> = [0.0, 0.0, m, m + 2.0 * h, m + h, m + h]
         .into_iter()

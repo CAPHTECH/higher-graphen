@@ -15,9 +15,12 @@ pub(crate) const MAX_ANOVA_ENTRIES: usize = 65_536;
 pub(crate) struct ExactProjection {
     pub(crate) total_energy: f64,
     pub(crate) gradient_energy: f64,
+    pub(crate) scaled_grad_energy: f64,
     pub(crate) potential_closeness: f64,
     pub(crate) max_abs_f64: f64,
     pub(crate) scaled_total: f64,
+    pub(crate) edge_nums: Vec<BigInt>,
+    pub(crate) e_min: i32,
     pub(crate) potentials: BTreeMap<Id, f64>,
     pub(crate) global_maxima: BTreeSet<usize>,
     pub(crate) local_maxima: BTreeSet<usize>,
@@ -66,7 +69,7 @@ pub(crate) fn solve_exact_projection(
     let denom = compute_total_denom(&active_dims, &lcm)?;
     finish_exact_projection(
         graph,
-        &edge_nums,
+        edge_nums,
         &phi_num,
         &denom,
         &max_edge_mag,
@@ -85,9 +88,12 @@ fn zero_flow_projection(graph: &StrategyGraph, nv: usize) -> Result<ExactProject
     Ok(ExactProjection {
         total_energy: 0.0,
         gradient_energy: 0.0,
+        scaled_grad_energy: 0.0,
         potential_closeness: 1.0,
         max_abs_f64: 0.0,
         scaled_total: 0.0,
+        edge_nums: vec![BigInt::zero(); graph.edges.len()],
+        e_min: 0,
         potentials,
         global_maxima: all.clone(),
         local_maxima: all,
@@ -96,76 +102,63 @@ fn zero_flow_projection(graph: &StrategyGraph, nv: usize) -> Result<ExactProject
     })
 }
 
+fn pos_rat_f64(mag: &BigUint, den: &BigUint, exp2: i32, field: &str) -> Result<f64> {
+    rational_to_f64_checked(
+        &BigInt {
+            neg: false,
+            mag: mag.clone(),
+        },
+        den,
+        exp2,
+        field,
+    )
+}
+
 fn finish_exact_projection(
     graph: &StrategyGraph,
-    edge_nums: &[BigInt],
+    edge_nums: Vec<BigInt>,
     phi_num: &[BigInt],
     denom: &BigUint,
     max_edge_mag: &BigUint,
     e_min: i32,
     improvement_epsilon: f64,
 ) -> Result<ExactProjection> {
-    let (total_num, total_exp) = exact_total_energy(edge_nums, e_min);
-    let total_energy = rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: total_num.clone(),
-        },
-        &BigUint::one(),
-        total_exp,
-        "game.energy",
-    )?;
-    let max_abs_f64 = rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: max_edge_mag.clone(),
-        },
-        &BigUint::one(),
-        e_min,
-        "game.energy",
-    )?;
+    let one = BigUint::one();
+    let (total_num, total_exp) = exact_total_energy(&edge_nums, e_min);
+    let total_energy = pos_rat_f64(&total_num, &one, total_exp, "game.energy")?;
+    let max_abs_f64 = pos_rat_f64(max_edge_mag, &one, e_min, "game.energy")?;
     let max_sq = max_edge_mag.mul_mag(max_edge_mag);
-    let scaled_total = rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: total_num.clone(),
-        },
-        &max_sq,
+    let scaled_total = pos_rat_f64(&total_num, &max_sq, 0, "game.energy")?;
+    let (grad_nums, grad_energy_num) = compute_exact_gradients(graph, phi_num);
+    let grad_denom_sq = denom.mul_mag(denom);
+    let gradient_energy = pos_rat_f64(&grad_energy_num, &grad_denom_sq, 2 * e_min, "game.energy")?;
+    let scaled_grad_energy = pos_rat_f64(
+        &grad_energy_num,
+        &grad_denom_sq.mul_mag(&max_sq),
         0,
         "game.energy",
     )?;
-    let (grad_nums, grad_energy_num) = compute_exact_gradients(graph, phi_num);
-    let grad_denom_sq = denom.mul_mag(denom);
-    let gradient_energy = rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: grad_energy_num.clone(),
-        },
-        &grad_denom_sq,
-        2 * e_min,
-        "game.energy",
-    )?;
-    let potential_closeness = rational_to_f64_checked(
-        &BigInt {
-            neg: false,
-            mag: grad_energy_num,
-        },
+    let potential_closeness = pos_rat_f64(
+        &grad_energy_num,
         &total_num.mul_mag(&grad_denom_sq),
         0,
         "game.potential_closeness",
     )?
     .clamp(0.0, 1.0);
     let (physical_grad, normalized_residual) =
-        build_grad_and_residual(edge_nums, &grad_nums, denom, max_edge_mag, e_min)?;
+        build_grad_and_residual(&edge_nums, &grad_nums, denom, max_edge_mag, e_min)?;
     let potentials = build_potentials(graph, phi_num, denom, e_min)?;
     let (global_maxima, local_maxima) =
         classify_maxima_exact(graph, phi_num, denom, e_min, improvement_epsilon)?;
     Ok(ExactProjection {
         total_energy,
         gradient_energy,
+        scaled_grad_energy,
         potential_closeness,
         max_abs_f64,
         scaled_total,
+        edge_nums,
+        e_min,
         potentials,
         global_maxima,
         local_maxima,
@@ -468,6 +461,21 @@ fn build_potentials(
         .collect()
 }
 
+/// Aligns a finite non-negative `eps` with integer numerators scaled at `2^e_min`.
+/// Returns `(edge_shift, eps_scaled)` so `edge_mag << edge_shift` compares directly to `eps_scaled`.
+pub(crate) fn scale_epsilon(e_min: i32, eps: f64) -> Result<(usize, BigUint)> {
+    let (m_eps, e_eps) =
+        decode_f64_exact(eps).ok_or_else(|| bad_field("game.config.improvement_epsilon", "NaN"))?;
+    if m_eps.is_zero() {
+        return Ok((0, BigUint::zero()));
+    }
+    let e_common = e_min.min(e_eps);
+    Ok((
+        (e_min - e_common) as usize,
+        m_eps.shl((e_eps - e_common) as usize).mag,
+    ))
+}
+
 fn classify_maxima_exact(
     graph: &StrategyGraph,
     phi_num: &[BigInt],
@@ -475,14 +483,10 @@ fn classify_maxima_exact(
     e_min: i32,
     eps: f64,
 ) -> Result<(BTreeSet<usize>, BTreeSet<usize>)> {
-    let (m_eps, e_eps) =
-        decode_f64_exact(eps).ok_or_else(|| bad_field("game.config.improvement_epsilon", "NaN"))?;
-    let e_common = e_min.min(e_eps);
-    let rhs = m_eps.shl((e_eps - e_common) as usize).mag.mul_mag(denom);
-    let lhs_shift = (e_min - e_common) as usize;
+    let (lhs_shift, eps_mag) = scale_epsilon(e_min, eps)?;
     let eps_scaled = BigInt {
         neg: false,
-        mag: rhs,
+        mag: eps_mag.mul_mag(denom),
     };
     let global = global_maxima_big(phi_num, lhs_shift, &eps_scaled);
     let local = local_maxima_big(graph, phi_num, lhs_shift, &eps_scaled);
