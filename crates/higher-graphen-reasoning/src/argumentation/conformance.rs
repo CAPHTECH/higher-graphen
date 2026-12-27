@@ -407,7 +407,12 @@ fn exception_chain_branch() -> DefeasibleTheoryBranch {
     }
 }
 
-fn ambiguous_pair_branch(pos_id: &str, pos_ant: &str, neg_id: &str, neg_ant: &str) -> DefeasibleTheoryBranch {
+fn ambiguous_pair_branch(
+    pos_id: &str,
+    pos_ant: &str,
+    neg_id: &str,
+    neg_ant: &str,
+) -> DefeasibleTheoryBranch {
     DefeasibleTheoryBranch {
         rules: vec![
             pos_rule(pos_id, pos_ant, "refund"),
@@ -511,7 +516,10 @@ fn divergent_comparison_fixture() -> DefeasibleComparisonInput {
 /// `obs/defeasible/compare/{idx}` numbering, polarity severity, and unreviewed provenance.
 pub fn contract_defeasible_compare_divergence<C: DefeasibleComparator>(cmp: &C) {
     let rep = cmp
-        .compare(&divergent_comparison_fixture(), &ArgumentationOptions::default())
+        .compare(
+            &divergent_comparison_fixture(),
+            &ArgumentationOptions::default(),
+        )
         .expect("valid divergent comparison");
     let expected = vec![
         DivergentAtom {
@@ -531,10 +539,19 @@ pub fn contract_defeasible_compare_divergence<C: DefeasibleComparator>(cmp: &C) 
         },
     ];
     assert_eq!(rep.divergent_atoms, expected);
-    assert_eq!(rep.left_atom_tags.get(&id("alpha")), Some(&ProofTag::DefeasiblyProvable));
+    assert_eq!(
+        rep.left_atom_tags.get(&id("alpha")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
     assert_eq!(rep.right_atom_tags.get(&id("alpha")), None);
-    assert_eq!(rep.left_atom_tags.get(&id("refund")), Some(&ProofTag::DefeasiblyRefuted));
-    assert_eq!(rep.right_atom_tags.get(&id("refund")), Some(&ProofTag::DefeasiblyProvable));
+    assert_eq!(
+        rep.left_atom_tags.get(&id("refund")),
+        Some(&ProofTag::DefeasiblyRefuted)
+    );
+    assert_eq!(
+        rep.right_atom_tags.get(&id("refund")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
     assert_eq!(rep.obstructions.len(), 3);
     assert_eq!(rep.obstructions[0].id, id("obs/defeasible/compare/0"));
     assert_eq!(rep.obstructions[0].severity, Severity::Medium);
@@ -566,8 +583,18 @@ pub fn contract_defeasible_compare_validation<C: DefeasibleComparator>(cmp: &C) 
     let invalid_cases = [
         DefeasibleTheoryBranch {
             rules: vec![
-                def_rule("r_dup", RuleStrength::Defeasible, vec![], Literal::pos(id("a"))),
-                def_rule("r_dup", RuleStrength::Defeasible, vec![], Literal::pos(id("b"))),
+                def_rule(
+                    "r_dup",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("a")),
+                ),
+                def_rule(
+                    "r_dup",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("b")),
+                ),
             ],
             superiorities: vec![],
         },
@@ -582,8 +609,18 @@ pub fn contract_defeasible_compare_validation<C: DefeasibleComparator>(cmp: &C) 
         },
         DefeasibleTheoryBranch {
             rules: vec![
-                def_rule("r1", RuleStrength::Defeasible, vec![], Literal::pos(id("a"))),
-                def_rule("r2", RuleStrength::Defeasible, vec![], Literal::neg(id("a"))),
+                def_rule(
+                    "r1",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("a")),
+                ),
+                def_rule(
+                    "r2",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::neg(id("a")),
+                ),
             ],
             superiorities: vec![sup("r1", "r2"), sup("r2", "r1")],
         },
