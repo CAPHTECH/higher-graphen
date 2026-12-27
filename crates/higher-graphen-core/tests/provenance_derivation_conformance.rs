@@ -79,8 +79,7 @@ fn provenance_serde_from_str_rejects_accepted_ai_with_missing_reviewer_id() {
 // Oracle (Issue #41): Deserializing accepted AI provenance with null reviewer_id must fail.
 #[test]
 fn provenance_serde_from_str_rejects_accepted_ai_with_null_reviewer_id() {
-    let raw =
-        r#"{"source":{"kind":"ai"},"confidence":0.9,"review_status":"accepted","reviewer_id":null}"#;
+    let raw = r#"{"source":{"kind":"ai"},"confidence":0.9,"review_status":"accepted","reviewer_id":null}"#;
     let err = serde_json::from_str::<Provenance>(raw)
         .expect_err("null reviewer_id must fail deserialization");
     let message = err.to_string();
@@ -91,8 +90,7 @@ fn provenance_serde_from_str_rejects_accepted_ai_with_null_reviewer_id() {
 // Oracle (Issue #41): Deserializing accepted AI provenance with whitespace-only reviewer_id must fail.
 #[test]
 fn provenance_serde_from_str_rejects_accepted_ai_with_whitespace_reviewer_id() {
-    let raw =
-        r#"{"source":{"kind":"ai"},"confidence":0.9,"review_status":"accepted","reviewer_id":"   "}"#;
+    let raw = r#"{"source":{"kind":"ai"},"confidence":0.9,"review_status":"accepted","reviewer_id":"   "}"#;
     let err = serde_json::from_str::<Provenance>(raw)
         .expect_err("whitespace-only reviewer_id must fail deserialization");
     let message = err.to_string();
@@ -226,7 +224,10 @@ fn derivation_validate_acceptance_accepts_none_or_accepted_floor() {
     d_none.validate_acceptance().expect("floor None accepted");
 
     let d_accepted = d_none.with_premise_review_floor(ReviewStatus::Accepted);
-    assert_eq!(d_accepted.premise_review_floor, Some(ReviewStatus::Accepted));
+    assert_eq!(
+        d_accepted.premise_review_floor,
+        Some(ReviewStatus::Accepted)
+    );
     d_accepted
         .validate_acceptance()
         .expect("floor Accepted accepted");
@@ -460,5 +461,8 @@ fn derivation_json_backward_compatibility_for_premise_review_floor() {
     assert_eq!(encoded_floor["premise_review_floor"], json!("accepted"));
     let decoded_floor: Derivation =
         serde_json::from_value(encoded_floor).expect("deserialize derivation with floor");
-    assert_eq!(decoded_floor.premise_review_floor, Some(ReviewStatus::Accepted));
+    assert_eq!(
+        decoded_floor.premise_review_floor,
+        Some(ReviewStatus::Accepted)
+    );
 }

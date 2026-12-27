@@ -28,11 +28,11 @@ pub use extension::{
     Derivation, DerivationFailureMode, Description, EquivalenceClaim, EquivalenceCriterion,
     EquivalenceKind, EquivalenceScope, InferenceRule, LifecycleStatus, ObjectRef, OrderType,
     PayloadRef, Policy, PolicyApplicability, PolicyKind, PolicyRule, PolicyStatus,
-    PremiseStatusLookup, QuotientEffect,
-    Reachability, RequiredReview, ReviewRequirement, Scenario, ScenarioChanges, ScenarioKind,
-    ScenarioStatus, SchemaCompatibility, SchemaMapping, SchemaMappingKind, SchemaMorphism,
-    SchemaVerification, Tradeoff, ValidityInterval, Valuation, ValuationCriterion, ValuationValue,
-    VerificationStatus, Verifier, VerifierKind, Witness, WitnessStatus, WitnessType,
+    PremiseStatusLookup, QuotientEffect, Reachability, RequiredReview, ReviewRequirement, Scenario,
+    ScenarioChanges, ScenarioKind, ScenarioStatus, SchemaCompatibility, SchemaMapping,
+    SchemaMappingKind, SchemaMorphism, SchemaVerification, Tradeoff, ValidityInterval, Valuation,
+    ValuationCriterion, ValuationValue, VerificationStatus, Verifier, VerifierKind, Witness,
+    WitnessStatus, WitnessType,
 };
 pub use id::Id;
 pub use provenance::Provenance;
