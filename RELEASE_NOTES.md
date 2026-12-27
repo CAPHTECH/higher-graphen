@@ -1,5 +1,56 @@
 # Release Notes
 
+## v0.20.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.20.0`. Zero new external dependencies.
+
+Highlights:
+
+- **All 30 mathematical & formal-verification primitives via AI-ready JSON CLI
+  (PR #37–#39, #49; issues #27–#32, #43)**:
+  - Added `highergraphen catalog`, `highergraphen schema <primitive>` (with
+    mode-keyed `input_schema`, `output_schema`, and runnable `example_input`),
+    and `highergraphen primitive <name> [--compact]` across all 5 categories
+    (`nl_logic`, `geometry_topology`, `algebra_incremental`,
+    `verification_graphs`, `evidence_opt`).
+  - Unified deduplicated envelope (`highergraphen.primitive.envelope.v1`) and
+    self-repairable JSON errors (`highergraphen.primitive.error.v1` with
+    `field_path`, `hint`, and `schema_command`).
+  - Added `argumentation` `mode=compare` (`DefeasibleComparator` /
+    `compare_defeasible_theories`) for dual-theory comparison over shared facts.
+- **Token-budgeted `AiAgent` projection (PR #40; issue #33)**:
+  - Added `higher-graphen-projection::ai_agent` (`AiAgentActionProjection`,
+    `highergraphen.ai_agent.projection.v1`) exposed via `--audience ai_agent
+    [--max-tokens <n>] [--max-items <n>]` with severity-ordered witnesses,
+    non-silent loss accounting, and strict rejection of pre-accepted candidates.
+- **SQLite-backed stateful reasoning sessions (PR #44, #50; issue #34)**:
+  - Added `higher-graphen-store-sqlite::session`,
+    `higher-graphen-runtime::SessionManager`, and
+    `highergraphen session --db <path> --session <id>` supporting `create`,
+    `assert`, `branch`, `verify` (including `verify_with_policy` for
+    `supersedes_lower_entrenchment`), `ask_voi`, `revise`, `review`, `diff`,
+    `rollback`, and `export`.
+- **Pure-Rust stdio MCP server (PR #45; issue #35)**:
+  - Added `highergraphen mcp` (JSON-RPC 2.0, protocol `2024-11-05`) with zero
+    external runtime dependencies, exposing 34 tools (`hg_catalog`, `hg_schema`,
+    `hg_session`, `hg_workflow`, 30× `hg_<primitive>`) and 31 resources
+    (`highergraphen://catalog`, 30× `highergraphen://schemas/<name>`).
+- **Core trust-boundary & reasoning hardening (PR #47, #48, #50, #51; issues #41–#42)**:
+  - `Provenance` rejects `SourceKind::Ai` + `ReviewStatus::Accepted` with
+    missing or blank `reviewer_id`.
+  - `Derivation` adds `PremiseStatusLookup` (`validate_acceptance_with`,
+    `compute_premise_review_floor`), `premise_review_floor`, explicit non-empty
+    premises validation, and mixed self-circularity rejection.
+  - `deontic::check` adds configurable
+    `DeonticContext.supersedes_lower_entrenchment` (default `true`) and
+    per-loser `superseded_reasons`.
+- **Agent Skill, CLI docs, skill bundle & GitHub Pages (PR #26, #46, #51; issue #36)**:
+  - Refreshed `skills/highergraphen/SKILL.md`, `docs/cli/highergraphen.md`,
+    `integrations/cli-skill-bundle/`, and GitHub Pages (`site/`).
+
 ## v0.19.0
 
 Release scope:
