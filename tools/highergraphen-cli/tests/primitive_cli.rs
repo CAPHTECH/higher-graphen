@@ -67,17 +67,17 @@ fn catalog_lists_all_six_pilot_primitives_and_schema_id() {
         .iter()
         .map(|p| p["name"].as_str().expect("name"))
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            "sat",
-            "argumentation",
-            "ontology",
-            "deontic",
-            "constraint",
-            "voi"
-        ]
-    );
+    assert_eq!(names.len(), 19);
+    for core in [
+        "sat",
+        "argumentation",
+        "ontology",
+        "deontic",
+        "constraint",
+        "voi",
+    ] {
+        assert!(names.contains(&core), "missing core primitive {core}");
+    }
 }
 
 #[test]

@@ -4,9 +4,15 @@
 //! with a unified, deduplicated response envelope, optional `--compact` mode,
 //! and self-repairable JSON error diagnostics.
 
+mod alg;
 mod constraint_voi;
+mod geo;
+mod geo_spectral;
 mod logic;
 mod schemas;
+mod schemas_alg;
+mod schemas_geo;
+mod space_input;
 
 use crate::{cli_error::CliError, command::Command};
 use serde::{de::DeserializeOwned, Serialize};
@@ -28,6 +34,19 @@ pub(crate) const PILOT_PRIMITIVES: &[&str] = &[
     "deontic",
     "constraint",
     "voi",
+    "topology",
+    "dowker",
+    "curvature",
+    "transport",
+    "sheaf",
+    "spectral",
+    "gluing",
+    "semiring",
+    "tropical",
+    "order",
+    "fca",
+    "egraph",
+    "dbsp",
 ];
 
 #[derive(Debug, Serialize)]
@@ -161,6 +180,19 @@ pub(crate) fn run_primitive(
         "deontic" => logic::run_deontic(&raw, compact)?,
         "constraint" => constraint_voi::run_constraint(&raw, compact)?,
         "voi" => constraint_voi::run_voi(&raw, compact)?,
+        "topology" => geo::run_topology(&raw, compact)?,
+        "dowker" => geo::run_dowker(&raw, compact)?,
+        "curvature" => geo::run_curvature(&raw, compact)?,
+        "transport" => geo::run_transport(&raw, compact)?,
+        "sheaf" => geo::run_sheaf(&raw, compact)?,
+        "spectral" => geo_spectral::run_spectral(&raw, compact)?,
+        "gluing" => geo_spectral::run_gluing(&raw, compact)?,
+        "semiring" => alg::run_semiring(&raw, compact)?,
+        "tropical" => alg::run_tropical(&raw, compact)?,
+        "order" => alg::run_order(&raw, compact)?,
+        "fca" => alg::run_fca(&raw, compact)?,
+        "egraph" => alg::run_egraph(&raw, compact)?,
+        "dbsp" => alg::run_dbsp(&raw, compact)?,
         _ => unreachable!("checked against PILOT_PRIMITIVES"),
     };
 
