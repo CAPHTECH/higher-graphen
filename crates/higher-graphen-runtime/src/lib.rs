@@ -5,6 +5,7 @@ mod feed_reports;
 mod pr_review_reports;
 pub mod reports;
 mod semantic_proof_reports;
+pub mod session;
 mod test_gap_reports;
 pub mod workflows;
 
@@ -59,6 +60,10 @@ pub use semantic_proof_reports::{
     SemanticProofObject, SemanticProofReport, SemanticProofResult, SemanticProofScenario,
     SemanticProofSource, SemanticProofStatus, SemanticProofTheorem,
     SemanticProofVerificationPolicy,
+};
+pub use session::{
+    SessionDiffReport, SessionExportReport, SessionItemKind, SessionManager, SessionState,
+    SessionVerifyReport,
 };
 pub use test_gap_reports::{
     TestGapBranchType, TestGapCandidateProvenance, TestGapChangeSet, TestGapChangeType,

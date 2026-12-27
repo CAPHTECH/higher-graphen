@@ -29,6 +29,12 @@ pub(crate) enum Command {
         max_tokens: Option<usize>,
         max_items: Option<usize>,
     },
+    Session {
+        db: PathBuf,
+        session_id: String,
+        input: Option<PathBuf>,
+        output: Option<PathBuf>,
+    },
     ArchitectureSmokeDirectDbAccess {
         output: Option<PathBuf>,
     },
@@ -199,6 +205,7 @@ impl Command {
             Self::Catalog { output }
             | Self::Schema { output, .. }
             | Self::PrimitiveRun { output, .. }
+            | Self::Session { output, .. }
             | Self::ArchitectureSmokeDirectDbAccess { output }
             | Self::ArchitectureInputLift { output, .. }
             | Self::FeedReaderRun { output, .. }

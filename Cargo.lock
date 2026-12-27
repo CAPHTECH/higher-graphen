@@ -339,6 +339,7 @@ dependencies = [
  "higher-graphen-interpretation",
  "higher-graphen-projection 0.19.0",
  "higher-graphen-reasoning 0.19.0",
+ "higher-graphen-store-sqlite",
  "higher-graphen-structure 0.19.0",
  "serde",
  "serde_json",
