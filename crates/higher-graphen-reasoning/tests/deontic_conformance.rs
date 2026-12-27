@@ -18,6 +18,11 @@ fn entrenchment_supersession_configurable() {
 }
 
 #[test]
+fn ctd_trigger_for_violated_prohibition() {
+    conformance::contract_ctd_trigger_for_violated_prohibition(&DefaultDeonticChecker);
+}
+
+#[test]
 fn deontic_supersession_serde_backward_compat() {
     use higher_graphen_core::Id;
     use higher_graphen_reasoning::deontic::{
@@ -41,6 +46,15 @@ fn deontic_supersession_serde_backward_compat() {
     assert!(empty_report.superseded_reasons.is_empty());
     let serialized = serde_json::to_string(&empty_report).expect("serialize empty report");
     assert!(!serialized.contains("superseded_reasons"));
+
+    // Oracle: legacy deserialized report with superseded_norm_ids but omitted superseded_reasons is accepted.
+    let legacy_nonempty: DeonticReport = serde_json::from_str(r#"{"superseded_norm_ids":["old"]}"#)
+        .expect("deserialize legacy non-empty report");
+    assert_eq!(
+        legacy_nonempty.superseded_norm_ids,
+        BTreeSet::from([Id::new("old").expect("id")])
+    );
+    assert!(legacy_nonempty.superseded_reasons.is_empty());
 
     let id = |s: &str| Id::new(s).expect("id");
     let populated = DeonticReport {

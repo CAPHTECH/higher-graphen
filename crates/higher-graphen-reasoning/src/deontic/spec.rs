@@ -73,8 +73,9 @@ pub struct DeonticNorm {
     pub modality: DeonticModality,
     /// Target action literal.
     pub target: ActionLiteral,
-    /// Optional contrary-to-duty trigger: if this norm is an obligation that is violated,
-    /// marks the repair norm IDs triggered by the violation.
+    /// Optional contrary-to-duty trigger: if this norm is violated (`id` present in
+    /// [`DeonticContext::violated_norm_ids`]), marks the repair norm IDs triggered by
+    /// the violation regardless of modality.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contrary_to_duty_triggers: Vec<Id>,
     /// Higher rank denotes stronger entrenchment / priority.
@@ -190,7 +191,9 @@ pub struct DeonticReport {
     pub superseded_norm_ids: BTreeSet<Id>,
     /// Per-loser provenance explaining which norm won and why.
     ///
-    /// Invariant: keys equal `superseded_norm_ids`.
+    /// Invariant for reports returned by [`DeonticChecker::check`]: keys equal
+    /// `superseded_norm_ids`. Legacy deserialized reports may omit this field
+    /// even when `superseded_norm_ids` is non-empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub superseded_reasons: BTreeMap<Id, NormSupersession>,
     /// Unresolved normative conflicts (empty when consistent).
@@ -299,9 +302,10 @@ pub struct RevisionReport {
 /// - When `supersedes_lower_entrenchment == false`, cross-entrenchment conflicts are NOT
 ///   superseded (even when `supersedes_lower_versions == true`), preventing lower-authority
 ///   newer norms from overriding higher-authority norms.
-/// - Invariant: `superseded_reasons.keys()` equals `superseded_norm_ids`, and
-///   `winner_norm_id` is deterministically the highest-ranked active non-superseded
-///   conflicting norm `(Reverse(entrenchment), Reverse(effective_version), id)`.
+/// - Invariant for reports returned by [`Self::check`]: `superseded_reasons.keys()` equals
+///   `superseded_norm_ids`, and `winner_norm_id` is deterministically the highest-ranked
+///   active non-superseded conflicting norm `(Reverse(entrenchment), Reverse(effective_version), id)`.
+///   (Legacy deserialized [`DeonticReport`] values may omit `superseded_reasons`.)
 /// - Equal-priority, unresolved conflicts emit `Obstruction` with `ReviewStatus::Unreviewed`.
 pub trait DeonticChecker {
     /// Checks consistency across `norms` under `context`.
