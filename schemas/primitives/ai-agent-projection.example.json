@@ -1,0 +1,37 @@
+{
+  "schema": "highergraphen.ai_agent.projection.v1",
+  "audience": "ai_agent",
+  "primitive": "sat",
+  "mode": "analyze",
+  "status": "obstructed",
+  "proof_determinism": "exact",
+  "candidate_review_status": "unreviewed",
+  "summary": "UNSAT: MUS has 2 clause(s); enumerated 2 unreviewed MCS repair(s).",
+  "minimal_witnesses": [
+    {
+      "id": "sat/mus",
+      "kind": "constraint_unsatisfied",
+      "severity": "high",
+      "summary": "Minimal unsatisfiable subset of clauses",
+      "payload": { "clause_ids": ["c1", "c2"] }
+    }
+  ],
+  "unreviewed_candidates": [
+    {
+      "id": "sat:candidate:0",
+      "kind": "mcs_repair",
+      "review_status": "unreviewed",
+      "summary": "unreviewed mcs_repair (sat:candidate:0)",
+      "payload": { "relax_clause_ids": ["c1"], "review_status": "unreviewed" }
+    }
+  ],
+  "next_questions": [],
+  "information_loss": {
+    "omitted_witness_count": 0,
+    "omitted_candidate_count": 1,
+    "omitted_question_count": 0,
+    "estimated_tokens_used": 145,
+    "max_tokens": 200,
+    "budget_enforced": true
+  }
+}

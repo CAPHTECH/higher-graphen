@@ -594,36 +594,77 @@ impl Command {
             .to_str()
             .ok_or_else(|| CliError::usage("primitive name must be valid UTF-8"))?
             .to_owned();
-        let mut input = None;
-        let mut output = None;
-        let mut compact = false;
+        let mut opts = PrimitiveCliOpts::default();
         while let Some(arg) = args.next() {
-            if arg == "--input" {
-                input = Some(PathBuf::from(required_segment(&mut args, "--input")?));
-            } else if arg == "--output" {
-                output = Some(PathBuf::from(required_segment(&mut args, "--output")?));
-            } else if arg == "--compact" {
-                compact = true;
-            } else if arg == "--format" {
-                let fmt = required_segment(&mut args, "--format")?;
-                if fmt != "json" {
-                    return Err(CliError::usage(
-                        "only --format json is supported for primitive",
-                    ));
-                }
-            } else {
-                return Err(CliError::usage(format!(
-                    "unsupported argument {arg:?} for primitive"
-                )));
-            }
+            apply_primitive_flag(arg, &mut args, &mut opts)?;
         }
         Ok(Self::PrimitiveRun {
             primitive,
-            input,
-            output,
-            compact,
+            input: opts.input,
+            output: opts.output,
+            compact: opts.compact,
+            ai_agent: opts.ai_agent,
+            max_tokens: opts.max_tokens,
+            max_items: opts.max_items,
         })
     }
+}
+
+#[derive(Default)]
+struct PrimitiveCliOpts {
+    input: Option<PathBuf>,
+    output: Option<PathBuf>,
+    compact: bool,
+    ai_agent: bool,
+    max_tokens: Option<usize>,
+    max_items: Option<usize>,
+}
+
+fn apply_primitive_flag(
+    arg: OsString,
+    args: &mut impl Iterator<Item = OsString>,
+    opts: &mut PrimitiveCliOpts,
+) -> Result<(), CliError> {
+    match arg.to_str() {
+        Some("--input") => opts.input = Some(PathBuf::from(required_segment(args, "--input")?)),
+        Some("--output") => opts.output = Some(PathBuf::from(required_segment(args, "--output")?)),
+        Some("--compact") => opts.compact = true,
+        Some("--audience") => {
+            if required_segment(args, "--audience")? != "ai_agent" {
+                return Err(CliError::usage(
+                    "only --audience ai_agent is supported for primitive",
+                ));
+            }
+            opts.ai_agent = true;
+        }
+        Some("--max-tokens") => opts.max_tokens = Some(parse_usize_arg(args, "--max-tokens")?),
+        Some("--max-items") => opts.max_items = Some(parse_usize_arg(args, "--max-items")?),
+        Some("--format") => {
+            if required_segment(args, "--format")? != "json" {
+                return Err(CliError::usage(
+                    "only --format json is supported for primitive",
+                ));
+            }
+        }
+        _ => {
+            return Err(CliError::usage(format!(
+                "unsupported argument {arg:?} for primitive"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_usize_arg(
+    args: &mut impl Iterator<Item = OsString>,
+    flag: &'static str,
+) -> Result<usize, CliError> {
+    let raw = required_segment(args, flag)?;
+    let text = raw
+        .to_str()
+        .ok_or_else(|| CliError::usage(format!("{flag} must be valid UTF-8")))?;
+    text.parse::<usize>()
+        .map_err(|_| CliError::usage(format!("{flag} must be a non-negative integer")))
 }
 
 fn required_option<T>(option: Option<T>, message: &'static str) -> Result<T, CliError> {

@@ -25,6 +25,9 @@ pub(crate) enum Command {
         input: Option<PathBuf>,
         output: Option<PathBuf>,
         compact: bool,
+        ai_agent: bool,
+        max_tokens: Option<usize>,
+        max_items: Option<usize>,
     },
     ArchitectureSmokeDirectDbAccess {
         output: Option<PathBuf>,

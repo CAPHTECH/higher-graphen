@@ -4,6 +4,7 @@
 //! with a unified, deduplicated response envelope, optional `--compact` mode,
 //! and self-repairable JSON error diagnostics.
 
+mod ai_project;
 mod alg;
 mod constraint_voi;
 mod geo;
@@ -143,8 +144,23 @@ pub(crate) fn dispatch(command: &Command) -> Result<String, CliError> {
             primitive,
             input,
             compact,
+            ai_agent,
+            max_tokens,
+            max_items,
             ..
-        } => run_primitive(primitive, input.as_deref(), *compact),
+        } => {
+            if *ai_agent {
+                run_primitive_ai_agent(
+                    primitive,
+                    input.as_deref(),
+                    *compact || *ai_agent,
+                    *max_tokens,
+                    *max_items,
+                )
+            } else {
+                run_primitive(primitive, input.as_deref(), *compact)
+            }
+        }
         _ => unreachable!("non-primitive command passed to primitive::dispatch"),
     }
 }
@@ -175,6 +191,33 @@ pub(crate) fn run_primitive(
     input: Option<&Path>,
     compact: bool,
 ) -> Result<String, CliError> {
+    let envelope = execute_primitive(name, input, compact)?;
+    let value = to_json_value(name, &envelope)?;
+    serialize_value(&value, name)
+}
+
+fn run_primitive_ai_agent(
+    name: &str,
+    input: Option<&Path>,
+    compact: bool,
+    max_tokens: Option<usize>,
+    max_items: Option<usize>,
+) -> Result<String, CliError> {
+    let envelope = execute_primitive(name, input, compact)?;
+    let budget = higher_graphen_projection::AiAgentBudget {
+        max_tokens,
+        max_items,
+    };
+    let projected = ai_project::project_envelope(&envelope, &budget)?;
+    let value = to_json_value(name, &projected)?;
+    serialize_value(&value, name)
+}
+
+fn execute_primitive(
+    name: &str,
+    input: Option<&Path>,
+    compact: bool,
+) -> Result<PrimitiveEnvelope, CliError> {
     if !PILOT_PRIMITIVES.contains(&name) {
         return Err(primitive_error(
             name,
@@ -189,42 +232,39 @@ pub(crate) fn run_primitive(
     }
 
     let raw = read_input_text(name, input)?;
-    let envelope = match name {
-        "sat" => logic::run_sat(&raw, compact)?,
-        "argumentation" => logic::run_argumentation(&raw, compact)?,
-        "ontology" => logic::run_ontology(&raw, compact)?,
-        "deontic" => logic::run_deontic(&raw, compact)?,
-        "constraint" => constraint_voi::run_constraint(&raw, compact)?,
-        "voi" => constraint_voi::run_voi(&raw, compact)?,
-        "topology" => geo::run_topology(&raw, compact)?,
-        "dowker" => geo::run_dowker(&raw, compact)?,
-        "curvature" => geo::run_curvature(&raw, compact)?,
-        "transport" => geo::run_transport(&raw, compact)?,
-        "sheaf" => geo::run_sheaf(&raw, compact)?,
-        "spectral" => geo_spectral::run_spectral(&raw, compact)?,
-        "gluing" => geo_spectral::run_gluing(&raw, compact)?,
-        "semiring" => alg::run_semiring(&raw, compact)?,
-        "tropical" => alg::run_tropical(&raw, compact)?,
-        "order" => alg::run_order(&raw, compact)?,
-        "fca" => alg::run_fca(&raw, compact)?,
-        "egraph" => alg::run_egraph(&raw, compact)?,
-        "dbsp" => alg::run_dbsp(&raw, compact)?,
-        "petri" => ver::run_petri(&raw, compact)?,
-        "game" => ver::run_game(&raw, compact)?,
-        "abstract_interpretation" => ver::run_abstract_interpretation(&raw, compact)?,
-        "model_checking" => ver::run_model_checking(&raw, compact)?,
-        "slicing" => ver_graph::run_slicing(&raw, compact)?,
-        "graph_analytics" => ver_graph::run_graph_analytics(&raw, compact)?,
-        "causal" => opt::run_causal(&raw, compact)?,
-        "prover" => opt::run_prover(&raw, compact)?,
-        "optimization" => opt::run_optimization(&raw, compact)?,
-        "mdl" => opt::run_mdl(&raw, compact)?,
-        "projection" => opt::run_projection(&raw, compact)?,
+    match name {
+        "sat" => logic::run_sat(&raw, compact),
+        "argumentation" => logic::run_argumentation(&raw, compact),
+        "ontology" => logic::run_ontology(&raw, compact),
+        "deontic" => logic::run_deontic(&raw, compact),
+        "constraint" => constraint_voi::run_constraint(&raw, compact),
+        "voi" => constraint_voi::run_voi(&raw, compact),
+        "topology" => geo::run_topology(&raw, compact),
+        "dowker" => geo::run_dowker(&raw, compact),
+        "curvature" => geo::run_curvature(&raw, compact),
+        "transport" => geo::run_transport(&raw, compact),
+        "sheaf" => geo::run_sheaf(&raw, compact),
+        "spectral" => geo_spectral::run_spectral(&raw, compact),
+        "gluing" => geo_spectral::run_gluing(&raw, compact),
+        "semiring" => alg::run_semiring(&raw, compact),
+        "tropical" => alg::run_tropical(&raw, compact),
+        "order" => alg::run_order(&raw, compact),
+        "fca" => alg::run_fca(&raw, compact),
+        "egraph" => alg::run_egraph(&raw, compact),
+        "dbsp" => alg::run_dbsp(&raw, compact),
+        "petri" => ver::run_petri(&raw, compact),
+        "game" => ver::run_game(&raw, compact),
+        "abstract_interpretation" => ver::run_abstract_interpretation(&raw, compact),
+        "model_checking" => ver::run_model_checking(&raw, compact),
+        "slicing" => ver_graph::run_slicing(&raw, compact),
+        "graph_analytics" => ver_graph::run_graph_analytics(&raw, compact),
+        "causal" => opt::run_causal(&raw, compact),
+        "prover" => opt::run_prover(&raw, compact),
+        "optimization" => opt::run_optimization(&raw, compact),
+        "mdl" => opt::run_mdl(&raw, compact),
+        "projection" => opt::run_projection(&raw, compact),
         _ => unreachable!("checked against PILOT_PRIMITIVES"),
-    };
-
-    let value = to_json_value(name, &envelope)?;
-    serialize_value(&value, name)
+    }
 }
 
 pub(crate) fn parse_input<T: DeserializeOwned>(primitive: &str, raw: &str) -> Result<T, CliError> {

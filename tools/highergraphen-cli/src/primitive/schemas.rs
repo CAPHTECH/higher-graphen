@@ -14,7 +14,7 @@ pub(crate) fn catalog_json() -> Value {
         "envelope_schema": ENVELOPE_SCHEMA_ID,
         "error_schema": ERROR_SCHEMA_ID,
         "supports_compact": true,
-        "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]",
+        "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]",
         "primitives": entries
     })
 }
