@@ -104,6 +104,7 @@ fn out_deontic() -> Value {
         "mode=check": {
             "active_norm_ids": "array<Id>",
             "superseded_norm_ids": "array<Id>",
+            "superseded_reasons": "optional map<Id, { winner_norm_id: Id, reason: 'higher_entrenchment' | 'newer_version' }> (omitted when empty)",
             "conflicts": "array<NormConflict>"
         },
         "mode=revise": {

@@ -386,6 +386,7 @@ fn deontic_entrenchment_supersession_cli_contract() {
             "reason": "higher_entrenchment"
         })
     );
+    assert_result_matches_output_schema("deontic", "check", &default_payload);
 }
 
 fn assert_result_matches_output_schema(primitive: &str, mode: &str, payload: &Value) {
