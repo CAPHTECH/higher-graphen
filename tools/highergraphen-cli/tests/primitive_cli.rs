@@ -394,7 +394,10 @@ fn assert_result_matches_output_schema(primitive: &str, mode: &str, payload: &Va
     let declared = schema["output_schema"][&mode_key]
         .as_object()
         .unwrap_or_else(|| panic!("{primitive} missing output_schema.{mode_key}"));
-    let env = parse_stdout(&run_cli(&["primitive", primitive], Some(&payload.to_string())));
+    let env = parse_stdout(&run_cli(
+        &["primitive", primitive],
+        Some(&payload.to_string()),
+    ));
     assert_eq!(env["primitive"], primitive);
     assert_eq!(env["mode"], mode);
     if env["result"].is_null() {
@@ -492,11 +495,7 @@ fn nl_primitives_match_declared_output_schema_keys() {
             }
         }),
     );
-    assert_result_matches_output_schema(
-        "argumentation",
-        "compare",
-        &compare_payload_fixture(),
-    );
+    assert_result_matches_output_schema("argumentation", "compare", &compare_payload_fixture());
 }
 
 #[test]
@@ -645,8 +644,14 @@ fn argumentation_compare_cli_reports_agreement_divergence_and_compact() {
     ));
     assert_eq!(div_env["status"], "obstructed");
     assert_eq!(div_env["candidate_review_status"], "unreviewed");
-    assert_eq!(div_env["result"]["left_atom_tags"]["eligible"], "defeasibly_provable");
-    assert_eq!(div_env["result"]["right_atom_tags"]["eligible"], "defeasibly_provable");
+    assert_eq!(
+        div_env["result"]["left_atom_tags"]["eligible"],
+        "defeasibly_provable"
+    );
+    assert_eq!(
+        div_env["result"]["right_atom_tags"]["eligible"],
+        "defeasibly_provable"
+    );
     assert_eq!(
         div_env["result"]["divergent_atoms"],
         json!([{

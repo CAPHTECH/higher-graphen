@@ -9,8 +9,8 @@ use higher_graphen_core::Id;
 use higher_graphen_reasoning::{
     argumentation::{
         analyze_argumentation, compare_defeasible_theories, evaluate_defeasible_theory,
-        ArgumentationFramework, ArgumentationOptions, DefeasibleComparisonInput,
-        DefeasibleTheory, DefeasibleTheoryBranch, Literal,
+        ArgumentationFramework, ArgumentationOptions, DefeasibleComparisonInput, DefeasibleTheory,
+        DefeasibleTheoryBranch, Literal,
     },
     deontic::{
         check_deontic_norms, revise_belief_base, BeliefBase, DeonticContext, DeonticNorm,
