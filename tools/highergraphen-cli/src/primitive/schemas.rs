@@ -4,57 +4,61 @@ use super::{CATALOG_SCHEMA_ID, ENVELOPE_SCHEMA_ID, ERROR_SCHEMA_ID};
 use serde_json::{json, Value};
 
 pub(crate) fn catalog_json() -> Value {
+    let mut entries = catalog_core_entries();
+    entries.extend(catalog_geo_entries());
+    entries.extend(catalog_alg_entries());
     json!({
         "schema": CATALOG_SCHEMA_ID,
         "envelope_schema": ENVELOPE_SCHEMA_ID,
         "error_schema": ERROR_SCHEMA_ID,
         "supports_compact": true,
         "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]",
-        "primitives": [
-            {
-                "name": "sat",
-                "category": "nl_logic",
-                "modes": ["analyze", "solve", "mus", "mcs"],
-                "summary": "Deterministic DPLL CNF SAT solver with exact MUS core and unreviewed MCS repairs.",
-                "schema_command": "highergraphen schema sat"
-            },
-            {
-                "name": "argumentation",
-                "category": "nl_logic",
-                "modes": ["framework", "defeasible"],
-                "summary": "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic.",
-                "schema_command": "highergraphen schema argumentation"
-            },
-            {
-                "name": "ontology",
-                "category": "nl_logic",
-                "modes": ["classify"],
-                "summary": "Polynomial-time EL_bot description logic TBox subsumption, ABox consistency, and minimal justifications.",
-                "schema_command": "highergraphen schema ontology"
-            },
-            {
-                "name": "deontic",
-                "category": "nl_logic",
-                "modes": ["check", "revise"],
-                "summary": "Conditional O/P/F norm conflict checker (P(a) & P(~a) is consistent) and versioned entrenchment AGM belief revision.",
-                "schema_command": "highergraphen schema deontic"
-            },
-            {
-                "name": "constraint",
-                "category": "nl_logic",
-                "modes": ["difference", "interval", "allen"],
-                "summary": "Exact i64 difference constraints (lhs - rhs <= bound with negative-cycle witness), AC-3 interval CSP, and Allen 13-relation PC-2.",
-                "schema_command": "highergraphen schema constraint"
-            },
-            {
-                "name": "voi",
-                "category": "evidence_opt",
-                "modes": ["multi_claim"],
-                "summary": "Multi-claim Value of Information ranking candidate questions/observations by expected uncertainty reduction minus cost.",
-                "schema_command": "highergraphen schema voi"
-            }
-        ]
+        "primitives": entries
     })
+}
+
+fn entry(name: &str, category: &str, modes: &[&str], summary: &str) -> Value {
+    json!({
+        "name": name,
+        "category": category,
+        "modes": modes,
+        "summary": summary,
+        "schema_command": format!("highergraphen schema {name}"),
+    })
+}
+
+fn catalog_core_entries() -> Vec<Value> {
+    vec![
+        entry("sat", "nl_logic", &["analyze", "solve", "mus", "mcs"], "Deterministic DPLL CNF SAT solver with exact MUS core and unreviewed MCS repairs."),
+        entry("argumentation", "nl_logic", &["framework", "defeasible"], "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic."),
+        entry("ontology", "nl_logic", &["classify"], "Polynomial-time EL_bot description logic TBox subsumption, ABox consistency, and minimal justifications."),
+        entry("deontic", "nl_logic", &["check", "revise"], "Conditional O/P/F norm conflict checker (P(a) & P(~a) is consistent) and versioned entrenchment AGM belief revision."),
+        entry("constraint", "nl_logic", &["difference", "interval", "allen"], "Exact i64 difference constraints (lhs - rhs <= bound with negative-cycle witness), AC-3 interval CSP, and Allen 13-relation PC-2."),
+        entry("voi", "evidence_opt", &["multi_claim"], "Multi-claim Value of Information ranking candidate questions/observations by expected uncertainty reduction minus cost."),
+    ]
+}
+
+fn catalog_geo_entries() -> Vec<Value> {
+    vec![
+        entry("topology", "geometry_topology", &["complex", "distance"], "Z2 cell-complex homology and exact bottleneck/Wasserstein persistence diagram distances."),
+        entry("dowker", "geometry_topology", &["homology"], "Dowker simplicial homology (H0, H1, H2 over Z2) over bipartite FormalContext relations."),
+        entry("curvature", "geometry_topology", &["forman", "ollivier"], "Exact Shewchuk Forman-Ricci curvature and Ollivier-Ricci curvature over graphs and 2-complexes."),
+        entry("transport", "geometry_topology", &["sinkhorn", "wasserstein"], "Log-domain Sinkhorn optimal transport and space Wasserstein distance."),
+        entry("sheaf", "geometry_topology", &["cohomology", "typed", "diffusion"], "Cellular sheaf cohomology over F2, typed effect/layer/lock sheaves, and Dirichlet diffusion."),
+        entry("spectral", "geometry_topology", &["hodge", "ppr", "resistance"], "Discrete Hodge 1-chain decomposition, local Personalized PageRank, and effective resistance."),
+        entry("gluing", "geometry_topology", &["check", "detect"], "Local-to-global gluing checks and deterministic correspondence candidate detection."),
+    ]
+}
+
+fn catalog_alg_entries() -> Vec<Value> {
+    vec![
+        entry("semiring", "algebra_incremental", &["tropical_min", "confidence", "why_provenance"], "Closed-semiring algebraic path solver and minimal why-provenance antichains."),
+        entry("tropical", "algebra_incremental", &["max_cycle_mean", "dag_critical_path"], "Exact rational Karp maximum cycle mean and DAG critical path with sole-bottleneck sensitivity."),
+        entry("order", "algebra_incremental", &["analyze"], "Finite partial-order consistency, antisymmetry cycle detection, and lattice bound candidates."),
+        entry("fca", "algebra_incremental", &["lattice"], "Formal Concept Analysis (Ganter NextClosure) concept lattices and Hasse structure."),
+        entry("egraph", "algebra_incremental", &["quotient"], "Deterministic Union-Find + congruence-closure e-graph quotient space compression."),
+        entry("dbsp", "algebra_incremental", &["transitive_closure", "equijoin"], "Signed Z-set DBSP incremental equijoin and insert/delete transitive closure."),
+    ]
 }
 
 pub(crate) fn schema_for(name: &str) -> Option<Value> {
@@ -65,7 +69,8 @@ pub(crate) fn schema_for(name: &str) -> Option<Value> {
         "deontic" => Some(schema_deontic()),
         "constraint" => Some(schema_constraint()),
         "voi" => Some(schema_voi()),
-        _ => None,
+        other => super::schemas_geo::schema_for_geo(other)
+            .or_else(|| super::schemas_alg::schema_for_alg(other)),
     }
 }
 

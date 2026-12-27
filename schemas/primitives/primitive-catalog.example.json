@@ -46,6 +46,97 @@
       "modes": ["multi_claim"],
       "summary": "Multi-claim Value of Information ranking candidate questions/observations by expected uncertainty reduction minus cost.",
       "schema_command": "highergraphen schema voi"
+    },
+    {
+      "name": "topology",
+      "category": "geometry_topology",
+      "modes": ["complex", "distance"],
+      "summary": "Z2 cell-complex homology and exact bottleneck/Wasserstein persistence diagram distances.",
+      "schema_command": "highergraphen schema topology"
+    },
+    {
+      "name": "dowker",
+      "category": "geometry_topology",
+      "modes": ["homology"],
+      "summary": "Dowker simplicial homology (H0, H1, H2 over Z2) over bipartite FormalContext relations.",
+      "schema_command": "highergraphen schema dowker"
+    },
+    {
+      "name": "curvature",
+      "category": "geometry_topology",
+      "modes": ["forman", "ollivier"],
+      "summary": "Exact Shewchuk Forman-Ricci curvature and Ollivier-Ricci curvature over graphs and 2-complexes.",
+      "schema_command": "highergraphen schema curvature"
+    },
+    {
+      "name": "transport",
+      "category": "geometry_topology",
+      "modes": ["sinkhorn", "wasserstein"],
+      "summary": "Log-domain Sinkhorn optimal transport and space Wasserstein distance.",
+      "schema_command": "highergraphen schema transport"
+    },
+    {
+      "name": "sheaf",
+      "category": "geometry_topology",
+      "modes": ["cohomology", "typed", "diffusion"],
+      "summary": "Cellular sheaf cohomology over F2, typed effect/layer/lock sheaves, and Dirichlet diffusion.",
+      "schema_command": "highergraphen schema sheaf"
+    },
+    {
+      "name": "spectral",
+      "category": "geometry_topology",
+      "modes": ["hodge", "ppr", "resistance"],
+      "summary": "Discrete Hodge 1-chain decomposition, local Personalized PageRank, and effective resistance.",
+      "schema_command": "highergraphen schema spectral"
+    },
+    {
+      "name": "gluing",
+      "category": "geometry_topology",
+      "modes": ["check", "detect"],
+      "summary": "Local-to-global gluing checks and deterministic correspondence candidate detection.",
+      "schema_command": "highergraphen schema gluing"
+    },
+    {
+      "name": "semiring",
+      "category": "algebra_incremental",
+      "modes": ["tropical_min", "confidence", "why_provenance"],
+      "summary": "Closed-semiring algebraic path solver and minimal why-provenance antichains.",
+      "schema_command": "highergraphen schema semiring"
+    },
+    {
+      "name": "tropical",
+      "category": "algebra_incremental",
+      "modes": ["max_cycle_mean", "dag_critical_path"],
+      "summary": "Exact rational Karp maximum cycle mean and DAG critical path with sole-bottleneck sensitivity.",
+      "schema_command": "highergraphen schema tropical"
+    },
+    {
+      "name": "order",
+      "category": "algebra_incremental",
+      "modes": ["analyze"],
+      "summary": "Finite partial-order consistency, antisymmetry cycle detection, and lattice bound candidates.",
+      "schema_command": "highergraphen schema order"
+    },
+    {
+      "name": "fca",
+      "category": "algebra_incremental",
+      "modes": ["lattice"],
+      "summary": "Formal Concept Analysis (Ganter NextClosure) concept lattices and Hasse structure.",
+      "schema_command": "highergraphen schema fca"
+    },
+    {
+      "name": "egraph",
+      "category": "algebra_incremental",
+      "modes": ["quotient"],
+      "summary": "Deterministic Union-Find + congruence-closure e-graph quotient space compression.",
+      "schema_command": "highergraphen schema egraph"
+    },
+    {
+      "name": "dbsp",
+      "category": "algebra_incremental",
+      "modes": ["transitive_closure", "equijoin"],
+      "summary": "Signed Z-set DBSP incremental equijoin and insert/delete transitive closure.",
+      "schema_command": "highergraphen schema dbsp"
     }
   ]
 }
