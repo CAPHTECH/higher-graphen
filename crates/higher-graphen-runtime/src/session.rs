@@ -226,6 +226,25 @@ impl SessionManager {
         active_conditions: BTreeSet<Id>,
         supersedes_lower_versions: bool,
     ) -> RuntimeResult<SessionVerifyReport> {
+        self.verify_with_policy(
+            session_id,
+            branch,
+            active_conditions,
+            supersedes_lower_versions,
+            true,
+        )
+    }
+
+    /// Verifies all populated reasoning collections on `branch` with explicit
+    /// deontic version and entrenchment supersession policies.
+    pub fn verify_with_policy(
+        &self,
+        session_id: &str,
+        branch: Option<&str>,
+        active_conditions: BTreeSet<Id>,
+        supersedes_lower_versions: bool,
+        supersedes_lower_entrenchment: bool,
+    ) -> RuntimeResult<SessionVerifyReport> {
         let branch = self.resolve_branch(session_id, branch)?;
         let (seq, raw, _) = self.store.session_latest_snapshot(session_id, &branch)?;
         let state: SessionState = decode_state(&raw)?;
@@ -239,7 +258,7 @@ impl SessionManager {
                 active_conditions,
                 violated_norm_ids: BTreeSet::new(),
                 supersedes_lower_versions,
-                supersedes_lower_entrenchment: true,
+                supersedes_lower_entrenchment,
             };
             let report = check_deontic_norms(&state.norms, &ctx)?;
             obstruction_count += report.obstructions.len();

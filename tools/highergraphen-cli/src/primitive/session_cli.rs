@@ -23,13 +23,25 @@ fn default_provenance() -> String {
     "cli".to_owned()
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerifyRequest {
     #[serde(default)]
     active_conditions: BTreeSet<Id>,
     #[serde(default)]
     supersedes_lower_versions: bool,
+    #[serde(default = "default_true")]
+    supersedes_lower_entrenchment: bool,
+}
+
+impl Default for VerifyRequest {
+    fn default() -> Self {
+        Self {
+            active_conditions: BTreeSet::new(),
+            supersedes_lower_versions: false,
+            supersedes_lower_entrenchment: true,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,11 +232,12 @@ fn exec_query_op(mgr: &SessionManager, session_id: &str, op: SessionOp) -> Resul
     match op {
         SessionOp::Verify { branch, request } => {
             let report = mgr
-                .verify(
+                .verify_with_policy(
                     session_id,
                     branch.as_deref(),
                     request.active_conditions,
                     request.supersedes_lower_versions,
+                    request.supersedes_lower_entrenchment,
                 )
                 .map_err(|e| session_err(e.to_string()))?;
             to_json_value("session", &report)

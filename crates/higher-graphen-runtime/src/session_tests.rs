@@ -141,3 +141,58 @@ fn assert_rejects_pre_accepted_norm() {
     assert!(res.is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn verify_with_policy_respects_supersedes_lower_entrenchment() {
+    let dir = std::env::temp_dir().join(format!("hg-session-ent-{}", std::process::id()));
+    let db = dir.join("sessions.sqlite");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mgr = SessionManager::open(&db).expect("open");
+    mgr.create("s1", "init").expect("create");
+    mgr.assert_item(
+        "s1",
+        None,
+        id("n_canon"),
+        SessionItemKind::Norm,
+        json!({
+            "id": "n_canon", "scope": "policy", "conditions": [],
+            "modality": "permission", "target": { "action": "publish", "negated": false },
+            "entrenchment": 2, "effective_version": 1
+        }),
+        "canon",
+    )
+    .expect("assert canon");
+    mgr.assert_item(
+        "s1",
+        None,
+        id("n_derived"),
+        SessionItemKind::Norm,
+        json!({
+            "id": "n_derived", "scope": "policy", "conditions": [],
+            "modality": "prohibition", "target": { "action": "publish", "negated": false },
+            "entrenchment": 1, "effective_version": 1
+        }),
+        "derived",
+    )
+    .expect("assert derived");
+
+    let default_v = mgr
+        .verify("s1", None, BTreeSet::new(), false)
+        .expect("verify");
+    assert_eq!(default_v.status, "consistent");
+    let deontic = default_v.deontic.expect("deontic report");
+    assert!(deontic.superseded_reasons.contains_key(&id("n_derived")));
+
+    let strict_v = mgr
+        .verify_with_policy("s1", None, BTreeSet::new(), false, false)
+        .expect("verify_with_policy");
+    assert_eq!(strict_v.status, "obstructed");
+    let strict_deontic = strict_v.deontic.expect("deontic report");
+    assert_eq!(strict_deontic.conflicts.len(), 1);
+    assert!(strict_deontic
+        .obstructions
+        .iter()
+        .all(|o| o.provenance.review_status == ReviewStatus::Unreviewed));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -107,3 +107,72 @@ fn session_cli_runs_full_branch_verify_revise_rollback_loop() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn session_cli_verify_supports_supersedes_lower_entrenchment_flag() {
+    let dir = std::env::temp_dir().join(format!("hg-session-cli-ent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db = dir.join("s.sqlite");
+    let db_str = db.to_str().unwrap();
+
+    let _ = call_session(db_str, "s1", &json!({ "op": "create", "note": "ent" }));
+    let _ = call_session(
+        db_str,
+        "s1",
+        &json!({
+            "op": "assert",
+            "request": {
+                "id": "n_canon", "kind": "norm",
+                "payload": {
+                    "id": "n_canon", "scope": "policy", "conditions": [],
+                    "modality": "permission", "target": { "action": "publish", "negated": false },
+                    "entrenchment": 2, "effective_version": 1
+                },
+                "provenance": "canon"
+            }
+        }),
+    );
+    let _ = call_session(
+        db_str,
+        "s1",
+        &json!({
+            "op": "assert",
+            "request": {
+                "id": "n_derived", "kind": "norm",
+                "payload": {
+                    "id": "n_derived", "scope": "policy", "conditions": [],
+                    "modality": "prohibition", "target": { "action": "publish", "negated": false },
+                    "entrenchment": 1, "effective_version": 1
+                },
+                "provenance": "derived"
+            }
+        }),
+    );
+
+    let default_v = call_session(db_str, "s1", &json!({ "op": "verify" }));
+    assert_eq!(default_v["status"], "consistent");
+    assert_eq!(
+        default_v["deontic"]["superseded_reasons"]["n_derived"],
+        json!({ "winner_norm_id": "n_canon", "reason": "higher_entrenchment" })
+    );
+
+    let strict_v = call_session(
+        db_str,
+        "s1",
+        &json!({
+            "op": "verify",
+            "request": {
+                "supersedes_lower_versions": false,
+                "supersedes_lower_entrenchment": false
+            }
+        }),
+    );
+    assert_eq!(strict_v["status"], "obstructed");
+    assert_eq!(
+        strict_v["deontic"]["conflicts"].as_array().unwrap().len(),
+        1
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
