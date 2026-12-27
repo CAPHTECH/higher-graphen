@@ -450,6 +450,13 @@ fn all_thirty_primitives_expose_output_schema_covering_every_mode() {
                 out_schema.keys().collect::<Vec<_>>()
             );
         }
+        let example = &schema["example_input"];
+        let env = parse_stdout(&run_cli(
+            &["primitive", name],
+            Some(&serde_json::to_string(example).expect("serialize example")),
+        ));
+        let mode = env["mode"].as_str().expect("envelope mode");
+        assert_result_matches_output_schema(name, mode, example);
     }
 }
 

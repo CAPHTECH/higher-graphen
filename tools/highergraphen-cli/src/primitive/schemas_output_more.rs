@@ -143,6 +143,7 @@ fn out_dbsp() -> Value {
 fn out_petri() -> Value {
     json!({
         "mode=coverability": {
+            "net_id": "Id",
             "status": "CoverabilityStatus",
             "truncated": "bool",
             "explored_nodes": "usize",
