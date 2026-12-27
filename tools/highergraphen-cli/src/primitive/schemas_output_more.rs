@@ -47,17 +47,28 @@ fn output_opt(name: &str) -> Option<Value> {
 }
 
 fn out_semiring() -> Value {
-    let shape = json!({
-        "values": "optional map<Id, SemiringWeight> (omitted in --compact)",
-        "iterations": "usize",
-        "converged": "bool",
-        "truncated": "bool",
-        "obstructions": "optional array<string>"
-    });
     json!({
-        "mode=tropical_min": shape,
-        "mode=confidence": shape,
-        "mode=why_provenance": shape
+        "mode=tropical_min": {
+            "values": "optional map<Id, u64 | null> (omitted in --compact)",
+            "iterations": "usize",
+            "converged": "bool",
+            "truncated": "bool",
+            "obstructions": "optional array<string>"
+        },
+        "mode=confidence": {
+            "values": "optional map<Id, u32> (fixed-point scale 1_000_000 = 1.0; omitted in --compact)",
+            "iterations": "usize",
+            "converged": "bool",
+            "truncated": "bool",
+            "obstructions": "optional array<string>"
+        },
+        "mode=why_provenance": {
+            "values": "optional map<Id, { monomials?: array<array<Id>>, max_monomials: usize, truncated: bool }> (omitted in --compact)",
+            "iterations": "usize",
+            "converged": "bool",
+            "truncated": "bool",
+            "obstructions": "optional array<string>"
+        }
     })
 }
 

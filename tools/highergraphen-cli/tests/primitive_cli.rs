@@ -675,3 +675,54 @@ fn argumentation_compare_cli_reports_agreement_divergence_and_compact() {
     );
     assert_clean_obstructions(&div_env);
 }
+
+#[test]
+fn semiring_modes_declare_and_emit_distinct_value_shapes() {
+    let schema = parse_stdout(&run_cli(&["schema", "semiring", "--format", "json"], None));
+    assert!(schema["output_schema"]["mode=tropical_min"]["values"]
+        .as_str()
+        .expect("tropical values")
+        .contains("u64 | null"));
+    assert!(schema["output_schema"]["mode=confidence"]["values"]
+        .as_str()
+        .expect("confidence values")
+        .contains("u32"));
+    assert!(schema["output_schema"]["mode=why_provenance"]["values"]
+        .as_str()
+        .expect("why_provenance values")
+        .contains("monomials"));
+
+    let space = json!({
+        "nodes": ["a", "b"],
+        "edges": [{ "id": "e1", "from": "a", "to": "b", "weight": 0.5 }]
+    });
+    let trop = json!({ "mode": "tropical_min", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "tropical_min", &trop);
+    let trop_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&trop.to_string()),
+    ));
+    let trop_val = &trop_env["result"]["values"]["b"];
+    assert!(trop_val.is_u64() || trop_val.is_null());
+
+    let conf = json!({ "mode": "confidence", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "confidence", &conf);
+    let conf_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&conf.to_string()),
+    ));
+    assert_eq!(conf_env["result"]["values"]["b"], json!(500_000));
+
+    let prov = json!({ "mode": "why_provenance", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "why_provenance", &prov);
+    let prov_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&prov.to_string()),
+    ));
+    let b_prov = prov_env["result"]["values"]["b"]
+        .as_object()
+        .expect("why_provenance object");
+    assert_eq!(b_prov["monomials"], json!([["e1"]]));
+    assert!(b_prov["max_monomials"].is_u64());
+    assert!(b_prov["truncated"].is_boolean());
+}
