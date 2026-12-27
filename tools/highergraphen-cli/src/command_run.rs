@@ -51,9 +51,10 @@ impl Command {
     pub(crate) fn run_json(&self) -> Result<String, CliError> {
         match self {
             Self::Version => unreachable!("version command is handled before JSON execution"),
-            Self::Catalog { .. } | Self::Schema { .. } | Self::PrimitiveRun { .. } => {
-                crate::primitive::dispatch(self)
-            }
+            Self::Catalog { .. }
+            | Self::Schema { .. }
+            | Self::PrimitiveRun { .. }
+            | Self::Session { .. } => crate::primitive::dispatch(self),
             Self::ArchitectureSmokeDirectDbAccess { .. }
             | Self::ArchitectureInputLift { .. }
             | Self::FeedReaderRun { .. }

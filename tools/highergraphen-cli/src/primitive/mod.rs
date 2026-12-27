@@ -16,6 +16,7 @@ mod schemas_alg;
 mod schemas_geo;
 mod schemas_opt;
 mod schemas_ver;
+pub(crate) mod session_cli;
 mod space_input;
 mod ver;
 mod ver_graph;
@@ -138,6 +139,12 @@ impl PrimitiveEnvelope {
 
 pub(crate) fn dispatch(command: &Command) -> Result<String, CliError> {
     match command {
+        Command::Session {
+            db,
+            session_id,
+            input,
+            ..
+        } => session_cli::run_session(db, session_id, input.as_deref()),
         Command::Catalog { .. } => run_catalog(),
         Command::Schema { primitive, .. } => run_schema(primitive),
         Command::PrimitiveRun {
@@ -399,7 +406,7 @@ fn extract_field_path(message: &str) -> Option<String> {
     None
 }
 
-fn read_input_text(primitive: &str, input: Option<&Path>) -> Result<String, CliError> {
+pub(crate) fn read_input_text(primitive: &str, input: Option<&Path>) -> Result<String, CliError> {
     match input {
         None => read_stdin(primitive),
         Some(path) if path.as_os_str() == "-" => read_stdin(primitive),
@@ -429,7 +436,7 @@ fn read_stdin(primitive: &str) -> Result<String, CliError> {
     Ok(buffer)
 }
 
-fn serialize_value(value: &Value, primitive: &str) -> Result<String, CliError> {
+pub(crate) fn serialize_value(value: &Value, primitive: &str) -> Result<String, CliError> {
     serde_json::to_string_pretty(value).map_err(|error| {
         primitive_error(
             primitive,

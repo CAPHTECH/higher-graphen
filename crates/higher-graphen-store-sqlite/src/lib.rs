@@ -17,6 +17,7 @@ mod read;
 mod resolution;
 mod schema;
 mod schema_migrate;
+mod session;
 mod surrogate;
 
 use codec::sql_err;
@@ -44,6 +45,7 @@ pub use mat_view::MaterializedReachSpec;
 pub use patch::SqliteSpaceTx;
 pub use resolution::AcceptedResolution;
 pub use schema::SQLITE_SCHEMA_VERSION;
+pub use session::SessionReviewRow;
 
 /// Persistent SQLite-backed store implementing [`SpaceReader`] and [`SpaceWriter`].
 pub struct SqliteSpaceStore {

@@ -25,6 +25,7 @@ impl Command {
             Some("catalog") => Self::parse_catalog(args),
             Some("schema") => Self::parse_schema(args),
             Some("primitive") => Self::parse_primitive(args),
+            Some("session") => Self::parse_session(args),
             Some("architecture") => Self::parse_architecture(args),
             Some("feed") => Self::parse_feed(args),
             Some("ddd") => Self::parse_ddd(args),
@@ -606,6 +607,43 @@ impl Command {
             ai_agent: opts.ai_agent,
             max_tokens: opts.max_tokens,
             max_items: opts.max_items,
+        })
+    }
+
+    fn parse_session(mut args: impl Iterator<Item = OsString>) -> Result<Self, CliError> {
+        let mut db = None;
+        let mut session_id = None;
+        let mut input = None;
+        let mut output = None;
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--db") => db = Some(PathBuf::from(required_segment(&mut args, "--db")?)),
+                Some("--session") => {
+                    session_id = Some(
+                        required_segment(&mut args, "--session")?
+                            .to_str()
+                            .ok_or_else(|| CliError::usage("--session must be valid UTF-8"))?
+                            .to_owned(),
+                    );
+                }
+                Some("--input") => {
+                    input = Some(PathBuf::from(required_segment(&mut args, "--input")?))
+                }
+                Some("--output") => {
+                    output = Some(PathBuf::from(required_segment(&mut args, "--output")?))
+                }
+                _ => {
+                    return Err(CliError::usage(format!(
+                        "unsupported argument {arg:?} for session"
+                    )));
+                }
+            }
+        }
+        Ok(Self::Session {
+            db: required_option(db, "--db <path> is required for session")?,
+            session_id: required_option(session_id, "--session <id> is required for session")?,
+            input,
+            output,
         })
     }
 }
