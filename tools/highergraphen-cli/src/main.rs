@@ -5,6 +5,7 @@ mod cli_error;
 mod command;
 mod command_parse;
 mod command_run;
+mod mcp;
 mod pr_review_git;
 mod pr_review_structural;
 mod primitive;
@@ -27,6 +28,7 @@ use std::{env, ffi::OsString, fs, process::ExitCode};
 pub(crate) const USAGE: &str = "usage:
   highergraphen version
   highergraphen --version
+  highergraphen mcp
   highergraphen catalog --format json [--output <path>]
   highergraphen schema <primitive> --format json [--output <path>]
   highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]
@@ -77,6 +79,9 @@ fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), CliError> {
     if matches!(&command, Command::Version) {
         println!("highergraphen {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if matches!(&command, Command::Mcp) {
+        return mcp::run_stdio();
     }
 
     let output = command.output().cloned();
