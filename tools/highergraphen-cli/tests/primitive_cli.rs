@@ -67,7 +67,7 @@ fn catalog_lists_all_six_pilot_primitives_and_schema_id() {
         .iter()
         .map(|p| p["name"].as_str().expect("name"))
         .collect();
-    assert_eq!(names.len(), 19);
+    assert_eq!(names.len(), 30);
     for core in [
         "sat",
         "argumentation",

@@ -137,6 +137,83 @@
       "modes": ["transitive_closure", "equijoin"],
       "summary": "Signed Z-set DBSP incremental equijoin and insert/delete transitive closure.",
       "schema_command": "highergraphen schema dbsp"
+    },
+    {
+      "name": "petri",
+      "category": "verification_graphs",
+      "modes": ["coverability", "invariants"],
+      "summary": "Karp-Miller coverability analysis and exact i128 P/T-invariant bases.",
+      "schema_command": "highergraphen schema petri"
+    },
+    {
+      "name": "game",
+      "category": "verification_graphs",
+      "modes": ["hodge"],
+      "summary": "N-player normal-form game exact Kronecker Hodge decomposition and Nash/cycle analysis.",
+      "schema_command": "highergraphen schema game"
+    },
+    {
+      "name": "abstract_interpretation",
+      "category": "verification_graphs",
+      "modes": ["fixpoint"],
+      "summary": "Conservative abstract-domain fixpoint iteration with widening events and loss regions.",
+      "schema_command": "highergraphen schema abstract_interpretation"
+    },
+    {
+      "name": "model_checking",
+      "category": "verification_graphs",
+      "modes": ["reachability"],
+      "summary": "Bounded finite-state reachability checking for forbidden states.",
+      "schema_command": "highergraphen schema model_checking"
+    },
+    {
+      "name": "slicing",
+      "category": "verification_graphs",
+      "modes": ["post_dominators", "backward_slice", "noninterference"],
+      "summary": "Post-dominators, backward slicing, and noninterference checks.",
+      "schema_command": "highergraphen schema slicing"
+    },
+    {
+      "name": "graph_analytics",
+      "category": "verification_graphs",
+      "modes": ["analyze", "cochange"],
+      "summary": "Graph analytics (centrality/dominators/bridges) and Unreviewed temporal co-change coupling.",
+      "schema_command": "highergraphen schema graph_analytics"
+    },
+    {
+      "name": "causal",
+      "category": "evidence_opt",
+      "modes": ["assess_pair", "assess_claim", "update_confidence"],
+      "summary": "Conservative causal assessment (correlation vs intervention) and Bayesian confidence updates.",
+      "schema_command": "highergraphen schema causal"
+    },
+    {
+      "name": "prover",
+      "category": "evidence_opt",
+      "modes": ["solve"],
+      "summary": "Built-in bounded finite Boolean prover with explicit unknown/unsupported boundaries.",
+      "schema_command": "highergraphen schema prover"
+    },
+    {
+      "name": "optimization",
+      "category": "evidence_opt",
+      "modes": ["pareto", "hitting_set", "submodular"],
+      "summary": "Pareto optimization, minimum hitting set, and submodular knapsack maximization.",
+      "schema_command": "highergraphen schema optimization"
+    },
+    {
+      "name": "mdl",
+      "category": "evidence_opt",
+      "modes": ["summarize"],
+      "summary": "Minimum Description Length (MDL) graph summarization (supernodes + corrections).",
+      "schema_command": "highergraphen schema mdl"
+    },
+    {
+      "name": "projection",
+      "category": "evidence_opt",
+      "modes": ["budgeted"],
+      "summary": "Budgeted hierarchical projection over SpaceSpec with explicit information-loss reports.",
+      "schema_command": "highergraphen schema projection"
     }
   ]
 }

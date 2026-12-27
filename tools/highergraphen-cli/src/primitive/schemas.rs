@@ -7,6 +7,8 @@ pub(crate) fn catalog_json() -> Value {
     let mut entries = catalog_core_entries();
     entries.extend(catalog_geo_entries());
     entries.extend(catalog_alg_entries());
+    entries.extend(catalog_ver_entries());
+    entries.extend(catalog_opt_entries());
     json!({
         "schema": CATALOG_SCHEMA_ID,
         "envelope_schema": ENVELOPE_SCHEMA_ID,
@@ -61,6 +63,27 @@ fn catalog_alg_entries() -> Vec<Value> {
     ]
 }
 
+fn catalog_ver_entries() -> Vec<Value> {
+    vec![
+        entry("petri", "verification_graphs", &["coverability", "invariants"], "Karp-Miller coverability analysis and exact i128 P/T-invariant bases."),
+        entry("game", "verification_graphs", &["hodge"], "N-player normal-form game exact Kronecker Hodge decomposition and Nash/cycle analysis."),
+        entry("abstract_interpretation", "verification_graphs", &["fixpoint"], "Conservative abstract-domain fixpoint iteration with widening events and loss regions."),
+        entry("model_checking", "verification_graphs", &["reachability"], "Bounded finite-state reachability checking for forbidden states."),
+        entry("slicing", "verification_graphs", &["post_dominators", "backward_slice", "noninterference"], "Post-dominators, backward slicing, and noninterference checks."),
+        entry("graph_analytics", "verification_graphs", &["analyze", "cochange"], "Graph analytics (centrality/dominators/bridges) and Unreviewed temporal co-change coupling."),
+    ]
+}
+
+fn catalog_opt_entries() -> Vec<Value> {
+    vec![
+        entry("causal", "evidence_opt", &["assess_pair", "assess_claim", "update_confidence"], "Conservative causal assessment (correlation vs intervention) and Bayesian confidence updates."),
+        entry("prover", "evidence_opt", &["solve"], "Built-in bounded finite Boolean prover with explicit unknown/unsupported boundaries."),
+        entry("optimization", "evidence_opt", &["pareto", "hitting_set", "submodular"], "Pareto optimization, minimum hitting set, and submodular knapsack maximization."),
+        entry("mdl", "evidence_opt", &["summarize"], "Minimum Description Length (MDL) graph summarization (supernodes + corrections)."),
+        entry("projection", "evidence_opt", &["budgeted"], "Budgeted hierarchical projection over SpaceSpec with explicit information-loss reports."),
+    ]
+}
+
 pub(crate) fn schema_for(name: &str) -> Option<Value> {
     match name {
         "sat" => Some(schema_sat()),
@@ -70,7 +93,9 @@ pub(crate) fn schema_for(name: &str) -> Option<Value> {
         "constraint" => Some(schema_constraint()),
         "voi" => Some(schema_voi()),
         other => super::schemas_geo::schema_for_geo(other)
-            .or_else(|| super::schemas_alg::schema_for_alg(other)),
+            .or_else(|| super::schemas_alg::schema_for_alg(other))
+            .or_else(|| super::schemas_ver::schema_for_ver(other))
+            .or_else(|| super::schemas_opt::schema_for_opt(other)),
     }
 }
 
