@@ -15,6 +15,8 @@ mod schemas;
 mod schemas_alg;
 mod schemas_geo;
 mod schemas_opt;
+mod schemas_output;
+mod schemas_output_more;
 mod schemas_ver;
 pub(crate) mod session_cli;
 mod space_input;

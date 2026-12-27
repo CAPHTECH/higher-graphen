@@ -2,10 +2,11 @@
 
 use super::spec::{
     AcceptanceStatus, Argument, ArgumentationFramework, ArgumentationOptions, ArgumentationSolver,
-    Attack, DefeasibleEvaluator, DefeasibleRule, DefeasibleTheory, Literal, Preference, ProofTag,
+    Attack, DefeasibleComparator, DefeasibleComparisonInput, DefeasibleEvaluator, DefeasibleRule,
+    DefeasibleTheory, DefeasibleTheoryBranch, DivergentAtom, Literal, Preference, ProofTag,
     RuleStrength, Superiority,
 };
-use higher_graphen_core::{Id, ReviewStatus};
+use higher_graphen_core::{Id, ReviewStatus, Severity};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn id(s: &str) -> Id {
@@ -352,4 +353,294 @@ pub fn contract_defeasible_unprioritized_conflict<E: DefeasibleEvaluator>(eval: 
         .obstructions
         .iter()
         .all(|o| o.provenance.review_status == ReviewStatus::Unreviewed));
+}
+
+fn def_rule(
+    rid: &str,
+    strength: RuleStrength,
+    antecedents: Vec<Literal>,
+    consequent: Literal,
+) -> DefeasibleRule {
+    DefeasibleRule {
+        id: id(rid),
+        strength,
+        antecedents,
+        consequent,
+        review_status: ReviewStatus::Unreviewed,
+        source: None,
+    }
+}
+
+fn pos_rule(rid: &str, ant: &str, cons: &str) -> DefeasibleRule {
+    def_rule(
+        rid,
+        RuleStrength::Defeasible,
+        vec![Literal::pos(id(ant))],
+        Literal::pos(id(cons)),
+    )
+}
+
+fn neg_rule(rid: &str, ant: &str, cons: &str) -> DefeasibleRule {
+    def_rule(
+        rid,
+        RuleStrength::Defeasible,
+        vec![Literal::pos(id(ant))],
+        Literal::neg(id(cons)),
+    )
+}
+
+fn sup(superior: &str, inferior: &str) -> Superiority {
+    Superiority {
+        superior: id(superior),
+        inferior: id(inferior),
+    }
+}
+
+fn exception_chain_branch() -> DefeasibleTheoryBranch {
+    DefeasibleTheoryBranch {
+        rules: vec![
+            pos_rule("r_base", "within_7d", "refund"),
+            neg_rule("r_opened", "opened", "refund"),
+            pos_rule("r_defective", "defective", "refund"),
+        ],
+        superiorities: vec![sup("r_opened", "r_base"), sup("r_defective", "r_opened")],
+    }
+}
+
+fn ambiguous_pair_branch(
+    pos_id: &str,
+    pos_ant: &str,
+    neg_id: &str,
+    neg_ant: &str,
+) -> DefeasibleTheoryBranch {
+    DefeasibleTheoryBranch {
+        rules: vec![
+            pos_rule(pos_id, pos_ant, "refund"),
+            neg_rule(neg_id, neg_ant, "refund"),
+        ],
+        superiorities: vec![],
+    }
+}
+
+/// Verifies agreeing branches (identical exception chain and matching `Ambiguous` tags)
+/// report zero divergences and zero obstructions.
+///
+/// Oracle: `DefeasibleComparator` postcondition specifies that `divergent_atoms` contains
+/// only atoms with `left_tag != right_tag` (so `Ambiguous == Ambiguous` and `None == None`
+/// are not divergent) and `obstructions` is empty when `divergent_atoms` is empty.
+pub fn contract_defeasible_compare_agreement<C: DefeasibleComparator>(cmp: &C) {
+    let branch = exception_chain_branch();
+    let identical = DefeasibleComparisonInput {
+        space_id: Some(id("space/def")),
+        facts: vec![
+            Literal::pos(id("within_7d")),
+            Literal::pos(id("opened")),
+            Literal::pos(id("defective")),
+        ],
+        left_theory: branch.clone(),
+        right_theory: branch,
+    };
+    let rep = cmp
+        .compare(&identical, &ArgumentationOptions::default())
+        .expect("valid identical comparison");
+    assert_eq!(rep.left_atom_tags, rep.right_atom_tags);
+    assert_eq!(
+        rep.left_atom_tags.get(&id("refund")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
+    assert!(rep.divergent_atoms.is_empty());
+    assert!(rep.obstructions.is_empty());
+
+    let both_ambiguous = DefeasibleComparisonInput {
+        space_id: Some(id("space/def")),
+        facts: vec![
+            Literal::pos(id("vip")),
+            Literal::pos(id("expired")),
+            Literal::pos(id("member")),
+            Literal::pos(id("blocked")),
+        ],
+        left_theory: ambiguous_pair_branch("l_vip", "vip", "l_expired", "expired"),
+        right_theory: ambiguous_pair_branch("r_member", "member", "r_blocked", "blocked"),
+    };
+    let amb_rep = cmp
+        .compare(&both_ambiguous, &ArgumentationOptions::default())
+        .expect("valid agreeing ambiguous comparison");
+    assert_eq!(
+        amb_rep.left_atom_tags.get(&id("refund")),
+        Some(&ProofTag::Ambiguous)
+    );
+    assert_eq!(
+        amb_rep.right_atom_tags.get(&id("refund")),
+        Some(&ProofTag::Ambiguous)
+    );
+    assert!(amb_rep.divergent_atoms.is_empty());
+    assert!(amb_rep.obstructions.is_empty());
+}
+
+fn divergent_comparison_fixture() -> DefeasibleComparisonInput {
+    DefeasibleComparisonInput {
+        space_id: Some(id("space/def")),
+        facts: vec![
+            Literal::pos(id("within_7d")),
+            Literal::pos(id("opened")),
+            Literal::pos(id("vip")),
+            Literal::pos(id("expired")),
+            Literal::pos(id("bonus")),
+        ],
+        // Deliberately insert rules in reverse atom order (`zeta`, `refund`, `alpha`).
+        left_theory: DefeasibleTheoryBranch {
+            rules: vec![
+                pos_rule("l_zeta", "bonus", "zeta"),
+                pos_rule("l_base", "within_7d", "refund"),
+                neg_rule("l_opened", "opened", "refund"),
+                pos_rule("l_alpha", "bonus", "alpha"),
+            ],
+            superiorities: vec![sup("l_opened", "l_base")],
+        },
+        right_theory: DefeasibleTheoryBranch {
+            rules: vec![
+                pos_rule("r_zeta_pos", "vip", "zeta"),
+                neg_rule("r_zeta_neg", "expired", "zeta"),
+                pos_rule("r_base", "within_7d", "refund"),
+            ],
+            superiorities: vec![],
+        },
+    }
+}
+
+/// Verifies divergent atoms are sorted deterministically and mapped to exact obstruction
+/// IDs, `ReviewStatus::Unreviewed`, and severity rules (`High` for opposite polarity,
+/// `Medium` for decided vs `Ambiguous`/`None`).
+///
+/// Oracle: `DefeasibleComparator` postconditions on `divergent_atoms` ordering,
+/// `obs/defeasible/compare/{idx}` numbering, polarity severity, and unreviewed provenance.
+pub fn contract_defeasible_compare_divergence<C: DefeasibleComparator>(cmp: &C) {
+    let rep = cmp
+        .compare(
+            &divergent_comparison_fixture(),
+            &ArgumentationOptions::default(),
+        )
+        .expect("valid divergent comparison");
+    let expected = vec![
+        DivergentAtom {
+            atom: id("alpha"),
+            left_tag: Some(ProofTag::DefeasiblyProvable),
+            right_tag: None,
+        },
+        DivergentAtom {
+            atom: id("refund"),
+            left_tag: Some(ProofTag::DefeasiblyRefuted),
+            right_tag: Some(ProofTag::DefeasiblyProvable),
+        },
+        DivergentAtom {
+            atom: id("zeta"),
+            left_tag: Some(ProofTag::DefeasiblyProvable),
+            right_tag: Some(ProofTag::Ambiguous),
+        },
+    ];
+    assert_eq!(rep.divergent_atoms, expected);
+    assert_eq!(
+        rep.left_atom_tags.get(&id("alpha")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
+    assert_eq!(rep.right_atom_tags.get(&id("alpha")), None);
+    assert_eq!(
+        rep.left_atom_tags.get(&id("refund")),
+        Some(&ProofTag::DefeasiblyRefuted)
+    );
+    assert_eq!(
+        rep.right_atom_tags.get(&id("refund")),
+        Some(&ProofTag::DefeasiblyProvable)
+    );
+    assert_eq!(rep.obstructions.len(), 3);
+    assert_eq!(rep.obstructions[0].id, id("obs/defeasible/compare/0"));
+    assert_eq!(rep.obstructions[0].severity, Severity::Medium);
+    assert_eq!(rep.obstructions[1].id, id("obs/defeasible/compare/1"));
+    assert_eq!(rep.obstructions[1].severity, Severity::High);
+    assert_eq!(rep.obstructions[2].id, id("obs/defeasible/compare/2"));
+    assert_eq!(rep.obstructions[2].severity, Severity::Medium);
+    assert!(rep
+        .obstructions
+        .iter()
+        .all(|o| o.provenance.review_status == ReviewStatus::Unreviewed));
+}
+
+/// Verifies invalid branches (duplicate rule IDs, unknown superiority references, and
+/// cyclic superiorities) are rejected whether they occur in `left_theory` or `right_theory`.
+///
+/// Oracle: `DefeasibleComparator` precondition inherits `DefeasibleEvaluator` validation
+/// rules for both branches independently.
+pub fn contract_defeasible_compare_validation<C: DefeasibleComparator>(cmp: &C) {
+    let valid = DefeasibleTheoryBranch {
+        rules: vec![def_rule(
+            "r_ok",
+            RuleStrength::Defeasible,
+            vec![],
+            Literal::pos(id("ok")),
+        )],
+        superiorities: vec![],
+    };
+    let invalid_cases = [
+        DefeasibleTheoryBranch {
+            rules: vec![
+                def_rule(
+                    "r_dup",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("a")),
+                ),
+                def_rule(
+                    "r_dup",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("b")),
+                ),
+            ],
+            superiorities: vec![],
+        },
+        DefeasibleTheoryBranch {
+            rules: vec![def_rule(
+                "r_ok",
+                RuleStrength::Defeasible,
+                vec![],
+                Literal::pos(id("a")),
+            )],
+            superiorities: vec![sup("r_missing", "r_ok")],
+        },
+        DefeasibleTheoryBranch {
+            rules: vec![
+                def_rule(
+                    "r1",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::pos(id("a")),
+                ),
+                def_rule(
+                    "r2",
+                    RuleStrength::Defeasible,
+                    vec![],
+                    Literal::neg(id("a")),
+                ),
+            ],
+            superiorities: vec![sup("r1", "r2"), sup("r2", "r1")],
+        },
+    ];
+    let opts = ArgumentationOptions::default();
+    for bad in invalid_cases {
+        let bad_left = DefeasibleComparisonInput {
+            space_id: Some(id("space/def")),
+            facts: vec![],
+            left_theory: bad.clone(),
+            right_theory: valid.clone(),
+        };
+        assert!(cmp.compare(&bad_left, &opts).is_err());
+
+        let bad_right = DefeasibleComparisonInput {
+            space_id: Some(id("space/def")),
+            facts: vec![],
+            left_theory: valid.clone(),
+            right_theory: bad,
+        };
+        assert!(cmp.compare(&bad_right, &opts).is_err());
+    }
 }

@@ -5,10 +5,12 @@ use super::{
     to_value_vec, PrimitiveEnvelope,
 };
 use crate::cli_error::CliError;
+use higher_graphen_core::Id;
 use higher_graphen_reasoning::{
     argumentation::{
-        analyze_argumentation, evaluate_defeasible_theory, ArgumentationFramework,
-        ArgumentationOptions, DefeasibleTheory,
+        analyze_argumentation, compare_defeasible_theories, evaluate_defeasible_theory,
+        ArgumentationFramework, ArgumentationOptions, DefeasibleComparisonInput, DefeasibleTheory,
+        DefeasibleTheoryBranch, Literal,
     },
     deontic::{
         check_deontic_norms, revise_belief_base, BeliefBase, DeonticContext, DeonticNorm,
@@ -208,6 +210,16 @@ enum ArgumentationRequest {
         #[serde(default)]
         options: Option<ArgumentationOptions>,
     },
+    Compare {
+        #[serde(default)]
+        space_id: Option<Id>,
+        #[serde(default)]
+        facts: Vec<Literal>,
+        left_theory: DefeasibleTheoryBranch,
+        right_theory: DefeasibleTheoryBranch,
+        #[serde(default)]
+        options: Option<ArgumentationOptions>,
+    },
 }
 
 pub(crate) fn run_argumentation(raw: &str, compact: bool) -> Result<PrimitiveEnvelope, CliError> {
@@ -218,6 +230,21 @@ pub(crate) fn run_argumentation(raw: &str, compact: bool) -> Result<PrimitiveEnv
         }
         ArgumentationRequest::Defeasible { theory, options } => {
             run_arg_defeasible(&theory, &options.unwrap_or_default(), compact)
+        }
+        ArgumentationRequest::Compare {
+            space_id,
+            facts,
+            left_theory,
+            right_theory,
+            options,
+        } => {
+            let input = DefeasibleComparisonInput {
+                space_id,
+                facts,
+                left_theory,
+                right_theory,
+            };
+            run_arg_compare(&input, &options.unwrap_or_default(), compact)
         }
     }
 }
@@ -296,6 +323,59 @@ fn run_arg_defeasible(
     )
     .with_obstructions(obs)
     .with_information_loss(omitted))
+}
+
+fn run_arg_compare(
+    input: &DefeasibleComparisonInput,
+    opts: &ArgumentationOptions,
+    compact: bool,
+) -> Result<PrimitiveEnvelope, CliError> {
+    let report = compare_defeasible_theories(input, opts)
+        .map_err(|e| domain_error("argumentation", e.to_string()))?;
+    let status = if report.divergent_atoms.is_empty() {
+        "consistent"
+    } else {
+        "obstructed"
+    };
+    let obs = to_value_vec("argumentation", &report.obstructions)?;
+    let mut result = to_json_value("argumentation", &report)?;
+    strip_object_field(&mut result, "obstructions");
+    let mut omitted = Vec::new();
+    if compact {
+        strip_empty_arrays_and_objects(&mut result, &mut omitted);
+        strip_empty_compare_fields(&mut result, &mut omitted);
+    }
+    Ok(PrimitiveEnvelope::new(
+        "argumentation",
+        "compare",
+        status,
+        "exact",
+        format!(
+            "Compared {} left and {} right atom tag(s); {} divergent atom(s).",
+            report.left_atom_tags.len(),
+            report.right_atom_tags.len(),
+            report.divergent_atoms.len()
+        ),
+        result,
+    )
+    .with_obstructions(obs)
+    .with_information_loss(omitted))
+}
+
+fn strip_empty_compare_fields(value: &mut serde_json::Value, omitted: &mut Vec<&'static str>) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    for key in ["left_atom_tags", "right_atom_tags", "divergent_atoms"] {
+        let is_empty = obj.get(key).is_some_and(|entry| {
+            entry.as_array().is_some_and(Vec::is_empty)
+                || entry.as_object().is_some_and(serde_json::Map::is_empty)
+        });
+        if is_empty {
+            obj.remove(key);
+            omitted.push(key);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

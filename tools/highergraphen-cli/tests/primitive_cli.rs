@@ -386,4 +386,344 @@ fn deontic_entrenchment_supersession_cli_contract() {
             "reason": "higher_entrenchment"
         })
     );
+    assert_result_matches_output_schema("deontic", "check", &default_payload);
+}
+
+fn assert_result_matches_output_schema(primitive: &str, mode: &str, payload: &Value) {
+    let schema = parse_stdout(&run_cli(&["schema", primitive, "--format", "json"], None));
+    let mode_key = format!("mode={mode}");
+    let declared = schema["output_schema"][&mode_key]
+        .as_object()
+        .unwrap_or_else(|| panic!("{primitive} missing output_schema.{mode_key}"));
+    let env = parse_stdout(&run_cli(
+        &["primitive", primitive],
+        Some(&payload.to_string()),
+    ));
+    assert_eq!(env["primitive"], primitive);
+    assert_eq!(env["mode"], mode);
+    if env["result"].is_null() {
+        return;
+    }
+    let result_obj = env["result"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{primitive}/{mode} result should be object or null"));
+    for key in result_obj.keys() {
+        assert!(
+            declared.contains_key(key),
+            "{primitive}/{mode} emitted undeclared key {key:?}; declared={:?}",
+            declared.keys().collect::<Vec<_>>()
+        );
+    }
+    for (key, desc) in declared {
+        let optional = desc.as_str().is_some_and(|s| s.starts_with("optional"));
+        if !optional {
+            assert!(
+                result_obj.contains_key(key),
+                "{primitive}/{mode} missing required declared key {key:?}; got={:?}",
+                result_obj.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn all_thirty_primitives_expose_output_schema_covering_every_mode() {
+    let catalog = parse_stdout(&run_cli(&["catalog", "--format", "json"], None));
+    let entries = catalog["primitives"].as_array().expect("primitives array");
+    assert_eq!(entries.len(), 30);
+
+    for entry in entries {
+        let name = entry["name"].as_str().expect("primitive name");
+        let schema = parse_stdout(&run_cli(&["schema", name, "--format", "json"], None));
+        let out_schema = schema["output_schema"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name} missing output_schema object"));
+        let modes = schema["modes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} missing modes array"));
+        assert!(!modes.is_empty(), "{name} modes should be non-empty");
+        for mode in modes {
+            let mode_name = mode.as_str().expect("mode string");
+            let key = format!("mode={mode_name}");
+            assert!(
+                out_schema.contains_key(&key),
+                "{name} output_schema missing {key}; keys={:?}",
+                out_schema.keys().collect::<Vec<_>>()
+            );
+        }
+        let example = &schema["example_input"];
+        let env = parse_stdout(&run_cli(
+            &["primitive", name],
+            Some(&serde_json::to_string(example).expect("serialize example")),
+        ));
+        let mode = env["mode"].as_str().expect("envelope mode");
+        assert_result_matches_output_schema(name, mode, example);
+    }
+}
+
+#[test]
+fn nl_primitives_match_declared_output_schema_keys() {
+    let unsat_sat = json!({
+        "clauses": [
+            { "id": "c1", "literals": [{ "variable": "a", "negated": false }] },
+            { "id": "c2", "literals": [{ "variable": "a", "negated": true }] }
+        ]
+    });
+    for mode in ["analyze", "solve", "mus", "mcs"] {
+        assert_result_matches_output_schema(
+            "sat",
+            mode,
+            &json!({ "mode": mode, "formula": unsat_sat }),
+        );
+    }
+    assert_result_matches_output_schema(
+        "argumentation",
+        "framework",
+        &json!({
+            "mode": "framework",
+            "framework": {
+                "arguments": [{ "id": "a" }, { "id": "b" }],
+                "attacks": [{ "attacker": "a", "target": "b" }]
+            }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "argumentation",
+        "defeasible",
+        &json!({
+            "mode": "defeasible",
+            "theory": {
+                "facts": [{ "atom": "p", "negated": false }],
+                "rules": [{
+                    "id": "r1",
+                    "strength": "defeasible",
+                    "antecedents": [{ "atom": "p", "negated": false }],
+                    "consequent": { "atom": "q", "negated": false }
+                }]
+            }
+        }),
+    );
+    assert_result_matches_output_schema("argumentation", "compare", &compare_payload_fixture());
+}
+
+#[test]
+fn nl_ontology_deontic_constraint_voi_match_declared_output_schema_keys() {
+    assert_result_matches_output_schema(
+        "ontology",
+        "classify",
+        &json!({
+            "ontology": {
+                "tbox": [{ "id": "a1", "kind": { "sub_class_of": { "sub": "dog", "sup": "mammal" } } }],
+                "abox": [{ "concept_assertion": { "id": "f1", "individual": "fido", "concept": "dog" } }]
+            }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "deontic",
+        "check",
+        &json!({
+            "mode": "check",
+            "norms": [{
+                "id": "n1", "scope": "s", "conditions": [],
+                "modality": "permission", "target": { "action": "x", "negated": false },
+                "entrenchment": 1, "effective_version": 1
+            }],
+            "context": { "active_conditions": [], "supersedes_lower_versions": false }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "deontic",
+        "revise",
+        &json!({
+            "mode": "revise",
+            "base": { "items": [{ "id": "b1", "proposition": "p", "negated": false, "entrenchment": 1, "version": 1 }] },
+            "operation": { "revise": { "id": "b2", "proposition": "p", "negated": true, "entrenchment": 2, "version": 2 } }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "constraint",
+        "difference",
+        &json!({
+            "mode": "difference",
+            "system": { "constraints": [{ "id": "c1", "lhs": "b", "rhs": "a", "upper_bound": 5 }] }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "constraint",
+        "interval",
+        &json!({
+            "mode": "interval",
+            "problem": {
+                "domains": {
+                    "x": { "lo": [0, "closed"], "hi": [10, "closed"], "excluded": [] },
+                    "y": { "lo": [5, "closed"], "hi": [15, "closed"], "excluded": [] }
+                },
+                "constraints": [{ "id": "c1", "lhs": "x", "op": "le", "rhs": "y" }]
+            }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "constraint",
+        "allen",
+        &json!({
+            "mode": "allen",
+            "network": {
+                "intervals": ["a", "b"],
+                "edges": [{ "id": "e1", "from": "a", "to": "b", "relations": ["before"] }]
+            }
+        }),
+    );
+    assert_result_matches_output_schema(
+        "voi",
+        "multi_claim",
+        &json!({
+            "claims": [{ "claim_id": "c1", "prior_confidence": 0.5, "posterior_confidence": 0.5, "uncertainty_measure": "binary_entropy" }],
+            "actions": [{ "id": "q1", "target_claim_ids": ["c1"], "estimated_cost": 0.1, "expected_posterior_confidence": 0.9 }]
+        }),
+    );
+}
+
+fn compare_payload_fixture() -> Value {
+    json!({
+        "mode": "compare",
+        "space_id": "space/cli-compare",
+        "facts": [
+            { "atom": "within_7d", "negated": false },
+            { "atom": "opened", "negated": false },
+            { "atom": "verified", "negated": false }
+        ],
+        "left_theory": {
+            "rules": [
+                { "id": "l_ok", "strength": "defeasible", "antecedents": [{ "atom": "verified", "negated": false }], "consequent": { "atom": "eligible", "negated": false } },
+                { "id": "l_base", "strength": "defeasible", "antecedents": [{ "atom": "within_7d", "negated": false }], "consequent": { "atom": "refund", "negated": false } },
+                { "id": "l_opened", "strength": "defeasible", "antecedents": [{ "atom": "opened", "negated": false }], "consequent": { "atom": "refund", "negated": true } }
+            ],
+            "superiorities": [{ "superior": "l_opened", "inferior": "l_base" }]
+        },
+        "right_theory": {
+            "rules": [
+                { "id": "r_ok", "strength": "defeasible", "antecedents": [{ "atom": "verified", "negated": false }], "consequent": { "atom": "eligible", "negated": false } },
+                { "id": "r_base", "strength": "defeasible", "antecedents": [{ "atom": "within_7d", "negated": false }], "consequent": { "atom": "refund", "negated": false } }
+            ],
+            "superiorities": []
+        }
+    })
+}
+
+#[test]
+fn argumentation_compare_cli_reports_agreement_divergence_and_compact() {
+    let agree = json!({
+        "mode": "compare",
+        "facts": [{ "atom": "verified", "negated": false }],
+        "left_theory": {
+            "rules": [{ "id": "l_ok", "strength": "defeasible", "antecedents": [{ "atom": "verified", "negated": false }], "consequent": { "atom": "eligible", "negated": false } }],
+            "superiorities": []
+        },
+        "right_theory": {
+            "rules": [{ "id": "r_ok", "strength": "defeasible", "antecedents": [{ "atom": "verified", "negated": false }], "consequent": { "atom": "eligible", "negated": false } }],
+            "superiorities": []
+        }
+    });
+    let agree_env = parse_stdout(&run_cli(
+        &["primitive", "argumentation"],
+        Some(&agree.to_string()),
+    ));
+    assert_eq!(agree_env["mode"], "compare");
+    assert_eq!(agree_env["status"], "consistent");
+    assert_eq!(agree_env["proof_determinism"], "exact");
+    assert_eq!(agree_env["result"]["divergent_atoms"], json!([]));
+    assert_eq!(agree_env["obstructions"], json!([]));
+    assert!(agree_env["result"].get("obstructions").is_none());
+
+    let compact_agree = parse_stdout(&run_cli(
+        &["primitive", "argumentation", "--compact"],
+        Some(&agree.to_string()),
+    ));
+    assert_eq!(compact_agree["status"], "consistent");
+    assert!(compact_agree["result"].get("divergent_atoms").is_none());
+    assert_eq!(
+        compact_agree["information_loss"]["omitted_fields"],
+        json!(["divergent_atoms"])
+    );
+
+    let div_env = parse_stdout(&run_cli(
+        &["primitive", "argumentation"],
+        Some(&compare_payload_fixture().to_string()),
+    ));
+    assert_eq!(div_env["status"], "obstructed");
+    assert_eq!(div_env["candidate_review_status"], "unreviewed");
+    assert_eq!(
+        div_env["result"]["left_atom_tags"]["eligible"],
+        "defeasibly_provable"
+    );
+    assert_eq!(
+        div_env["result"]["right_atom_tags"]["eligible"],
+        "defeasibly_provable"
+    );
+    assert_eq!(
+        div_env["result"]["divergent_atoms"],
+        json!([{
+            "atom": "refund",
+            "left_tag": "defeasibly_refuted",
+            "right_tag": "defeasibly_provable"
+        }])
+    );
+    assert!(div_env["result"].get("obstructions").is_none());
+    assert_eq!(div_env["obstructions"].as_array().expect("obs").len(), 1);
+    assert_eq!(
+        div_env["obstructions"][0]["provenance"]["review_status"],
+        "unreviewed"
+    );
+    assert_clean_obstructions(&div_env);
+}
+
+#[test]
+fn semiring_modes_declare_and_emit_distinct_value_shapes() {
+    let schema = parse_stdout(&run_cli(&["schema", "semiring", "--format", "json"], None));
+    assert!(schema["output_schema"]["mode=tropical_min"]["values"]
+        .as_str()
+        .expect("tropical values")
+        .contains("u64 | null"));
+    assert!(schema["output_schema"]["mode=confidence"]["values"]
+        .as_str()
+        .expect("confidence values")
+        .contains("u32"));
+    assert!(schema["output_schema"]["mode=why_provenance"]["values"]
+        .as_str()
+        .expect("why_provenance values")
+        .contains("monomials"));
+
+    let space = json!({
+        "nodes": ["a", "b"],
+        "edges": [{ "id": "e1", "from": "a", "to": "b", "weight": 0.5 }]
+    });
+    let trop = json!({ "mode": "tropical_min", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "tropical_min", &trop);
+    let trop_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&trop.to_string()),
+    ));
+    let trop_val = &trop_env["result"]["values"]["b"];
+    assert!(trop_val.is_u64() || trop_val.is_null());
+
+    let conf = json!({ "mode": "confidence", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "confidence", &conf);
+    let conf_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&conf.to_string()),
+    ));
+    assert_eq!(conf_env["result"]["values"]["b"], json!(500_000));
+
+    let prov = json!({ "mode": "why_provenance", "space": space, "seed_cell_ids": ["a"] });
+    assert_result_matches_output_schema("semiring", "why_provenance", &prov);
+    let prov_env = parse_stdout(&run_cli(
+        &["primitive", "semiring"],
+        Some(&prov.to_string()),
+    ));
+    let b_prov = prov_env["result"]["values"]["b"]
+        .as_object()
+        .expect("why_provenance object");
+    assert_eq!(b_prov["monomials"], json!([["e1"]]));
+    assert!(b_prov["max_monomials"].is_u64());
+    assert!(b_prov["truncated"].is_boolean());
 }
