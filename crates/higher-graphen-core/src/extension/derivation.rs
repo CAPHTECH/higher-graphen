@@ -202,8 +202,8 @@ impl Derivation {
 
     /// Returns this derivation with the supplied premise review floor.
     pub fn with_premise_review_floor(mut self, floor: ReviewStatus) -> Self {
-        let _ = (&mut self, floor);
-        todo!("BoDD Phase B")
+        self.premise_review_floor = Some(floor);
+        self
     }
 
     /// Computes the weakest acceptance-strength review status across `self.premises`.
@@ -219,8 +219,20 @@ impl Derivation {
         &self,
         premises: &dyn PremiseStatusLookup,
     ) -> Result<ReviewStatus> {
-        let _ = (self, premises);
-        todo!("BoDD Phase B")
+        let Some((first, rest)) = self.premises.split_first() else {
+            return Err(CoreError::malformed_field(
+                "premises",
+                "derivation requires at least one premise to compute review floor",
+            ));
+        };
+        let mut floor = lookup_premise_status(premises, first)?;
+        for premise_id in rest {
+            let status = lookup_premise_status(premises, premise_id)?;
+            if review_status_rank(status) < review_status_rank(floor) {
+                floor = status;
+            }
+        }
+        Ok(floor)
     }
 
     /// Validates conditions required before treating the derivation as accepted.
@@ -291,12 +303,49 @@ impl Derivation {
     /// - Rejects any premise whose review status is not `ReviewStatus::Accepted` with
     ///   `CoreError::MalformedField` on field `"premises"`.
     pub fn validate_acceptance_with(&self, premises: &dyn PremiseStatusLookup) -> Result<()> {
-        let _ = (self, premises);
-        todo!("BoDD Phase B")
+        self.validate_acceptance()?;
+        let floor = self.compute_premise_review_floor(premises)?;
+        if floor != ReviewStatus::Accepted {
+            return Err(CoreError::malformed_field(
+                "premises",
+                "accepted derivation requires all premises to have accepted review status",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_provenance_and_floor(&self) -> Result<()> {
-        let _ = self;
-        todo!("BoDD Phase B")
+        self.provenance.validate()?;
+        if let Some(floor) = self.premise_review_floor {
+            if floor != ReviewStatus::Accepted {
+                return Err(CoreError::malformed_field(
+                    "premise_review_floor",
+                    "accepted derivation requires an accepted premise_review_floor",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lookup_premise_status(
+    premises: &dyn PremiseStatusLookup,
+    premise_id: &Id,
+) -> Result<ReviewStatus> {
+    premises.premise_review_status(premise_id).ok_or_else(|| {
+        CoreError::malformed_field(
+            "premises",
+            format!("unknown premise review status for '{premise_id}'"),
+        )
+    })
+}
+
+fn review_status_rank(status: ReviewStatus) -> u8 {
+    match status {
+        ReviewStatus::Rejected => 0,
+        ReviewStatus::Candidate => 1,
+        ReviewStatus::Unreviewed => 2,
+        ReviewStatus::Reviewed => 3,
+        ReviewStatus::Accepted => 4,
     }
 }

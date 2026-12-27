@@ -1,6 +1,5 @@
 use crate::text::{normalize_optional_text, normalize_optional_text_ref};
-use crate::Result;
-use crate::{Confidence, ReviewStatus, SourceRef};
+use crate::{Confidence, CoreError, Result, ReviewStatus, SourceKind, SourceRef};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Source, extraction, confidence, and review metadata for a structure.
@@ -164,8 +163,16 @@ fn validate_review_attribution(
     review_status: ReviewStatus,
     reviewer_id: Option<&str>,
 ) -> Result<()> {
-    let _ = (source, review_status, reviewer_id);
-    todo!("BoDD Phase B: enforce accepted AI reviewer_id")
+    if review_status == ReviewStatus::Accepted
+        && source.kind == SourceKind::Ai
+        && reviewer_id.is_none()
+    {
+        return Err(CoreError::malformed_field(
+            "reviewer_id",
+            "accepted AI provenance requires a reviewer_id",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
