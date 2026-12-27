@@ -1,10 +1,11 @@
 //! Dung abstract argumentation framework and priority-aware defeasible logic.
 //!
 //! Persistent BoDD boundary (`mod.rs`, `spec.rs`, `conformance.rs`) is separated
-//! from volatile implementation modules (`impl_af.rs`, `impl_defeasible.rs`).
+//! from volatile implementation modules (`impl_af.rs`, `impl_defeasible.rs`, `impl_compare.rs`).
 
 pub mod conformance;
 mod impl_af;
+mod impl_compare;
 mod impl_defeasible;
 pub mod spec;
 
@@ -28,4 +29,12 @@ pub fn evaluate_defeasible_theory(
     options: &ArgumentationOptions,
 ) -> Result<DefeasibleReport> {
     DefaultDefeasibleEvaluator.evaluate(theory, options)
+}
+
+/// Compares two defeasible theory branches over shared facts using [`DefaultDefeasibleEvaluator`].
+pub fn compare_defeasible_theories(
+    input: &DefeasibleComparisonInput,
+    options: &ArgumentationOptions,
+) -> Result<DefeasibleComparisonReport> {
+    DefaultDefeasibleEvaluator.compare(input, options)
 }

@@ -3,7 +3,7 @@
 use higher_graphen_core::{Id, ReviewStatus};
 use higher_graphen_reasoning::argumentation::{
     conformance, Argument, ArgumentationFramework, ArgumentationOptions, ArgumentationSolver,
-    Attack, DefaultArgumentationSolver, DefaultDefeasibleEvaluator,
+    Attack, DefaultArgumentationSolver, DefaultDefeasibleEvaluator, DefeasibleComparisonInput,
 };
 use proptest::prelude::*;
 
@@ -322,4 +322,55 @@ fn r2_h4_undefeated_defeater_blocks_opposite_without_establishing_complement() {
     assert!(!rep.provable_negative.contains(&id("p")));
     assert!(rep.ambiguous_atoms.contains(&id("p")));
     assert_eq!(rep.atom_tags.get(&id("p")), Some(&ProofTag::Ambiguous));
+}
+
+#[test]
+fn defeasible_compare_agreement() {
+    conformance::contract_defeasible_compare_agreement(&DefaultDefeasibleEvaluator);
+}
+
+#[test]
+fn defeasible_compare_divergence() {
+    conformance::contract_defeasible_compare_divergence(&DefaultDefeasibleEvaluator);
+}
+
+#[test]
+fn defeasible_compare_validation() {
+    conformance::contract_defeasible_compare_validation(&DefaultDefeasibleEvaluator);
+}
+
+#[test]
+fn defeasible_comparison_input_serde_contract() {
+    let minimal = r#"{
+        "facts": [],
+        "left_theory": { "rules": [], "superiorities": [] },
+        "right_theory": { "rules": [], "superiorities": [] }
+    }"#;
+    let parsed: DefeasibleComparisonInput =
+        serde_json::from_str(minimal).expect("optional space_id allowed");
+    assert_eq!(parsed.space_id, None);
+    assert!(serde_json::to_string(&parsed)
+        .expect("serialize")
+        .contains("left_theory"));
+
+    let with_space = r#"{
+        "space_id": "space/compare",
+        "facts": [],
+        "left_theory": {},
+        "right_theory": {}
+    }"#;
+    let parsed_space: DefeasibleComparisonInput =
+        serde_json::from_str(with_space).expect("space_id and defaults allowed");
+    assert_eq!(
+        parsed_space.space_id,
+        Some(Id::new("space/compare").expect("id"))
+    );
+
+    let unknown_field = r#"{
+        "facts": [],
+        "left_theory": {},
+        "right_theory": {},
+        "unexpected": true
+    }"#;
+    assert!(serde_json::from_str::<DefeasibleComparisonInput>(unknown_field).is_err());
 }

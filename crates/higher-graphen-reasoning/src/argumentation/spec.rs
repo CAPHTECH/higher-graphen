@@ -302,6 +302,66 @@ pub struct DefeasibleReport {
     pub obstructions: Vec<Obstruction>,
 }
 
+/// One branch of rules and superiority relations evaluated in a dual-theory comparison.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefeasibleTheoryBranch {
+    /// Labeled strict, defeasible, and defeater rules belonging to this branch.
+    #[serde(default)]
+    pub rules: Vec<DefeasibleRule>,
+    /// Explicit superiority relations (`superior > inferior`) belonging to this branch.
+    #[serde(default)]
+    pub superiorities: Vec<Superiority>,
+}
+
+/// Input payload comparing two defeasible theory branches over shared facts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefeasibleComparisonInput {
+    /// Optional owning space identifier shared by both evaluations and emitted obstructions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<Id>,
+    /// Established indisputable facts shared by both branches.
+    #[serde(default)]
+    pub facts: Vec<Literal>,
+    /// Left defeasible theory branch (rules and superiorities).
+    pub left_theory: DefeasibleTheoryBranch,
+    /// Right defeasible theory branch (rules and superiorities).
+    pub right_theory: DefeasibleTheoryBranch,
+}
+
+/// Atom whose proof tag differs between left and right defeasible theory branches.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DivergentAtom {
+    /// Identifier of the divergent atom.
+    pub atom: Id,
+    /// Proof tag produced by the left branch (`None` when undecided).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_tag: Option<ProofTag>,
+    /// Proof tag produced by the right branch (`None` when undecided).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_tag: Option<ProofTag>,
+}
+
+/// Deterministic report produced by [`DefeasibleComparator::compare`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefeasibleComparisonReport {
+    /// Proof tags produced by evaluating `left_theory` over the shared `facts` and `space_id`.
+    #[serde(default)]
+    pub left_atom_tags: BTreeMap<Id, ProofTag>,
+    /// Proof tags produced by evaluating `right_theory` over the shared `facts` and `space_id`.
+    #[serde(default)]
+    pub right_atom_tags: BTreeMap<Id, ProofTag>,
+    /// Atoms sorted by `atom` whose left and right proof tags differ.
+    #[serde(default)]
+    pub divergent_atoms: Vec<DivergentAtom>,
+    /// One deterministic `ReviewStatus::Unreviewed` obstruction per divergent atom.
+    #[serde(default)]
+    pub obstructions: Vec<Obstruction>,
+}
+
 /// Contract trait for Dung abstract argumentation solvers.
 ///
 /// Preconditions:
@@ -342,6 +402,37 @@ pub trait DefeasibleEvaluator {
         theory: &DefeasibleTheory,
         options: &ArgumentationOptions,
     ) -> Result<DefeasibleReport>;
+}
+
+/// Contract trait for comparing two defeasible theory branches over shared facts.
+///
+/// Preconditions:
+/// - Both `input.left_theory` and `input.right_theory`, when combined with `input.facts`
+///   and `input.space_id`, satisfy [`DefeasibleEvaluator`] preconditions: unique rule IDs
+///   within each branch, valid superiority references within each branch, and acyclic
+///   superiority graphs.
+///
+/// Postconditions:
+/// - `left_atom_tags` and `right_atom_tags` equal the `atom_tags` obtained by evaluating
+///   each branch independently over the shared `facts` and `space_id`.
+/// - `divergent_atoms` is sorted deterministically by `atom` and contains every atom where
+///   `left_atom_tags.get(atom) != right_atom_tags.get(atom)` (including decided `Some(_)`
+///   vs undecided `None`). Agreeing `Ambiguous == Ambiguous` (or both undecided
+///   `None == None`) is NOT divergent.
+/// - `obstructions` contains one deterministic `ReviewStatus::Unreviewed` obstruction per
+///   divergent atom (with id `obs/defeasible/compare/{idx}`, empty when `divergent_atoms`
+///   is empty). Opposite-polarity conclusions (`DefiniteProvable`/`DefeasiblyProvable` vs
+///   `DefiniteRefuted`/`DefeasiblyRefuted`) use `Severity::High`; all other divergences
+///   (e.g., decided vs `Ambiguous`/`None`) use `Severity::Medium`.
+/// - When `input.space_id` is `None`, emitted obstructions default to `space/defeasible`
+///   matching [`DefeasibleEvaluator`].
+pub trait DefeasibleComparator {
+    /// Compares `input.left_theory` and `input.right_theory` over shared facts.
+    fn compare(
+        &self,
+        input: &DefeasibleComparisonInput,
+        options: &ArgumentationOptions,
+    ) -> Result<DefeasibleComparisonReport>;
 }
 
 /// Helper building a deterministic `ReviewStatus::Unreviewed` obstruction for argumentation findings.
