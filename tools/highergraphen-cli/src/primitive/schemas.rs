@@ -32,7 +32,7 @@ fn entry(name: &str, category: &str, modes: &[&str], summary: &str) -> Value {
 fn catalog_core_entries() -> Vec<Value> {
     vec![
         entry("sat", "nl_logic", &["analyze", "solve", "mus", "mcs"], "Deterministic DPLL CNF SAT solver with exact MUS core and unreviewed MCS repairs."),
-        entry("argumentation", "nl_logic", &["framework", "defeasible"], "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic."),
+        entry("argumentation", "nl_logic", &["framework", "defeasible", "compare"], "Dung argumentation extensions (grounded/preferred/stable), priority-aware defeasible logic, and dual-theory defeasible comparison."),
         entry("ontology", "nl_logic", &["classify"], "Polynomial-time EL_bot description logic TBox subsumption, ABox consistency, and minimal justifications."),
         entry("deontic", "nl_logic", &["check", "revise"], "Conditional O/P/F norm conflict checker (P(a) & P(~a) is consistent) and versioned entrenchment AGM belief revision."),
         entry("constraint", "nl_logic", &["difference", "interval", "allen"], "Exact i64 difference constraints (lhs - rhs <= bound with negative-cycle witness), AC-3 interval CSP, and Allen 13-relation PC-2."),
@@ -85,7 +85,7 @@ fn catalog_opt_entries() -> Vec<Value> {
 }
 
 pub(crate) fn schema_for(name: &str) -> Option<Value> {
-    match name {
+    let mut schema = match name {
         "sat" => Some(schema_sat()),
         "argumentation" => Some(schema_argumentation()),
         "ontology" => Some(schema_ontology()),
@@ -96,7 +96,14 @@ pub(crate) fn schema_for(name: &str) -> Option<Value> {
             .or_else(|| super::schemas_alg::schema_for_alg(other))
             .or_else(|| super::schemas_ver::schema_for_ver(other))
             .or_else(|| super::schemas_opt::schema_for_opt(other)),
+    }?;
+    if let (Some(obj), Some(out_schema)) = (
+        schema.as_object_mut(),
+        super::schemas_output::output_schema_for(name),
+    ) {
+        obj.insert("output_schema".to_owned(), out_schema);
     }
+    Some(schema)
 }
 
 fn schema_sat() -> Value {
@@ -137,13 +144,14 @@ fn schema_sat() -> Value {
 fn schema_argumentation() -> Value {
     json!({
         "primitive": "argumentation",
-        "description": "Analyzes Dung abstract argumentation frameworks or priority-aware defeasible rule/exception/counter-exception theories.",
-        "modes": ["framework", "defeasible"],
+        "description": "Analyzes Dung abstract argumentation frameworks, priority-aware defeasible theories, or compares two defeasible branches over shared facts.",
+        "modes": ["framework", "defeasible", "compare"],
         "notes": [
             "In 'defeasible' mode: rule strength is 'strict' | 'defeasible' | 'defeater'.",
             "Declare overrides via superiorities: [{ superior: rule_id, inferior: rule_id }].",
             "Counter-exceptions reinstate consistent base rules: only actually overridden rules appear in overridden_rules.",
-            "Pass --compact to omit empty extension/obstruction collections."
+            "In 'compare' mode: evaluate left_theory and right_theory over shared facts and optional space_id; emit sorted divergent_atoms and Unreviewed obstructions (High for opposite polarity, Medium otherwise).",
+            "Pass --compact to omit empty extension/obstruction/comparison collections."
         ],
         "input_schema": {
             "mode=framework": {
@@ -168,6 +176,20 @@ fn schema_argumentation() -> Value {
                     }],
                     "superiorities": [{ "superior": "rule Id", "inferior": "rule Id" }]
                 }
+            },
+            "mode=compare": {
+                "mode": "compare",
+                "space_id": "optional string Id",
+                "facts": [{ "atom": "string Id", "negated": "bool" }],
+                "left_theory": {
+                    "rules": ["DefeasibleRule"],
+                    "superiorities": [{ "superior": "rule Id", "inferior": "rule Id" }]
+                },
+                "right_theory": {
+                    "rules": ["DefeasibleRule"],
+                    "superiorities": [{ "superior": "rule Id", "inferior": "rule Id" }]
+                },
+                "options": "optional ArgumentationOptions"
             }
         },
         "example_input": {
