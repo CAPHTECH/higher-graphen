@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "highergraphen.ai_agent.projection.v1",
+  "title": "HigherGraphen AI Agent Next-Action Projection v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "audience",
+    "primitive",
+    "mode",
+    "status",
+    "proof_determinism",
+    "candidate_review_status",
+    "summary",
+    "minimal_witnesses",
+    "unreviewed_candidates",
+    "next_questions",
+    "information_loss"
+  ],
+  "properties": {
+    "schema": { "const": "highergraphen.ai_agent.projection.v1" },
+    "audience": { "const": "ai_agent" },
+    "primitive": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "enum": ["consistent", "obstructed", "bounded_unknown"] },
+    "proof_determinism": { "type": "string", "minLength": 1 },
+    "candidate_review_status": { "type": "string", "enum": ["none", "unreviewed"] },
+    "summary": { "type": "string", "minLength": 1 },
+    "minimal_witnesses": { "type": "array", "items": { "type": "object" } },
+    "unreviewed_candidates": { "type": "array", "items": { "type": "object" } },
+    "next_questions": { "type": "array", "items": { "type": "object" } },
+    "information_loss": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "omitted_witness_count",
+        "omitted_candidate_count",
+        "omitted_question_count",
+        "estimated_tokens_used",
+        "budget_enforced"
+      ],
+      "properties": {
+        "omitted_witness_count": { "type": "integer", "minimum": 0 },
+        "omitted_candidate_count": { "type": "integer", "minimum": 0 },
+        "omitted_question_count": { "type": "integer", "minimum": 0 },
+        "omitted_fields": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "estimated_tokens_used": { "type": "integer", "minimum": 0 },
+        "max_tokens": { "type": "integer", "minimum": 0 },
+        "budget_enforced": { "type": "boolean" }
+      }
+    }
+  }
+}

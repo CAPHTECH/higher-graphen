@@ -3,7 +3,7 @@
   "envelope_schema": "highergraphen.primitive.envelope.v1",
   "error_schema": "highergraphen.primitive.error.v1",
   "supports_compact": true,
-  "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]",
+  "invocation": "highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]",
   "primitives": [
     {
       "name": "sat",

@@ -29,7 +29,7 @@ pub(crate) const USAGE: &str = "usage:
   highergraphen --version
   highergraphen catalog --format json [--output <path>]
   highergraphen schema <primitive> --format json [--output <path>]
-  highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact]
+  highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]
   highergraphen architecture smoke direct-db-access --format json [--output <path>]
   highergraphen architecture input lift --input <path> --format json [--output <path>]
   highergraphen feed reader run --input <path> --format json [--output <path>]

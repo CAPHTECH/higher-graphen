@@ -1,9 +1,11 @@
 //! Projection definitions, selectors, results, and renderers for HigherGraphen.
 
+pub mod ai_agent;
 pub mod budgeted;
 mod correspondence;
 mod loss_metrics;
 
+pub use ai_agent::*;
 pub use budgeted::*;
 
 pub use correspondence::{
