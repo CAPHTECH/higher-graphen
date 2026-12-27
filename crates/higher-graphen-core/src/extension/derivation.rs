@@ -2,6 +2,31 @@ use super::common::LifecycleStatus;
 use crate::text::normalize_required_text;
 use crate::{CoreError, Id, Provenance, Result, ReviewStatus};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+
+/// Lookup port supplying the review status of derivation premises.
+pub trait PremiseStatusLookup {
+    /// Returns the review status for `premise_id`, or `None` if unknown.
+    fn premise_review_status(&self, premise_id: &Id) -> Option<ReviewStatus>;
+}
+
+impl PremiseStatusLookup for BTreeMap<Id, ReviewStatus> {
+    fn premise_review_status(&self, premise_id: &Id) -> Option<ReviewStatus> {
+        self.get(premise_id).copied()
+    }
+}
+
+impl PremiseStatusLookup for HashMap<Id, ReviewStatus> {
+    fn premise_review_status(&self, premise_id: &Id) -> Option<ReviewStatus> {
+        self.get(premise_id).copied()
+    }
+}
+
+impl<T: PremiseStatusLookup + ?Sized> PremiseStatusLookup for &T {
+    fn premise_review_status(&self, premise_id: &Id) -> Option<ReviewStatus> {
+        (**self).premise_review_status(premise_id)
+    }
+}
 
 /// Inference verifier category for a derivation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -144,6 +169,9 @@ pub struct Derivation {
     pub provenance: Provenance,
     /// Review lifecycle state.
     pub review_status: LifecycleStatus,
+    /// Weakest acceptance-strength review status among this derivation's premises, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premise_review_floor: Option<ReviewStatus>,
 }
 
 impl Derivation {
@@ -168,11 +196,44 @@ impl Derivation {
             failure_mode: DerivationFailureMode::None,
             provenance,
             review_status: LifecycleStatus::Candidate,
+            premise_review_floor: None,
         }
     }
 
+    /// Returns this derivation with the supplied premise review floor.
+    pub fn with_premise_review_floor(mut self, floor: ReviewStatus) -> Self {
+        let _ = (&mut self, floor);
+        todo!("BoDD Phase B")
+    }
+
+    /// Computes the weakest acceptance-strength review status across `self.premises`.
+    ///
+    /// Contract:
+    /// - Uses explicit acceptance-strength rank:
+    ///   `Rejected < Candidate < Unreviewed < Reviewed < Accepted`
+    ///   (NOT `ReviewStatus`'s derived `Ord`, where `Reviewed < Rejected`).
+    /// - Rejects empty `self.premises` with `CoreError::MalformedField` on field `"premises"`.
+    /// - Rejects any premise whose status is `None` in `premises` with
+    ///   `CoreError::MalformedField` on field `"premises"`.
+    pub fn compute_premise_review_floor(
+        &self,
+        premises: &dyn PremiseStatusLookup,
+    ) -> Result<ReviewStatus> {
+        let _ = (self, premises);
+        todo!("BoDD Phase B")
+    }
+
     /// Validates conditions required before treating the derivation as accepted.
+    ///
+    /// Contract:
+    /// - Validates `self.provenance.validate()?`.
+    /// - Rejects `self.premise_review_floor` when `Some(status)` and `status != ReviewStatus::Accepted`
+    ///   with `CoreError::MalformedField` on field `"premise_review_floor"`.
+    /// - Enforces non-circular premises, scoped inference rule, no unresolved failure mode,
+    ///   no unresolved counterexamples, `MachineChecked` or `HumanReviewed` verification status,
+    ///   and a verifier or explicit accepted review on provenance.
     pub fn validate_acceptance(&self) -> Result<()> {
+        self.validate_provenance_and_floor()?;
         if self
             .premises
             .iter()
@@ -217,5 +278,25 @@ impl Derivation {
             ));
         }
         Ok(())
+    }
+
+    /// Validates acceptance conditions together with every premise's review status.
+    ///
+    /// Contract:
+    /// - Calls `self.validate_acceptance()?` (which validates provenance and rejects non-`Accepted`
+    ///   `premise_review_floor`).
+    /// - Rejects empty `self.premises` with `CoreError::MalformedField` on field `"premises"`.
+    /// - Rejects any unknown premise (lookup returns `None`) with `CoreError::MalformedField`
+    ///   on field `"premises"`.
+    /// - Rejects any premise whose review status is not `ReviewStatus::Accepted` with
+    ///   `CoreError::MalformedField` on field `"premises"`.
+    pub fn validate_acceptance_with(&self, premises: &dyn PremiseStatusLookup) -> Result<()> {
+        let _ = (self, premises);
+        todo!("BoDD Phase B")
+    }
+
+    fn validate_provenance_and_floor(&self) -> Result<()> {
+        let _ = self;
+        todo!("BoDD Phase B")
     }
 }

@@ -8,7 +8,8 @@ mod witness;
 
 pub use common::{Description, LifecycleStatus, ObjectRef, ReviewRequirement};
 pub use derivation::{
-    Derivation, DerivationFailureMode, InferenceRule, VerificationStatus, Verifier, VerifierKind,
+    Derivation, DerivationFailureMode, InferenceRule, PremiseStatusLookup, VerificationStatus,
+    Verifier, VerifierKind,
 };
 pub use identity::{
     EquivalenceClaim, EquivalenceCriterion, EquivalenceKind, EquivalenceScope, QuotientEffect,
