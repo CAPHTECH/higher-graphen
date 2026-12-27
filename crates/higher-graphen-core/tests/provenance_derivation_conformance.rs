@@ -466,3 +466,46 @@ fn derivation_json_backward_compatibility_for_premise_review_floor() {
         Some(ReviewStatus::Accepted)
     );
 }
+
+#[test]
+fn derivation_validate_acceptance_rejects_empty_premises_explicitly() {
+    let derivation = machine_checked_derivation(
+        Vec::new(),
+        provenance(SourceKind::Human, ReviewStatus::Accepted),
+    );
+    let err = derivation
+        .validate_acceptance()
+        .expect_err("empty premises must be rejected");
+    match err {
+        CoreError::MalformedField { field, reason } => {
+            assert_eq!(field, "premises");
+            assert!(
+                reason.contains("at least one premise"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("expected MalformedField(premises), got {other:?}"),
+    }
+}
+
+#[test]
+fn derivation_validate_acceptance_rejects_mixed_self_circular_premises() {
+    let conclusion = id("cell:conclusion");
+    let derivation = machine_checked_derivation(
+        vec![id("cell:p1"), conclusion.clone()],
+        provenance(SourceKind::Human, ReviewStatus::Accepted),
+    );
+    let err = derivation
+        .validate_acceptance()
+        .expect_err("mixed self-circular premises must be rejected");
+    assert_malformed_field(err, "premises");
+
+    let lookup = BTreeMap::from([
+        (id("cell:p1"), ReviewStatus::Accepted),
+        (conclusion, ReviewStatus::Accepted),
+    ]);
+    let err_with = derivation
+        .validate_acceptance_with(&lookup)
+        .expect_err("mixed self-circular premises must fail validate_acceptance_with");
+    assert_malformed_field(err_with, "premises");
+}

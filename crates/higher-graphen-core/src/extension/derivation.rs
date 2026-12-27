@@ -241,21 +241,13 @@ impl Derivation {
     /// - Validates `self.provenance.validate()?`.
     /// - Rejects `self.premise_review_floor` when `Some(status)` and `status != ReviewStatus::Accepted`
     ///   with `CoreError::MalformedField` on field `"premise_review_floor"`.
-    /// - Enforces non-circular premises, scoped inference rule, no unresolved failure mode,
-    ///   no unresolved counterexamples, `MachineChecked` or `HumanReviewed` verification status,
-    ///   and a verifier or explicit accepted review on provenance.
+    /// - Enforces non-empty, non-circular premises (the conclusion cannot appear in `premises`),
+    ///   scoped inference rule, no unresolved failure mode, no unresolved counterexamples,
+    ///   `MachineChecked` or `HumanReviewed` verification status, and a verifier or explicit
+    ///   accepted review on provenance.
     pub fn validate_acceptance(&self) -> Result<()> {
         self.validate_provenance_and_floor()?;
-        if self
-            .premises
-            .iter()
-            .all(|premise| premise == &self.conclusion)
-        {
-            return Err(CoreError::malformed_field(
-                "premises",
-                "derivation cannot be circular over only the conclusion",
-            ));
-        }
+        self.validate_premises()?;
         if !self.inference_rule.has_scope() {
             return Err(CoreError::malformed_field(
                 "inference_rule.rule_scope",
@@ -323,6 +315,26 @@ impl Derivation {
                     "accepted derivation requires an accepted premise_review_floor",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn validate_premises(&self) -> Result<()> {
+        if self.premises.is_empty() {
+            return Err(CoreError::malformed_field(
+                "premises",
+                "accepted derivation requires at least one premise",
+            ));
+        }
+        if self
+            .premises
+            .iter()
+            .any(|premise| premise == &self.conclusion)
+        {
+            return Err(CoreError::malformed_field(
+                "premises",
+                "derivation cannot include its own conclusion as a premise",
+            ));
         }
         Ok(())
     }
