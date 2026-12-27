@@ -9,10 +9,15 @@ mod constraint_voi;
 mod geo;
 mod geo_spectral;
 mod logic;
+mod opt;
 mod schemas;
 mod schemas_alg;
 mod schemas_geo;
+mod schemas_opt;
+mod schemas_ver;
 mod space_input;
+mod ver;
+mod ver_graph;
 
 use crate::{cli_error::CliError, command::Command};
 use serde::{de::DeserializeOwned, Serialize};
@@ -47,6 +52,17 @@ pub(crate) const PILOT_PRIMITIVES: &[&str] = &[
     "fca",
     "egraph",
     "dbsp",
+    "petri",
+    "game",
+    "abstract_interpretation",
+    "model_checking",
+    "slicing",
+    "graph_analytics",
+    "causal",
+    "prover",
+    "optimization",
+    "mdl",
+    "projection",
 ];
 
 #[derive(Debug, Serialize)]
@@ -193,6 +209,17 @@ pub(crate) fn run_primitive(
         "fca" => alg::run_fca(&raw, compact)?,
         "egraph" => alg::run_egraph(&raw, compact)?,
         "dbsp" => alg::run_dbsp(&raw, compact)?,
+        "petri" => ver::run_petri(&raw, compact)?,
+        "game" => ver::run_game(&raw, compact)?,
+        "abstract_interpretation" => ver::run_abstract_interpretation(&raw, compact)?,
+        "model_checking" => ver::run_model_checking(&raw, compact)?,
+        "slicing" => ver_graph::run_slicing(&raw, compact)?,
+        "graph_analytics" => ver_graph::run_graph_analytics(&raw, compact)?,
+        "causal" => opt::run_causal(&raw, compact)?,
+        "prover" => opt::run_prover(&raw, compact)?,
+        "optimization" => opt::run_optimization(&raw, compact)?,
+        "mdl" => opt::run_mdl(&raw, compact)?,
+        "projection" => opt::run_projection(&raw, compact)?,
         _ => unreachable!("checked against PILOT_PRIMITIVES"),
     };
 
