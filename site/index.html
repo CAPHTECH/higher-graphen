@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HigherGraphen — Mathematical Structure Substrate for AI Agents</title>
   <meta name="description" content="HigherGraphen is a pure-Rust, AI-native higher-structure framework exposing cell complexes, sheaf cohomology, formal logic, optimal transport, causal inference, and optimization as deterministic primitives.">
-  <meta property="og:title" content="HigherGraphen v0.19.0">
+  <meta property="og:title" content="HigherGraphen v0.20.0">
   <meta property="og:description" content="A pure-Rust mathematical structure substrate for AI agents — keeping AI inferences Unreviewed and verifying consistency deterministically.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://caphtech.github.io/higher-graphen/">
@@ -19,7 +19,7 @@
       <a class="brand" href="#top">
         <img src="favicon.svg" alt="HigherGraphen logo">
         <span>HigherGraphen</span>
-        <span class="version-pill">v0.19.0</span>
+        <span class="version-pill">v0.20.0</span>
       </a>
       <nav class="nav-links">
         <a href="#paradigm" data-en="Paradigm" data-ja="思想">Paradigm</a>
@@ -50,7 +50,7 @@
             <p class="hero-lead" data-en="HigherGraphen generalizes ordinary graphs into spaces, contexts, sheaf cohomology, formal logic, optimal transport, and constrained optimization — separating deterministic verification from unreviewed AI proposals." data-ja="HigherGraphen は通常のグラフを空間・文脈・層コホモロジー・形式論理・最適輸送・最適化へと一般化します。AI の推論は Unreviewed 候補に留め、整合性や制約の検証は決定論的な数理エンジンで担います。">HigherGraphen generalizes ordinary graphs into spaces, contexts, sheaf cohomology, formal logic, optimal transport, and constrained optimization — separating deterministic verification from unreviewed AI proposals.</p>
             <div class="hero-cta">
               <a class="btn btn-primary" href="#quickstart" data-en="Get Started" data-ja="クイックスタート">Get Started</a>
-              <a class="btn btn-secondary" href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.19.0" target="_blank" rel="noopener" data-en="Release v0.19.0" data-ja="リリース v0.19.0">Release v0.19.0</a>
+              <a class="btn btn-secondary" href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.20.0" target="_blank" rel="noopener" data-en="Release v0.20.0" data-ja="リリース v0.20.0">Release v0.20.0</a>
               <a class="btn btn-secondary" href="https://crates.io/crates/higher-graphen-reasoning" target="_blank" rel="noopener">crates.io</a>
             </div>
           </div>
@@ -107,24 +107,24 @@
 
         <div class="metrics">
           <div class="metric">
-            <span class="metric-value">v0.19.0</span>
-            <span class="metric-label" data-en="Latest crates.io release" data-ja="crates.io 最新版">Latest crates.io release</span>
+            <span class="metric-value">v0.20.0</span>
+            <span class="metric-label" data-en="Latest release" data-ja="最新リリース">Latest release</span>
           </div>
           <div class="metric">
             <span class="metric-value">9 crates</span>
-            <span class="metric-label" data-en="8 libraries + CLI binary" data-ja="ライブラリ 8 + CLI">8 libraries + CLI binary</span>
+            <span class="metric-label" data-en="8 libraries + CLI/MCP" data-ja="ライブラリ 8 + CLI/MCP">8 libraries + CLI/MCP</span>
           </div>
           <div class="metric">
             <span class="metric-value">30 primitives</span>
             <span class="metric-label" data-en="Pure Rust math &amp; logic" data-ja="Pure Rust 数理・論理">Pure Rust math &amp; logic</span>
           </div>
           <div class="metric">
-            <span class="metric-value">unsafe = forbid</span>
-            <span class="metric-label" data-en="Strict workspace lints" data-ja="厳格な安全制約">Strict workspace lints</span>
+            <span class="metric-value">Stdio MCP</span>
+            <span class="metric-label" data-en="34 tools · 31 resources" data-ja="34 ツール · 31 リソース">34 tools · 31 resources</span>
           </div>
           <div class="metric">
-            <span class="metric-value">Apache-2.0</span>
-            <span class="metric-label" data-en="Permissive OSS license" data-ja="オープンソースライセンス">Permissive OSS license</span>
+            <span class="metric-value">unsafe = forbid</span>
+            <span class="metric-label" data-en="Strict workspace lints" data-ja="厳格な安全制約">Strict workspace lints</span>
           </div>
         </div>
       </div>
@@ -378,13 +378,13 @@
         <div class="layers-stack">
           <div class="layer-row"><span class="layer-num">LAYER 0</span><span class="layer-name">higher-graphen-core</span><span class="layer-desc" data-en="IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts" data-ja="ID・Confidence・ReviewStatus・Provenance・SourceRef・対応契約">IDs, Confidence, ReviewStatus, Provenance, SourceRef, Correspondence, error contracts</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 1</span><span class="layer-name">higher-graphen-structure</span><span class="layer-desc" data-en="Space, Complex, homology/Dowker/persistence, curvature, transport, spectral, semiring, tropical, order, FCA, e-graph, Z-set/DBSP, slicing, graph analytics, co-change, MDL" data-ja="Space・Complex・ホモロジー/Dowker/パーシステンス・曲率・最適輸送・スペクトル・半環・Tropical・半順序・FCA・e-graph・Z-set/DBSP・スライシング・グラフ解析・共変更・MDL">Space, Complex, homology/Dowker/persistence, curvature, transport, spectral, semiring, tropical, order, FCA, e-graph, Z-set/DBSP, slicing, graph analytics, co-change, MDL</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 2</span><span class="layer-name">higher-graphen-projection</span><span class="layer-desc" data-en="Loss-declared views for humans, AI agents, audits, and external consumers" data-ja="人間・AI・監査向けに情報損失を明示した Projection">Loss-declared views for humans, AI agents, audits, and external consumers</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 2</span><span class="layer-name">higher-graphen-projection</span><span class="layer-desc" data-en="Loss-declared views including token-budgeted AiAgentActionProjection for AI agents, humans, and audits" data-ja="トークン予算付き AiAgentActionProjection を含む、情報損失を明示した Projection">Loss-declared views including token-budgeted AiAgentActionProjection for AI agents, humans, and audits</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 3</span><span class="layer-name">higher-graphen-evidence</span><span class="layer-desc" data-en="Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters" data-ja="証拠台帳・Bayes 尤度・因果交絡評価・証明器アダプタ">Evidence ledger, Bayesian likelihoods, causal confounding assessment, prover adapters</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 4</span><span class="layer-name">higher-graphen-reasoning</span><span class="layer-desc" data-en="Sheaf, gluing/correspondence, abstract interpretation, model checking, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic" data-ja="層・貼り合わせ/対応・抽象解釈・モデル検査・Petri・Game・VOI・Submodular + v0.19 の 5 論理モジュール">Sheaf, gluing/correspondence, abstract interpretation, model checking, Petri, Game, VOI, Submodular + v0.19 argumentation/sat/constraint/ontology/deontic</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 5</span><span class="layer-name">higher-graphen-store-sqlite</span><span class="layer-desc" data-en="Transactional SQLite persistence, schema migrations, materialized reachability views" data-ja="SQLite 永続化・スキーマ移行・マテリアライズド到達性ビュー">Transactional SQLite persistence, schema migrations, materialized reachability views</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 4</span><span class="layer-name">higher-graphen-reasoning</span><span class="layer-desc" data-en="Sheaf, gluing, abstract interpretation, model checking, Petri, Game, VOI, Submodular + argumentation (incl. compare), sat, constraint, ontology, deontic (configurable supersession)" data-ja="層・貼り合わせ・抽象解釈・モデル検査・Petri・Game・VOI・Submodular + argumentation（compare 対応）・sat・constraint・ontology・deontic（優越制御対応）">Sheaf, gluing, abstract interpretation, model checking, Petri, Game, VOI, Submodular + argumentation (incl. compare), sat, constraint, ontology, deontic (configurable supersession)</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 5</span><span class="layer-name">higher-graphen-store-sqlite</span><span class="layer-desc" data-en="Transactional SQLite persistence, schema migrations, materialized views, and stateful reasoning session snapshots" data-ja="SQLite 永続化・スキーマ移行・マテリアライズドビュー・推論セッション履歴">Transactional SQLite persistence, schema migrations, materialized views, and stateful reasoning session snapshots</span></div>
           <div class="layer-row"><span class="layer-num">LAYER 6</span><span class="layer-name">higher-graphen-interpretation</span><span class="layer-desc" data-en="InterpretationPackage contracts mapping product domains onto the core substrate" data-ja="ドメイン意味論をコア構造へ写像する InterpretationPackage">InterpretationPackage contracts mapping product domains onto the core substrate</span></div>
-          <div class="layer-row"><span class="layer-num">LAYER 7</span><span class="layer-name">higher-graphen-runtime</span><span class="layer-desc" data-en="Bounded workflow runners, PR review, semantic proof, and test-gap pipelines" data-ja="ワークフロー実行・PR レビュー・意味証明・テストギャップ検査">Bounded workflow runners, PR review, semantic proof, and test-gap pipelines</span></div>
-          <div class="layer-row"><span class="layer-num">TOOL</span><span class="layer-name">highergraphen-cli</span><span class="layer-desc" data-en="Installable CLI binary exposing JSON-contract workflows and report validation" data-ja="JSON 契約ワークフローとレポート検証を提供する CLI バイナリ">Installable CLI binary exposing JSON-contract workflows and report validation</span></div>
+          <div class="layer-row"><span class="layer-num">LAYER 7</span><span class="layer-name">higher-graphen-runtime</span><span class="layer-desc" data-en="Stateful SessionManager (branch/verify/revise/diff/rollback), PR review, semantic proof, and test-gap pipelines" data-ja="ステートフル SessionManager（branch/verify/revise/diff/rollback）・PR レビュー・意味証明・テストギャップ検査">Stateful SessionManager (branch/verify/revise/diff/rollback), PR review, semantic proof, and test-gap pipelines</span></div>
+          <div class="layer-row"><span class="layer-num">TOOL</span><span class="layer-name">highergraphen-cli</span><span class="layer-desc" data-en="30-primitive JSON CLI (catalog/schema/primitive/session) and built-in pure-Rust stdio MCP server (34 tools, 31 resources)" data-ja="全 30 プリミティブ JSON CLI（catalog/schema/primitive/session）と Pure-Rust stdio MCP サーバー（34 ツール・31 リソース）">30-primitive JSON CLI (catalog/schema/primitive/session) and built-in pure-Rust stdio MCP server (34 tools, 31 resources)</span></div>
         </div>
       </div>
     </section>
@@ -475,17 +475,35 @@
           <div class="code-tabs">
             <div class="tab-group" role="tablist">
               <button type="button" class="tab-btn active" data-tab="tab-cargo">Cargo.toml</button>
+              <button type="button" class="tab-btn" data-tab="tab-mcp">MCP</button>
+              <button type="button" class="tab-btn" data-tab="tab-cli">CLI &amp; Session</button>
               <button type="button" class="tab-btn" data-tab="tab-skillmap">SkillMap Demo</button>
               <button type="button" class="tab-btn" data-tab="tab-nl">NL Consistency</button>
-              <button type="button" class="tab-btn" data-tab="tab-cli">CLI</button>
             </div>
             <button type="button" class="copy-btn" id="copy-code-btn" data-en="Copy" data-ja="コピー">Copy</button>
           </div>
           <pre class="code-panel active" id="tab-cargo">[dependencies]
-higher-graphen-core = "0.19.0"
-higher-graphen-structure = "0.19.0"
-higher-graphen-evidence = "0.19.0"
-higher-graphen-reasoning = "0.19.0"</pre>
+higher-graphen-core = "0.20.0"
+higher-graphen-structure = "0.20.0"
+higher-graphen-evidence = "0.20.0"
+higher-graphen-reasoning = "0.20.0"</pre>
+          <pre class="code-panel" id="tab-mcp"># Claude Code
+claude mcp add highergraphen -- highergraphen mcp
+
+# Codex (~/.codex/config.toml)
+[mcp_servers.highergraphen]
+command = "highergraphen"
+args = ["mcp"]
+
+# Cursor / Antigravity / generic MCP JSON
+{
+  "mcpServers": {
+    "highergraphen": {
+      "command": "highergraphen",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
           <pre class="code-panel" id="tab-skillmap">git clone https://github.com/CAPHTECH/higher-graphen.git
 cd higher-graphen
 cargo run -q -p skillmap-tutor -- map --goal async_borrows
@@ -503,8 +521,12 @@ let diff = solve_difference_constraints(&amp;difference_system)?;
 
 // 3. Deontic O/P/F conflicts with explicit version supersession
 let report = check_deontic_norms(&amp;norms, &amp;DeonticContext::default())?;</pre>
-          <pre class="code-panel" id="tab-cli">cargo install highergraphen-cli --locked
-highergraphen --version</pre>
+          <pre class="code-panel" id="tab-cli">cargo install --path tools/highergraphen-cli --locked
+highergraphen version
+highergraphen catalog --format json
+highergraphen schema sat --format json
+highergraphen primitive sat --input sat.json --compact --audience ai_agent --max-tokens 400
+highergraphen session --db session.sqlite --session audit-1 --input op.json</pre>
         </div>
       </div>
     </section>
@@ -515,7 +537,7 @@ highergraphen --version</pre>
       <div>© 2026 CAPH TECH Inc. · Licensed under Apache-2.0</div>
       <div class="footer-links">
         <a href="https://github.com/CAPHTECH/higher-graphen" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.19.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.20.0" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/CAPHTECH/higher-graphen/blob/main/RELEASE_NOTES.md" target="_blank" rel="noopener">Release Notes</a>
         <a href="https://crates.io/crates/higher-graphen-reasoning" target="_blank" rel="noopener">crates.io</a>
         <a href="https://docs.rs/higher-graphen-reasoning" target="_blank" rel="noopener">docs.rs</a>
