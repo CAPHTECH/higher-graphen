@@ -112,7 +112,11 @@ pub(crate) fn run_session(
     input: Option<&Path>,
 ) -> Result<String, CliError> {
     let raw = read_input_text("session", input)?;
-    let op: SessionOp = parse_input("session", &raw)?;
+    run_session_raw(db, session_id, &raw)
+}
+
+pub(crate) fn run_session_raw(db: &Path, session_id: &str, raw: &str) -> Result<String, CliError> {
+    let op: SessionOp = parse_input("session", raw)?;
     let mgr = SessionManager::open(db).map_err(|e| session_err(e.to_string()))?;
     let val = execute_session_op(&mgr, session_id, op)?;
     serialize_value(&val, "session")

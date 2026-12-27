@@ -22,6 +22,7 @@ impl Command {
 
         match root.to_str() {
             Some("version") | Some("--version") | Some("-V") => Self::parse_version(args),
+            Some("mcp") => Self::parse_mcp(args),
             Some("catalog") => Self::parse_catalog(args),
             Some("schema") => Self::parse_schema(args),
             Some("primitive") => Self::parse_primitive(args),
@@ -48,6 +49,15 @@ impl Command {
                 "unsupported argument {arg:?} for version"
             ))),
             None => Ok(Self::Version),
+        }
+    }
+
+    fn parse_mcp(mut args: impl Iterator<Item = OsString>) -> Result<Self, CliError> {
+        match args.next() {
+            Some(arg) => Err(CliError::usage(format!(
+                "unsupported argument {arg:?} for mcp"
+            ))),
+            None => Ok(Self::Mcp),
         }
     }
 

@@ -13,6 +13,7 @@ pub(crate) enum OutputFormat {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Command {
     Version,
+    Mcp,
     Catalog {
         output: Option<PathBuf>,
     },
@@ -201,7 +202,7 @@ pub(crate) enum Command {
 impl Command {
     pub(crate) fn output(&self) -> Option<&PathBuf> {
         match self {
-            Self::Version => None,
+            Self::Version | Self::Mcp => None,
             Self::Catalog { output }
             | Self::Schema { output, .. }
             | Self::PrimitiveRun { output, .. }
