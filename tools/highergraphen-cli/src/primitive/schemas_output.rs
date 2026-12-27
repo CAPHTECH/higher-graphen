@@ -250,8 +250,7 @@ fn out_sheaf() -> Value {
             "h0_dimension": "usize",
             "h1_dimension": "usize",
             "violations": "optional array<TypedSheafViolation>",
-            "lock_order_cycles": "optional array<array<Id>>",
-            "obstructions": "optional array<Obstruction>"
+            "lock_order_cycles": "optional array<array<Id>>"
         },
         "mode=diffusion": {
             "stalk_values": "map<Id, array<f64>>",
