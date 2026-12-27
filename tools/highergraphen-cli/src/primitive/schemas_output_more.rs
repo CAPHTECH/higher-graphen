@@ -142,7 +142,7 @@ fn out_dbsp() -> Value {
         "mode=transitive_closure": {
             "max_depth": "usize",
             "active_edges": "array<{ from: Id, to: Id, weight: i64 }>",
-            "reachable": "array<{ from: Id, to: Id, count: i64 }>",
+            "reachable": "array<{ from: Id, to: Id, count: usize }>",
             "changed_pairs": "array<{ from: Id, to: Id }>"
         },
         "mode=equijoin": {
