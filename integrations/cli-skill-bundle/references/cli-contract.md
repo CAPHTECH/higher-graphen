@@ -5,6 +5,17 @@ does not define a competing schema or workflow.
 
 ## Commands
 
+Progressive discovery, 30-primitive execution, stateful sessions, and built-in
+stdio MCP server:
+
+```sh
+highergraphen catalog --format json
+highergraphen schema <primitive> --format json
+highergraphen primitive <name> --input <path|-> [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]
+highergraphen session --db <path> --session <id> --input <path|->
+highergraphen mcp
+```
+
 Architecture smoke report:
 
 ```sh
@@ -71,6 +82,10 @@ CaseGraphen’s own CLI, schemas, skills, and operator contract are maintained i
 | Surface | Path |
 | --- | --- |
 | CLI reference | `docs/cli/highergraphen.md` |
+| Primitive catalog schema | `schemas/primitives/primitive-catalog.schema.json` |
+| Primitive envelope schema | `schemas/primitives/primitive-envelope.schema.json` |
+| Primitive error schema | `schemas/primitives/primitive-error.schema.json` |
+| AI-agent projection schema | `schemas/primitives/ai-agent-projection.schema.json` |
 | Agent handoff | `docs/specs/agent-tooling-handoff.md` |
 | Architecture report schema | `schemas/reports/architecture-direct-db-access-smoke.report.schema.json` |
 | Architecture report fixture | `schemas/reports/architecture-direct-db-access-smoke.report.example.json` |

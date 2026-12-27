@@ -1,22 +1,30 @@
 ---
 name: highergraphen
-description: Use when an agent needs to run or interpret repository-owned HigherGraphen CLI workflow reports, including Architecture Product smoke, Feed reader, completion review, PR review target recommendation, and test-gap detector contracts.
+description: Use when an agent needs to invoke any of the 30 deterministic HigherGraphen mathematical and formal-verification primitives (via CLI or built-in stdio MCP `highergraphen mcp`), run token-budgeted AI-agent projections, manage SQLite-backed stateful reasoning sessions, or run repository CLI workflow reports (Architecture smoke, Feed reader, DDD review, PR review targets, test-gap, semantic-proof, completion review).
 ---
 
-# HigherGraphen CLI Skill
+# HigherGraphen Agent Skill
 
-Use this skill when a task asks for HigherGraphen agent-facing workflow output,
-Architecture Product smoke validation, bounded Feed reader output, completion
-review output, PR review target recommendations, bounded missing-unit-test
-gap detection, or interpretation of a `highergraphen` JSON report.
+Use this skill when a task benefits from deterministic mathematical or
+formal-verification checks across all 30 HigherGraphen primitives, stateful
+SQLite reasoning sessions, token-budgeted `ai_agent` projections, or repository
+CLI workflow reports (Architecture smoke, Feed reader, DDD review, completion
+review, PR review target recommendations, test-gap detection, semantic proof
+verification).
 
-This repository skill is CLI-only. MCP servers, provider plugin bundles,
-marketplace metadata, and provider-specific manifests are outside the immediate
-path.
+HigherGraphen ships both a JSON CLI (`highergraphen`) and a built-in pure-Rust
+stdio MCP server (`highergraphen mcp`) with zero external runtime dependencies.
+Provider-specific plugin bundles, marketplace metadata, and provider-specific
+manifests remain out of scope for the provider-neutral bundle in
+`integrations/cli-skill-bundle/`.
 
 ## Source Of Truth
 
 - CLI reference: `docs/cli/highergraphen.md`
+- Primitive catalog schema: `schemas/primitives/primitive-catalog.schema.json`
+- Primitive envelope schema: `schemas/primitives/primitive-envelope.schema.json`
+- Primitive error schema: `schemas/primitives/primitive-error.schema.json`
+- AI-agent projection schema: `schemas/primitives/ai-agent-projection.schema.json`
 - Agent handoff: `docs/specs/agent-tooling-handoff.md`
 - Report schema: `schemas/reports/architecture-direct-db-access-smoke.report.schema.json`
 - Example report: `schemas/reports/architecture-direct-db-access-smoke.report.example.json`
@@ -31,6 +39,114 @@ path.
 
 Do not restate the report schema as a competing contract. Consume the schema,
 fixture, and CLI output.
+
+## Progressive Discovery & 30-Primitive Surface
+
+Never guess primitive input JSON. Discover on demand:
+
+```sh
+highergraphen catalog --format json
+highergraphen schema <primitive> --format json
+highergraphen primitive <name> --input <path|-> [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]
+```
+
+- Pass `--compact` to strip verbose empty/secondary collections (omitted fields
+  are recorded explicitly in `information_loss`).
+- Pass `--audience ai_agent --max-tokens <n> --max-items <n>` to emit a
+  token-budgeted `highergraphen.ai_agent.projection.v1` with severity-ordered
+  witnesses, non-silent loss accounting, and preserved `review_status: "unreviewed"`
+  candidates.
+- Malformed input returns self-repairable `highergraphen.primitive.error.v1` JSON
+  including `field_path`, `hint`, and `schema_command`.
+
+### 30-Primitive Problem-to-Primitive Routing Table
+
+| Category | Problem Symptom | Primitive | Modes |
+| --- | --- | --- | --- |
+| `nl_logic` | Contradictory rules, minimal conflict core & fix options | `sat` | `analyze`, `solve`, `mus`, `mcs` |
+| `nl_logic` | Rule / exception / counter-exception chains, attack graphs | `argumentation` | `framework`, `defeasible` |
+| `nl_logic` | Taxonomy contradictions & minimal subsumption justifications | `ontology` | `classify` |
+| `nl_logic` | O/P/F normative conflicts & entrenchment belief revision | `deontic` | `check`, `revise` |
+| `nl_logic` | Deadlines, SLAs, numeric bounds, Allen temporal intervals | `constraint` | `difference`, `interval`, `allen` |
+| `geometry_topology` | Holes / cycles in complexes, persistence diagram distance | `topology` | `complex`, `distance` |
+| `geometry_topology` | Hidden coupling across bipartite relations (Dowker homology) | `dowker` | `homology` |
+| `geometry_topology` | Bottleneck bridges vs dense clusters (Ricci curvature) | `curvature` | `forman`, `ollivier` |
+| `geometry_topology` | Distribution alignment cost (Sinkhorn / Wasserstein) | `transport` | `sinkhorn`, `wasserstein` |
+| `geometry_topology` | Local-to-global consistency (effect/layer/lock sheaves) | `sheaf` | `cohomology`, `typed`, `diffusion` |
+| `geometry_topology` | Curl/harmonic flows, local PPR, effective resistance | `spectral` | `hodge`, `ppr`, `resistance` |
+| `geometry_topology` | Correspondence gluing check & overlap detection | `gluing` | `check`, `detect` |
+| `algebra_incremental` | Multi-objective algebraic paths & why-provenance | `semiring` | `tropical_min`, `confidence`, `why_provenance` |
+| `algebra_incremental` | Critical path, sole bottleneck, max cycle mean | `tropical` | `max_cycle_mean`, `dag_critical_path` |
+| `algebra_incremental` | Partial-order consistency, cycles, lattice bounds | `order` | `analyze` |
+| `algebra_incremental` | Concept lattices & prerequisite equivalence groups | `fca` | `lattice` |
+| `algebra_incremental` | Equivalence-class / congruence-closure compression | `egraph` | `quotient` |
+| `algebra_incremental` | Incremental equijoin / transitive closure under +/- deltas | `dbsp` | `transitive_closure`, `equijoin` |
+| `verification_graphs` | Deadlocks, coverability, P/T invariants (Petri nets) | `petri` | `coverability`, `invariants` |
+| `verification_graphs` | Multi-agent game cycles & Nash/Hodge decomposition | `game` | `hodge` |
+| `verification_graphs` | Conservative fixpoint bounds with widening loss | `abstract_interpretation` | `fixpoint` |
+| `verification_graphs` | Bounded forbidden-state reachability | `model_checking` | `reachability` |
+| `verification_graphs` | Impact slicing, post-dominators, noninterference | `slicing` | `post_dominators`, `backward_slice`, `noninterference` |
+| `verification_graphs` | Centrality, dominators, bridges, temporal co-change | `graph_analytics` | `analyze`, `cochange` |
+| `evidence_opt` | Highest-value next question/observation under budget | `voi` | `multi_claim` |
+| `evidence_opt` | Correlation vs intervention & Bayesian confidence update | `causal` | `assess_pair`, `assess_claim`, `update_confidence` |
+| `evidence_opt` | Bounded finite Boolean proof obligations | `prover` | `solve` |
+| `evidence_opt` | Pareto frontier, hitting set, submodular knapsack | `optimization` | `pareto`, `hitting_set`, `submodular` |
+| `evidence_opt` | Compress graphs via supernodes + corrections (MDL) | `mdl` | `summarize` |
+| `evidence_opt` | Token/size-budgeted hierarchical projection | `projection` | `budgeted` |
+
+## Stateful Reasoning Sessions
+
+Persist multi-step hypotheses, branches, revisions, and human review promotions
+in SQLite without mutating prior snapshots:
+
+```sh
+highergraphen session --db session.sqlite --session audit-1 --input op.json
+```
+
+Supported JSON operations (`op` tag): `create`, `assert`, `branch`, `verify`,
+`ask_voi`, `revise`, `review`, `diff`, `rollback`, `export`. Every `assert`
+enters with `review_status: "unreviewed"`; pre-accepted norms are rejected and
+promotions require an explicit `review` record.
+
+## Multi-Primitive Composition Recipes
+
+- **NL Specification & Policy Audit**: `ontology` (taxonomy) -> `deontic` (O/P/F) -> `argumentation` (exceptions) -> `constraint` (deadlines/SLAs) -> `sat` (MUS core & unreviewed MCS repairs) -> `voi` (next clarifying question).
+- **Architecture & Sheaf Audit**: `sheaf` (layer/effect/lock consistency) + `dowker` (hidden bipartite cycles) + `curvature` (fragile bridges) + `gluing` (cross-context merge check) + `graph_analytics` (unreviewed co-change coupling).
+- **Adaptive Tutoring / Planning**: `order` (DAG consistency) + `tropical` (critical path & sole bottleneck) + `optimization` (submodular review selection under budget) + `voi` (question selection) + `session` (persistent mastery state).
+- **Causal Incident Triage**: `causal` (intervention vs correlation) + `slicing` (backward slice & noninterference) + `petri` / `model_checking` (deadlock & forbidden-state witnesses) + `voi` (next diagnostic probe).
+
+## MCP Server Setup (`highergraphen mcp`)
+
+Run the built-in pure-Rust stdio JSON-RPC 2.0 server (protocol `2024-11-05`):
+
+```sh
+highergraphen mcp
+```
+
+- **34 tools**: `hg_catalog`, `hg_schema`, `hg_session`, `hg_workflow`, and all 30 `hg_<primitive>` tools (each accepting `input`, optional `compact`, `audience: "ai_agent"`, `max_tokens`, `max_items`).
+- **31 resources**: `highergraphen://catalog` and `highergraphen://schemas/<primitive>` for all 30 primitives.
+- **Trust & error invariants**: strictly newline-delimited JSON-RPC on stdout; diagnostics only to stderr; errors return `isError: true` with `highergraphen.primitive.error.v1` repair hints; `review_status: "unreviewed"` is always preserved.
+
+Example stdio configuration (adapt binary path if not on `PATH`):
+
+- **Claude Code**: `claude mcp add highergraphen -- highergraphen mcp`
+- **Codex** (`~/.codex/config.toml`):
+  ```toml
+  [mcp_servers.highergraphen]
+  command = "highergraphen"
+  args = ["mcp"]
+  ```
+- **Cursor / Antigravity / generic MCP JSON**:
+  ```json
+  {
+    "mcpServers": {
+      "highergraphen": {
+        "command": "highergraphen",
+        "args": ["mcp"]
+      }
+    }
+  }
+  ```
 
 ## When To Run The CLI
 
@@ -349,6 +465,8 @@ When reporting results to a user, include:
   anything by itself. It normalizes already-produced backend artifacts into the
   bounded HG proof-input contract.
 - Do not hide information loss in projections.
-- Do not introduce MCP implementation or dependencies for this CLI skill path.
+- Keep MCP usage pointed at the built-in pure-Rust `highergraphen mcp` stdio
+  server; do not add provider-specific plugin/MCP manifests (such as `mcp.json`,
+  `plugin.json`, or `claude.json`) inside `integrations/cli-skill-bundle/`.
 - Do not modify lower-level crates to change the report contract unless the user
   explicitly asks for a new runtime or schema version.
