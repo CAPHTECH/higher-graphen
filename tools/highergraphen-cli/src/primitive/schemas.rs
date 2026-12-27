@@ -246,6 +246,9 @@ fn schema_deontic() -> Value {
         "notes": [
             "DeonticModality: 'obligation' | 'permission' | 'prohibition'.",
             "Field naming note: 'check' uses target:{action,negated}, effective_version, and context.supersedes_lower_versions; 'revise' uses proposition, negated, version, and top-level supersedes_lower_versions.",
+            "When context.supersedes_lower_entrenchment is true (default), strictly higher entrenchment supersedes lower conflicting norms regardless of supersedes_lower_versions (reason: 'higher_entrenchment').",
+            "When context.supersedes_lower_entrenchment is false, cross-entrenchment conflicts remain active and reported; supersedes_lower_versions only applies between norms with equal entrenchment (reason: 'newer_version').",
+            "result.superseded_reasons maps each superseded norm ID to { winner_norm_id, reason } and is omitted when empty.",
             "All RevisionOperation variants (expand, contract, revise) are externally tagged snake_case."
         ],
         "input_schema": {
@@ -260,7 +263,8 @@ fn schema_deontic() -> Value {
                 "context": {
                     "active_conditions": ["Id"],
                     "violated_norm_ids": ["Id"],
-                    "supersedes_lower_versions": "bool"
+                    "supersedes_lower_versions": "optional bool (default false)",
+                    "supersedes_lower_entrenchment": "optional bool (default true)"
                 }
             },
             "mode=revise": {
