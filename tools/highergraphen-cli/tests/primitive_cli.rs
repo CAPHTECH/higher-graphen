@@ -312,3 +312,78 @@ fn structured_self_repair_errors_emit_schema_id_and_field_path() {
     assert_eq!(err3["schema"], "highergraphen.primitive.error.v1");
     assert_eq!(err3["error_code"], "unknown_primitive");
 }
+
+#[test]
+fn deontic_entrenchment_supersession_cli_contract() {
+    let norms = json!([
+        {
+            "id": "n_canon",
+            "scope": "policy",
+            "conditions": [],
+            "modality": "permission",
+            "target": { "action": "publish", "negated": false },
+            "entrenchment": 2,
+            "effective_version": 1
+        },
+        {
+            "id": "n_derived",
+            "scope": "policy",
+            "conditions": [],
+            "modality": "prohibition",
+            "target": { "action": "publish", "negated": false },
+            "entrenchment": 1,
+            "effective_version": 1
+        }
+    ]);
+
+    let disabled_payload = json!({
+        "mode": "check",
+        "norms": norms,
+        "context": {
+            "supersedes_lower_entrenchment": false,
+            "supersedes_lower_versions": false
+        }
+    });
+    let disabled_env = parse_stdout(&run_cli(
+        &["primitive", "deontic"],
+        Some(&disabled_payload.to_string()),
+    ));
+    assert_eq!(disabled_env["status"], "obstructed");
+    assert_eq!(
+        disabled_env["result"]["conflicts"][0]["kind"],
+        "permission_prohibition"
+    );
+    assert_eq!(
+        disabled_env["result"]["active_norm_ids"],
+        json!(["n_canon", "n_derived"])
+    );
+    assert_eq!(disabled_env["result"]["superseded_norm_ids"], json!([]));
+    assert!(
+        disabled_env["result"].get("superseded_reasons").is_none()
+            || disabled_env["result"]["superseded_reasons"] == json!({})
+    );
+
+    let default_payload = json!({
+        "mode": "check",
+        "norms": norms,
+        "context": {
+            "supersedes_lower_versions": false
+        }
+    });
+    let default_env = parse_stdout(&run_cli(
+        &["primitive", "deontic"],
+        Some(&default_payload.to_string()),
+    ));
+    assert_eq!(default_env["status"], "consistent");
+    assert_eq!(
+        default_env["result"]["superseded_norm_ids"],
+        json!(["n_derived"])
+    );
+    assert_eq!(
+        default_env["result"]["superseded_reasons"]["n_derived"],
+        json!({
+            "winner_norm_id": "n_canon",
+            "reason": "higher_entrenchment"
+        })
+    );
+}

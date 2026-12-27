@@ -2,12 +2,13 @@
 
 use super::spec::{
     deontic_error, make_deontic_obstruction, DeonticChecker, DeonticContext, DeonticModality,
-    DeonticNorm, DeonticReport, NormConflict, NormConflictKind,
+    DeonticNorm, DeonticReport, NormConflict, NormConflictKind, NormSupersession,
+    SupersessionReason,
 };
 use crate::obstruction::Obstruction;
 use higher_graphen_core::{Id, Result};
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Default deterministic deontic (`O`/`P`/`F`) conflict checker.
 #[derive(Clone, Copy, Debug, Default)]
@@ -16,23 +17,39 @@ pub struct DefaultDeonticChecker;
 impl DeonticChecker for DefaultDeonticChecker {
     fn check(&self, norms: &[DeonticNorm], context: &DeonticContext) -> Result<DeonticReport> {
         ensure_unique_norm_ids(norms)?;
-        let space_id = resolve_space_id(context)?;
-        let ctd_triggered = collect_ctd_triggers(norms, &context.violated_norm_ids);
-        let active = collect_active_norms(norms, &context.active_conditions, &ctd_triggered);
-        let superseded_norm_ids =
-            resolve_superseded(&active, &ctd_triggered, context.supersedes_lower_versions);
-        let remaining = filter_remaining(&active, &superseded_norm_ids);
-        let conflicts = collect_conflicts(&remaining, &ctd_triggered);
-        let obstructions = build_obstructions(&space_id, &conflicts)?;
-        let active_norm_ids = remaining.iter().map(|n| n.id.clone()).collect();
+        let triggered_ctd = collect_triggered_ctd_norms(norms, context);
+        let mut active = collect_active_norms(norms, context, &triggered_ctd);
+        active.sort_by(|a, b| rank_key(a).cmp(&rank_key(b)));
+
+        let superseded_reasons = resolve_supersessions(&active, context, &triggered_ctd);
+        let superseded_norm_ids: BTreeSet<Id> = superseded_reasons.keys().cloned().collect();
+
+        let mut surviving: Vec<&DeonticNorm> = active
+            .into_iter()
+            .filter(|norm| !superseded_norm_ids.contains(&norm.id))
+            .collect();
+        surviving.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let active_norm_ids: BTreeSet<Id> = surviving.iter().map(|norm| norm.id.clone()).collect();
+        let conflicts = collect_conflicts(&surviving, &triggered_ctd);
+        let obstructions = build_obstructions(&conflicts, context)?;
 
         Ok(DeonticReport {
             active_norm_ids,
             superseded_norm_ids,
+            superseded_reasons,
             conflicts,
             obstructions,
         })
     }
+}
+
+fn rank_key(norm: &DeonticNorm) -> (Reverse<u32>, Reverse<u64>, &Id) {
+    (
+        Reverse(norm.entrenchment),
+        Reverse(norm.effective_version),
+        &norm.id,
+    )
 }
 
 fn ensure_unique_norm_ids(norms: &[DeonticNorm]) -> Result<()> {
@@ -40,29 +57,21 @@ fn ensure_unique_norm_ids(norms: &[DeonticNorm]) -> Result<()> {
     for norm in norms {
         if !seen.insert(&norm.id) {
             return Err(deontic_error(
-                "norms.id",
-                format!("duplicate norm id `{}`", norm.id.as_str()),
+                "norms",
+                format!("duplicate norm id '{}'", norm.id),
             ));
         }
     }
     Ok(())
 }
 
-fn resolve_space_id(context: &DeonticContext) -> Result<Id> {
-    match &context.space_id {
-        Some(space_id) => Ok(space_id.clone()),
-        None => Id::new("space/default"),
-    }
-}
-
-fn collect_ctd_triggers<'a>(
-    norms: &'a [DeonticNorm],
-    violated_ids: &BTreeSet<Id>,
-) -> BTreeSet<&'a Id> {
+fn collect_triggered_ctd_norms(norms: &[DeonticNorm], context: &DeonticContext) -> BTreeSet<Id> {
     let mut triggered = BTreeSet::new();
     for norm in norms {
-        if violated_ids.contains(&norm.id) {
-            triggered.extend(norm.contrary_to_duty_triggers.iter());
+        if context.violated_norm_ids.contains(&norm.id) {
+            for target_id in &norm.contrary_to_duty_triggers {
+                triggered.insert(target_id.clone());
+            }
         }
     }
     triggered
@@ -70,31 +79,19 @@ fn collect_ctd_triggers<'a>(
 
 fn collect_active_norms<'a>(
     norms: &'a [DeonticNorm],
-    active_conditions: &BTreeSet<Id>,
-    ctd_triggered: &BTreeSet<&Id>,
+    context: &DeonticContext,
+    triggered_ctd: &BTreeSet<Id>,
 ) -> Vec<&'a DeonticNorm> {
-    let mut active: Vec<&DeonticNorm> = norms
+    norms
         .iter()
-        .filter(|norm| is_norm_active(norm, active_conditions, ctd_triggered))
-        .collect();
-    active.sort_by(|a, b| a.id.cmp(&b.id));
-    active
+        .filter(|norm| {
+            norm.conditions.is_subset(&context.active_conditions)
+                || triggered_ctd.contains(&norm.id)
+        })
+        .collect()
 }
 
-fn is_norm_active(
-    norm: &DeonticNorm,
-    active_conditions: &BTreeSet<Id>,
-    ctd_triggered: &BTreeSet<&Id>,
-) -> bool {
-    norm.conditions.is_subset(active_conditions) || ctd_triggered.contains(&norm.id)
-}
-
-fn norms_share_target(a: &DeonticNorm, b: &DeonticNorm) -> bool {
-    a.scope == b.scope && a.target.action == b.target.action
-}
-
-/// Normalizes prohibitions via standard deontic duality `F(l) ≡ O(¬l)`.
-fn normalize_modality(norm: &DeonticNorm) -> (bool, bool) {
+fn canonical_polarity(norm: &DeonticNorm) -> (bool, bool) {
     match norm.modality {
         DeonticModality::Obligation => (true, norm.target.negated),
         DeonticModality::Prohibition => (true, !norm.target.negated),
@@ -102,113 +99,118 @@ fn normalize_modality(norm: &DeonticNorm) -> (bool, bool) {
     }
 }
 
-fn base_conflict_kind(a: &DeonticNorm, b: &DeonticNorm) -> Option<NormConflictKind> {
-    let (a_is_obl, a_neg) = normalize_modality(a);
-    let (b_is_obl, b_neg) = normalize_modality(b);
-    // P(a) and P(¬a) are always compatible (discretionary permission).
-    if !a_is_obl && !b_is_obl {
+fn conflict_kind_for_pair(
+    left: &DeonticNorm,
+    right: &DeonticNorm,
+    triggered_ctd: &BTreeSet<Id>,
+) -> Option<NormConflictKind> {
+    if left.scope != right.scope || left.target.action != right.target.action {
         return None;
     }
-    if a_neg == b_neg {
+    let (left_is_obl, left_neg) = canonical_polarity(left);
+    let (right_is_obl, right_neg) = canonical_polarity(right);
+    if left_neg == right_neg {
         return None;
     }
-    if a_is_obl && b_is_obl {
+    if !left_is_obl && !right_is_obl {
+        return None;
+    }
+    classify_conflict_kind(left, right, left_is_obl, right_is_obl, triggered_ctd)
+}
+
+fn classify_conflict_kind(
+    left: &DeonticNorm,
+    right: &DeonticNorm,
+    left_is_obl: bool,
+    right_is_obl: bool,
+    triggered_ctd: &BTreeSet<Id>,
+) -> Option<NormConflictKind> {
+    if triggered_ctd.contains(&left.id) || triggered_ctd.contains(&right.id) {
+        Some(NormConflictKind::ContraryToDuty)
+    } else if left_is_obl && right_is_obl {
         Some(NormConflictKind::ObligationProhibition)
     } else {
         Some(NormConflictKind::PermissionProhibition)
     }
 }
 
-fn classify_conflict(
-    a: &DeonticNorm,
-    b: &DeonticNorm,
-    ctd_triggered: &BTreeSet<&Id>,
-) -> Option<NormConflictKind> {
-    if !norms_share_target(a, b) {
-        return None;
+fn supersession_reason(
+    winner: &DeonticNorm,
+    loser: &DeonticNorm,
+    context: &DeonticContext,
+) -> Option<SupersessionReason> {
+    if context.supersedes_lower_entrenchment && winner.entrenchment > loser.entrenchment {
+        return Some(SupersessionReason::HigherEntrenchment);
     }
-    let kind = base_conflict_kind(a, b)?;
-    if ctd_triggered.contains(&a.id) || ctd_triggered.contains(&b.id) {
-        Some(NormConflictKind::ContraryToDuty)
-    } else {
-        Some(kind)
+    let same_entrenchment = winner.entrenchment == loser.entrenchment;
+    let newer_version = winner.effective_version > loser.effective_version;
+    if same_entrenchment && context.supersedes_lower_versions && newer_version {
+        return Some(SupersessionReason::NewerVersion);
     }
+    None
 }
 
-fn supersedes(winner: &DeonticNorm, loser: &DeonticNorm, supersedes_lower_versions: bool) -> bool {
-    if winner.entrenchment > loser.entrenchment {
-        return true;
-    }
-    winner.entrenchment == loser.entrenchment
-        && supersedes_lower_versions
-        && winner.effective_version > loser.effective_version
-}
-
-fn resolve_superseded(
-    active: &[&DeonticNorm],
-    ctd_triggered: &BTreeSet<&Id>,
-    supersedes_lower_versions: bool,
-) -> BTreeSet<Id> {
-    let mut ranked = active.to_vec();
-    ranked.sort_by_key(|n| (Reverse(n.entrenchment), Reverse(n.effective_version), &n.id));
-    let mut superseded = BTreeSet::new();
-    for winner in &ranked {
-        if superseded.contains(&winner.id) {
+fn resolve_supersessions(
+    ranked_active: &[&DeonticNorm],
+    context: &DeonticContext,
+    triggered_ctd: &BTreeSet<Id>,
+) -> BTreeMap<Id, NormSupersession> {
+    let mut superseded_reasons: BTreeMap<Id, NormSupersession> = BTreeMap::new();
+    for (idx, winner) in ranked_active.iter().enumerate() {
+        if superseded_reasons.contains_key(&winner.id) {
             continue;
         }
-        mark_losers(
-            winner,
-            &ranked,
-            ctd_triggered,
-            supersedes_lower_versions,
-            &mut superseded,
-        );
-    }
-    superseded
-}
-
-fn mark_losers(
-    winner: &DeonticNorm,
-    ranked: &[&DeonticNorm],
-    ctd_triggered: &BTreeSet<&Id>,
-    supersedes_lower_versions: bool,
-    superseded: &mut BTreeSet<Id>,
-) {
-    for loser in ranked {
-        let can_beat = !superseded.contains(&loser.id)
-            && loser.id != winner.id
-            && supersedes(winner, loser, supersedes_lower_versions);
-        if can_beat && classify_conflict(winner, loser, ctd_triggered).is_some() {
-            superseded.insert(loser.id.clone());
+        for loser in &ranked_active[idx + 1..] {
+            mark_if_superseded(
+                winner,
+                loser,
+                context,
+                triggered_ctd,
+                &mut superseded_reasons,
+            );
         }
     }
+    superseded_reasons
 }
 
-fn filter_remaining<'a>(
-    active: &[&'a DeonticNorm],
-    superseded: &BTreeSet<Id>,
-) -> Vec<&'a DeonticNorm> {
-    active
-        .iter()
-        .copied()
-        .filter(|norm| !superseded.contains(&norm.id))
-        .collect()
+fn mark_if_superseded(
+    winner: &DeonticNorm,
+    loser: &DeonticNorm,
+    context: &DeonticContext,
+    triggered_ctd: &BTreeSet<Id>,
+    superseded_reasons: &mut BTreeMap<Id, NormSupersession>,
+) {
+    if superseded_reasons.contains_key(&loser.id) {
+        return;
+    }
+    if conflict_kind_for_pair(winner, loser, triggered_ctd).is_none() {
+        return;
+    }
+    if let Some(reason) = supersession_reason(winner, loser, context) {
+        superseded_reasons.insert(
+            loser.id.clone(),
+            NormSupersession {
+                winner_norm_id: winner.id.clone(),
+                reason,
+            },
+        );
+    }
 }
 
 fn collect_conflicts(
-    remaining: &[&DeonticNorm],
-    ctd_triggered: &BTreeSet<&Id>,
+    surviving: &[&DeonticNorm],
+    triggered_ctd: &BTreeSet<Id>,
 ) -> Vec<NormConflict> {
     let mut conflicts = Vec::new();
-    for (idx, first) in remaining.iter().enumerate() {
-        for second in &remaining[idx + 1..] {
-            if let Some(kind) = classify_conflict(first, second, ctd_triggered) {
+    for (idx, left) in surviving.iter().enumerate() {
+        for right in &surviving[idx + 1..] {
+            if let Some(kind) = conflict_kind_for_pair(left, right, triggered_ctd) {
                 conflicts.push(NormConflict {
                     kind,
-                    first_norm_id: first.id.clone(),
-                    second_norm_id: second.id.clone(),
-                    scope: first.scope.clone(),
-                    action: first.target.action.clone(),
+                    first_norm_id: left.id.clone(),
+                    second_norm_id: right.id.clone(),
+                    scope: left.scope.clone(),
+                    action: left.target.action.clone(),
                 });
             }
         }
@@ -216,22 +218,28 @@ fn collect_conflicts(
     conflicts
 }
 
-fn build_obstructions(space_id: &Id, conflicts: &[NormConflict]) -> Result<Vec<Obstruction>> {
+fn build_obstructions(
+    conflicts: &[NormConflict],
+    context: &DeonticContext,
+) -> Result<Vec<Obstruction>> {
+    let space_id = match &context.space_id {
+        Some(id) => id.clone(),
+        None => Id::new("space/default")?,
+    };
     let mut obstructions = Vec::with_capacity(conflicts.len());
     for (idx, conflict) in conflicts.iter().enumerate() {
-        let oid = Id::new(format!("deontic_conflict_{idx}"))?;
+        let obs_id = Id::new(format!("obstruction/deontic/{}", idx + 1))?;
         let summary = format!(
-            "Deontic conflict {:?} between {} and {}",
-            conflict.kind,
-            conflict.first_norm_id.as_str(),
-            conflict.second_norm_id.as_str()
+            "Deontic conflict on scope '{}' action '{}'",
+            conflict.scope, conflict.action
         );
         let details = format!(
-            "scope={}, action={}",
-            conflict.scope.as_str(),
-            conflict.action.as_str()
+            "{:?} between norms '{}' and '{}'",
+            conflict.kind, conflict.first_norm_id, conflict.second_norm_id
         );
-        obstructions.push(make_deontic_obstruction(oid, space_id, summary, details)?);
+        obstructions.push(make_deontic_obstruction(
+            obs_id, &space_id, summary, details,
+        )?);
     }
     Ok(obstructions)
 }

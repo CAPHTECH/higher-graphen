@@ -239,6 +239,7 @@ impl SessionManager {
                 active_conditions,
                 violated_norm_ids: BTreeSet::new(),
                 supersedes_lower_versions,
+                supersedes_lower_entrenchment: true,
             };
             let report = check_deontic_norms(&state.norms, &ctx)?;
             obstruction_count += report.obstructions.len();
