@@ -10,6 +10,11 @@
       "highergraphen version",
       "highergraphen --version"
     ],
+    "catalog_command": "highergraphen catalog --format json",
+    "schema_command": "highergraphen schema sat --format json",
+    "primitive_command": "highergraphen primitive sat --input <path|-> --compact",
+    "session_command": "highergraphen session --db session.sqlite --session <id> --input <path|->",
+    "mcp_command": "highergraphen mcp",
     "cli_command": "highergraphen architecture smoke direct-db-access --format json",
     "cargo_command": "cargo run -q -p highergraphen-cli -- architecture smoke direct-db-access --format json",
     "test_gap_input_from_git_command": "highergraphen test-gap input from-git --base main --head HEAD --format json --output test-gap.input.json",
@@ -27,6 +32,10 @@
   },
   "contract_references": {
     "cli_reference": "docs/cli/highergraphen.md",
+    "primitive_catalog_schema": "schemas/primitives/primitive-catalog.schema.json",
+    "primitive_envelope_schema": "schemas/primitives/primitive-envelope.schema.json",
+    "primitive_error_schema": "schemas/primitives/primitive-error.schema.json",
+    "ai_agent_projection_schema": "schemas/primitives/ai-agent-projection.schema.json",
     "agent_handoff": "docs/specs/agent-tooling-handoff.md",
     "agent_integration_spec": "docs/specs/ai-agent-integration.md",
     "report_schema": "schemas/reports/architecture-direct-db-access-smoke.report.schema.json",
@@ -68,7 +77,6 @@
     "python3 scripts/validate-cli-report-contract.py"
   ],
   "out_of_scope": [
-    "mcp_server",
     "provider_marketplace_publication",
     "provider_sdk_integration",
     "provider_specific_manifest"

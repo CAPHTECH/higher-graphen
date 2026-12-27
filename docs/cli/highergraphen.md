@@ -1,12 +1,13 @@
 # highergraphen CLI
 
-The `highergraphen` command is the operational CLI for HigherGraphen runtime
-workflows. It exposes the deterministic Architecture Product direct database
-access smoke workflow, the bounded architecture input lift workflow, the
-bounded Feed Product reader workflow, the bounded PR review target
-recommendation workflow, the bounded test-gap detector workflow, the bounded
-DDD review workflow, the semantic proof artifact adapter and verifier, and the
-explicit completion review workflow as stable JSON reports.
+The `highergraphen` command is the operational CLI and built-in pure-Rust stdio
+MCP server for HigherGraphen. It exposes all 30 deterministic mathematical and
+formal-verification primitives (`catalog`, `schema`, `primitive`), token-budgeted
+`ai_agent` projections, SQLite-backed stateful reasoning sessions (`session`),
+the stdio JSON-RPC 2.0 MCP server (`mcp`), and repository runtime workflows
+(Architecture smoke, architecture input lift, Feed reader, PR review target
+recommendation, test-gap detection, DDD review, semantic proof artifact adapter
+and verifier, and explicit completion review) as stable JSON contracts.
 
 For the underlying implementation contract, see
 [`runtime-cli-scope.md`](../specs/runtime-cli-scope.md) and
@@ -43,6 +44,46 @@ highergraphen --version
 ```
 
 These commands print the CLI binary name and package version.
+
+```sh
+highergraphen mcp
+```
+
+Starts the built-in pure-Rust stdio JSON-RPC 2.0 MCP server (protocol
+`2024-11-05`) with zero external runtime dependencies. It writes strictly
+newline-delimited JSON-RPC frames to stdout and exposes 34 tools (`hg_catalog`,
+`hg_schema`, `hg_session`, `hg_workflow`, plus all 30 `hg_<primitive>` tools)
+and 31 resources (`highergraphen://catalog` and
+`highergraphen://schemas/<primitive>`).
+
+```sh
+highergraphen catalog --format json [--output <path>]
+highergraphen schema <primitive> --format json [--output <path>]
+highergraphen primitive <name> [--input <path|->] [--output <path>] [--compact] [--audience ai_agent] [--max-tokens <n>] [--max-items <n>]
+```
+
+These commands provide progressive discovery and deterministic execution for all
+30 HigherGraphen primitives across five categories:
+
+- `nl_logic`: `sat`, `argumentation`, `ontology`, `deontic`, `constraint`
+- `geometry_topology`: `topology`, `dowker`, `curvature`, `transport`, `sheaf`, `spectral`, `gluing`
+- `algebra_incremental`: `semiring`, `tropical`, `order`, `fca`, `egraph`, `dbsp`
+- `verification_graphs`: `petri`, `game`, `abstract_interpretation`, `model_checking`, `slicing`, `graph_analytics`
+- `evidence_opt`: `voi`, `causal`, `prover`, `optimization`, `mdl`, `projection`
+
+Responses use `highergraphen.primitive.envelope.v1` (or
+`highergraphen.ai_agent.projection.v1` when `--audience ai_agent` is supplied),
+while invalid input produces self-repairable `highergraphen.primitive.error.v1`
+JSON with `field_path` and `hint`.
+
+```sh
+highergraphen session --db <path> --session <id> [--input <path|->] [--output <path>]
+```
+
+Runs a SQLite-backed stateful reasoning session operation (`create`, `assert`,
+`branch`, `verify`, `ask_voi`, `revise`, `review`, `diff`, `rollback`,
+`export`). Assertions always enter with `review_status: "unreviewed"` and
+pre-accepted norms are rejected until an explicit `review` decision is logged.
 
 ```sh
 highergraphen architecture smoke direct-db-access --format json [--output <path>]
@@ -614,6 +655,12 @@ the source report and do not promote the candidate into accepted facts.
 | `--reviewer <id>` | For `completion review` | Records the explicit reviewer or workflow identifier. |
 | `--reason <text>` | For `completion review` | Records the explicit acceptance or rejection rationale. |
 | `--reviewed-at <text>` | No | Adds externally supplied review time metadata to the audit record. |
+| `--compact` | No | For `primitive`, omits verbose secondary/empty collections and records them in `information_loss`. |
+| `--audience ai_agent` | No | For `primitive`, emits a token-budgeted `highergraphen.ai_agent.projection.v1` projection. |
+| `--max-tokens <n>` | No | For `primitive --audience ai_agent`, caps projected output token budget. |
+| `--max-items <n>` | No | For `primitive --audience ai_agent`, caps projected witness/candidate/question count. |
+| `--db <path>` | For `session` | Path to the SQLite database storing stateful reasoning sessions. |
+| `--session <id>` | For `session` | Logical reasoning session identifier. |
 | `--output <path>` | No | Writes the JSON report to the requested file path instead of stdout. |
 
 When `--output` is omitted, the command writes exactly one JSON report to
@@ -622,14 +669,14 @@ file and keeps stdout empty.
 
 ## Agent Skill
 
-The repository-owned CLI skill lives at
-[`skills/highergraphen/SKILL.md`](../../skills/highergraphen/SKILL.md). It is
-the immediate agent integration path for this report: agents should run the CLI,
-validate the report contract, and interpret the JSON according to the schema.
+The repository-owned agent skill lives at
+[`skills/highergraphen/SKILL.md`](../../skills/highergraphen/SKILL.md). It
+covers progressive discovery, the full 30-primitive routing table, stateful
+sessions, multi-primitive recipes, built-in `highergraphen mcp` setup, and
+workflow report validation.
 
-MCP servers, provider-specific plugin bundles, marketplace metadata, and
-provider-specific manifests are future optional work. They are not required for
-the current CLI plus skill integration path.
+Provider-specific plugin bundles, marketplace metadata, and provider-specific
+manifests remain out of scope for the provider-neutral CLI skill bundle.
 
 ## Examples
 
@@ -1131,13 +1178,8 @@ These are intentionally unsupported in the current CLI:
 - Test generation, running test commands, coverage approval, or automatic
   promotion of missing-test candidates into accepted tests.
 - Global assertions that no test gaps exist outside the bounded input snapshot.
-- MCP server behavior.
-- Provider-specific plugin, marketplace, or manifest behavior.
-- Provider-specific skills beyond the repository-owned
-  `skills/highergraphen/SKILL.md` CLI skill.
-- Additional `highergraphen` subcommands beyond `architecture smoke
-  direct-db-access`, `architecture input lift`, `feed reader run`,
-  `pr-review input from-git`, `pr-review targets recommend`, `test-gap
-  input from-git`, `test-gap input from-path`, `test-gap evidence
-  from-test-run`, `test-gap detect`, `semantic-proof verify`, and
-  `completion review`.
+- Provider-specific plugin, marketplace, or manifest behavior inside
+  `integrations/cli-skill-bundle/`.
+- Provider-specific skills beyond the repository-owned skill sources under
+  `skills/`.
+- External LLM/embedding network calls inside HigherGraphen core crates.

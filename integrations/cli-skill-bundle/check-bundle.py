@@ -14,14 +14,27 @@ METADATA = BUNDLE_DIR / "bundle.json"
 
 EXPECTED_SCHEMA = "highergraphen.cli_skill_bundle.v1"
 EXPECTED_OUT_OF_SCOPE = {
-    "mcp_server",
     "provider_marketplace_publication",
     "provider_sdk_integration",
     "provider_specific_manifest",
 }
 
+HIGHERGRAPHEN_SKILL_TERMS = [
+    "highergraphen catalog",
+    "highergraphen schema",
+    "highergraphen primitive",
+    "highergraphen session",
+    "highergraphen mcp",
+    "--audience ai_agent",
+    'review_status: "unreviewed"',
+]
+
 REQUIRED_METADATA_PATHS = [
     ("contract_references", "cli_reference"),
+    ("contract_references", "primitive_catalog_schema"),
+    ("contract_references", "primitive_envelope_schema"),
+    ("contract_references", "primitive_error_schema"),
+    ("contract_references", "ai_agent_projection_schema"),
     ("contract_references", "agent_handoff"),
     ("contract_references", "agent_integration_spec"),
     ("contract_references", "report_schema"),
@@ -166,7 +179,13 @@ def check_metadata(metadata: dict[str, Any]) -> list[str]:
 
 
 def check_highergraphen_skill_sync(metadata: dict[str, Any]) -> list[str]:
-    return check_source_skill(metadata, "highergraphen")
+    errors = check_source_skill(metadata, "highergraphen")
+    skill = find_skill(metadata, "highergraphen")
+    if skill is not None:
+        errors.extend(
+            missing_terms(require_existing_path(skill, "source"), HIGHERGRAPHEN_SKILL_TERMS)
+        )
+    return errors
 
 
 def check_highergraphen_ddd_skill_sync(metadata: dict[str, Any]) -> list[str]:

@@ -5,8 +5,10 @@ surface for agents. It is intentionally smaller than a provider plugin: it
 contains contract references, metadata, and a local smoke check. Distributed
 skill source files live under the repository root `skills/` directory.
 
-MCP servers, provider marketplace publication, provider SDK integrations, and
-provider-specific manifests are out of scope for this bundle.
+Provider marketplace publication, provider SDK integrations, and
+provider-specific manifests are out of scope for this bundle. The built-in
+pure-Rust stdio MCP server (`highergraphen mcp`) ships directly inside
+`highergraphen-cli`.
 
 ## Layout
 
@@ -36,9 +38,14 @@ workflow logic.
 
 ## Contract References
 
-The stable CLI command is:
+The stable CLI and MCP entrypoints include:
 
 ```sh
+highergraphen catalog --format json
+highergraphen schema sat --format json
+highergraphen primitive sat --input <path|-> --compact --audience ai_agent --max-tokens 400
+highergraphen session --db session.sqlite --session audit-1 --input op.json
+highergraphen mcp
 highergraphen architecture smoke direct-db-access --format json
 ```
 
