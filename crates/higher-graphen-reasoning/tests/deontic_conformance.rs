@@ -13,6 +13,59 @@ fn version_supersession() {
 }
 
 #[test]
+fn entrenchment_supersession_configurable() {
+    conformance::contract_entrenchment_supersession_configurable(&DefaultDeonticChecker);
+}
+
+#[test]
+fn deontic_supersession_serde_backward_compat() {
+    use higher_graphen_core::Id;
+    use higher_graphen_reasoning::deontic::{
+        DeonticContext, DeonticReport, NormSupersession, SupersessionReason,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // Oracle: Rust Default and serde default for DeonticContext must agree.
+    let rust_default = DeonticContext::default();
+    assert!(rust_default.supersedes_lower_entrenchment);
+    assert!(!rust_default.supersedes_lower_versions);
+
+    let json_default: DeonticContext = serde_json::from_str("{}").expect("deserialize default ctx");
+    assert_eq!(json_default, rust_default);
+    assert!(json_default.supersedes_lower_entrenchment);
+    assert!(!json_default.supersedes_lower_versions);
+
+    // Oracle: DeonticReport omits empty superseded_reasons and defaults when absent.
+    let empty_report: DeonticReport =
+        serde_json::from_str("{}").expect("deserialize legacy report");
+    assert!(empty_report.superseded_reasons.is_empty());
+    let serialized = serde_json::to_string(&empty_report).expect("serialize empty report");
+    assert!(!serialized.contains("superseded_reasons"));
+
+    let id = |s: &str| Id::new(s).expect("id");
+    let populated = DeonticReport {
+        active_norm_ids: BTreeSet::new(),
+        superseded_norm_ids: BTreeSet::from([id("n_old")]),
+        superseded_reasons: BTreeMap::from([(
+            id("n_old"),
+            NormSupersession {
+                winner_norm_id: id("n_new"),
+                reason: SupersessionReason::HigherEntrenchment,
+            },
+        )]),
+        conflicts: vec![],
+        obstructions: vec![],
+    };
+    let raw = serde_json::to_string(&populated).expect("serialize populated report");
+    assert!(raw.contains("\"higher_entrenchment\""));
+    let roundtrip: DeonticReport = serde_json::from_str(&raw).expect("roundtrip populated report");
+    assert_eq!(roundtrip, populated);
+
+    let bad = r#"{"winner_norm_id":"n_new","reason":"higher_entrenchment","extra":1}"#;
+    assert!(serde_json::from_str::<NormSupersession>(bad).is_err());
+}
+
+#[test]
 fn agm_revision_postulates() {
     conformance::contract_agm_revision_postulates(&DefaultBeliefReviser);
 }

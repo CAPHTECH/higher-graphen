@@ -89,8 +89,12 @@ pub struct DeonticNorm {
     pub source: Option<SourceRef>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Evaluation context for deontic norm checking.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeonticContext {
     /// Owning space identifier.
@@ -104,7 +108,46 @@ pub struct DeonticContext {
     pub violated_norm_ids: BTreeSet<Id>,
     /// Explicit revision policy: when `true`, a strictly newer `effective_version`
     /// supersedes an older conflicting norm of the same entrenchment rank.
+    #[serde(default)]
     pub supersedes_lower_versions: bool,
+    /// Authority policy: when `true` (the default), a strictly higher `entrenchment`
+    /// rank supersedes a lower-entrenchment conflicting norm. When `false`,
+    /// cross-entrenchment conflicts remain active and unresolved even if
+    /// `supersedes_lower_versions` is `true`.
+    #[serde(default = "default_true")]
+    pub supersedes_lower_entrenchment: bool,
+}
+
+impl Default for DeonticContext {
+    fn default() -> Self {
+        Self {
+            space_id: None,
+            active_conditions: BTreeSet::new(),
+            violated_norm_ids: BTreeSet::new(),
+            supersedes_lower_versions: false,
+            supersedes_lower_entrenchment: true,
+        }
+    }
+}
+
+/// Reason one active deontic norm superseded another conflicting norm.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupersessionReason {
+    /// Winner had strictly higher `entrenchment` while `supersedes_lower_entrenchment` was `true`.
+    HigherEntrenchment,
+    /// Winner had equal `entrenchment` and strictly newer `effective_version` while `supersedes_lower_versions` was `true`.
+    NewerVersion,
+}
+
+/// Provenance record identifying the winning norm and rule that superseded a loser norm.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NormSupersession {
+    /// Deterministically highest-ranked active non-superseded conflicting norm that won.
+    pub winner_norm_id: Id,
+    /// Policy rule justifying the supersession.
+    pub reason: SupersessionReason,
 }
 
 /// Kind of normative conflict detected.
@@ -145,6 +188,11 @@ pub struct DeonticReport {
     /// Norm IDs cleanly superseded by higher entrenchment or explicit newer version.
     #[serde(default)]
     pub superseded_norm_ids: BTreeSet<Id>,
+    /// Per-loser provenance explaining which norm won and why.
+    ///
+    /// Invariant: keys equal `superseded_norm_ids`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub superseded_reasons: BTreeMap<Id, NormSupersession>,
     /// Unresolved normative conflicts (empty when consistent).
     #[serde(default)]
     pub conflicts: Vec<NormConflict>,
@@ -244,8 +292,16 @@ pub struct RevisionReport {
 /// - `O(a) ∧ F(a)` -> `ObligationProhibition`; `P(a) ∧ F(a)` -> `PermissionProhibition`;
 ///   signed dualities (`F(a) ≡ O(¬a)`): `O(a) ∧ P(¬a)`, `O(¬a) ∧ P(a)`, `O(a) ∧ O(¬a)`, `F(a) ∧ F(¬a)`
 ///   are also flagged as conflicts.
-/// - When `context.supersedes_lower_versions` is `true`, strictly newer version supersedes
-///   older conflicting norm of the same entrenchment; higher entrenchment always supersedes lower.
+/// - `supersedes_lower_entrenchment == true && winner.entrenchment > loser.entrenchment`
+///   -> loser is superseded with [`SupersessionReason::HigherEntrenchment`].
+/// - `winner.entrenchment == loser.entrenchment && supersedes_lower_versions == true && winner.effective_version > loser.effective_version`
+///   -> loser is superseded with [`SupersessionReason::NewerVersion`].
+/// - When `supersedes_lower_entrenchment == false`, cross-entrenchment conflicts are NOT
+///   superseded (even when `supersedes_lower_versions == true`), preventing lower-authority
+///   newer norms from overriding higher-authority norms.
+/// - Invariant: `superseded_reasons.keys()` equals `superseded_norm_ids`, and
+///   `winner_norm_id` is deterministically the highest-ranked active non-superseded
+///   conflicting norm `(Reverse(entrenchment), Reverse(effective_version), id)`.
 /// - Equal-priority, unresolved conflicts emit `Obstruction` with `ReviewStatus::Unreviewed`.
 pub trait DeonticChecker {
     /// Checks consistency across `norms` under `context`.
