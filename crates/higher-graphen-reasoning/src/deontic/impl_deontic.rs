@@ -68,9 +68,7 @@ fn ensure_unique_norm_ids(norms: &[DeonticNorm]) -> Result<()> {
 fn collect_triggered_ctd_norms(norms: &[DeonticNorm], context: &DeonticContext) -> BTreeSet<Id> {
     let mut triggered = BTreeSet::new();
     for norm in norms {
-        let is_violated_obligation = norm.modality == DeonticModality::Obligation
-            && context.violated_norm_ids.contains(&norm.id);
-        if is_violated_obligation {
+        if context.violated_norm_ids.contains(&norm.id) {
             for target_id in &norm.contrary_to_duty_triggers {
                 triggered.insert(target_id.clone());
             }
@@ -163,7 +161,13 @@ fn resolve_supersessions(
             continue;
         }
         for loser in &ranked_active[idx + 1..] {
-            mark_if_superseded(winner, loser, context, triggered_ctd, &mut superseded_reasons);
+            mark_if_superseded(
+                winner,
+                loser,
+                context,
+                triggered_ctd,
+                &mut superseded_reasons,
+            );
         }
     }
     superseded_reasons
@@ -234,10 +238,7 @@ fn build_obstructions(
             conflict.kind, conflict.first_norm_id, conflict.second_norm_id
         );
         obstructions.push(make_deontic_obstruction(
-            obs_id,
-            &space_id,
-            summary,
-            details,
+            obs_id, &space_id, summary, details,
         )?);
     }
     Ok(obstructions)
