@@ -1,6 +1,5 @@
 use crate::text::{normalize_optional_text, normalize_optional_text_ref};
-use crate::Result;
-use crate::{Confidence, ReviewStatus, SourceRef};
+use crate::{Confidence, CoreError, Result, ReviewStatus, SourceKind, SourceRef};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Source, extraction, confidence, and review metadata for a structure.
@@ -77,12 +76,24 @@ impl Provenance {
     }
 
     /// Validates source and optional provenance payload fields.
+    ///
+    /// Contract: rejects `review_status == ReviewStatus::Accepted && source.kind == SourceKind::Ai && reviewer_id.is_none()`
+    /// with `CoreError::malformed_field("reviewer_id", "accepted AI provenance requires a reviewer_id")`.
+    /// Non-AI sources remain unaffected.
     pub fn validate(&self) -> Result<()> {
         self.to_wire().map(|_| ())
     }
 
+    /// Deserializes provenance from wire format after validating fields.
+    ///
+    /// Contract: after normalizing `reviewer_id`, rejects
+    /// `review_status == ReviewStatus::Accepted && source.kind == SourceKind::Ai && reviewer_id.is_none()`
+    /// with `CoreError::malformed_field("reviewer_id", "accepted AI provenance requires a reviewer_id")`.
+    /// Non-AI sources remain unaffected.
     fn from_wire(wire: ProvenanceWire) -> Result<Self> {
         wire.source.validate()?;
+        let reviewer_id = normalize_optional_text("reviewer_id", wire.reviewer_id)?;
+        validate_review_attribution(&wire.source, wire.review_status, reviewer_id.as_deref())?;
 
         Ok(Self {
             source: wire.source,
@@ -93,14 +104,22 @@ impl Provenance {
                 wire.extraction_method,
             )?,
             extractor_id: normalize_optional_text("extractor_id", wire.extractor_id)?,
-            reviewer_id: normalize_optional_text("reviewer_id", wire.reviewer_id)?,
+            reviewer_id,
             reviewed_at: normalize_optional_text("reviewed_at", wire.reviewed_at)?,
             notes: normalize_optional_text("notes", wire.notes)?,
         })
     }
 
+    /// Converts provenance to wire format after validating fields.
+    ///
+    /// Contract: after normalizing `reviewer_id`, rejects
+    /// `review_status == ReviewStatus::Accepted && source.kind == SourceKind::Ai && reviewer_id.is_none()`
+    /// with `CoreError::malformed_field("reviewer_id", "accepted AI provenance requires a reviewer_id")`.
+    /// Non-AI sources remain unaffected.
     fn to_wire(&self) -> Result<ProvenanceWire> {
         self.source.validate()?;
+        let reviewer_id = normalize_optional_text_ref("reviewer_id", self.reviewer_id.as_ref())?;
+        validate_review_attribution(&self.source, self.review_status, reviewer_id.as_deref())?;
 
         Ok(ProvenanceWire {
             source: self.source.clone(),
@@ -111,7 +130,7 @@ impl Provenance {
                 self.extraction_method.as_ref(),
             )?,
             extractor_id: normalize_optional_text_ref("extractor_id", self.extractor_id.as_ref())?,
-            reviewer_id: normalize_optional_text_ref("reviewer_id", self.reviewer_id.as_ref())?,
+            reviewer_id,
             reviewed_at: normalize_optional_text_ref("reviewed_at", self.reviewed_at.as_ref())?,
             notes: normalize_optional_text_ref("notes", self.notes.as_ref())?,
         })
@@ -137,6 +156,23 @@ impl<'de> Deserialize<'de> for Provenance {
         let wire = ProvenanceWire::deserialize(deserializer)?;
         Self::from_wire(wire).map_err(serde::de::Error::custom)
     }
+}
+
+fn validate_review_attribution(
+    source: &SourceRef,
+    review_status: ReviewStatus,
+    reviewer_id: Option<&str>,
+) -> Result<()> {
+    if review_status == ReviewStatus::Accepted
+        && source.kind == SourceKind::Ai
+        && reviewer_id.is_none()
+    {
+        return Err(CoreError::malformed_field(
+            "reviewer_id",
+            "accepted AI provenance requires a reviewer_id",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize)]
