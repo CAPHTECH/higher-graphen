@@ -64,7 +64,7 @@ highergraphen primitive <name> --input <path|-> [--compact] [--audience ai_agent
 | Category | Problem Symptom | Primitive | Modes |
 | --- | --- | --- | --- |
 | `nl_logic` | Contradictory rules, minimal conflict core & fix options | `sat` | `analyze`, `solve`, `mus`, `mcs` |
-| `nl_logic` | Rule / exception / counter-exception chains, attack graphs | `argumentation` | `framework`, `defeasible` |
+| `nl_logic` | Rule / exception / counter-exception chains, attack graphs, theory diffs | `argumentation` | `framework`, `defeasible`, `compare` |
 | `nl_logic` | Taxonomy contradictions & minimal subsumption justifications | `ontology` | `classify` |
 | `nl_logic` | O/P/F normative conflicts & entrenchment belief revision | `deontic` | `check`, `revise` |
 | `nl_logic` | Deadlines, SLAs, numeric bounds, Allen temporal intervals | `constraint` | `difference`, `interval`, `allen` |

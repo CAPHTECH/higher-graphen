@@ -151,6 +151,7 @@ fn schema_argumentation() -> Value {
             "Declare overrides via superiorities: [{ superior: rule_id, inferior: rule_id }].",
             "Counter-exceptions reinstate consistent base rules: only actually overridden rules appear in overridden_rules.",
             "In 'compare' mode: evaluate left_theory and right_theory over shared facts and optional space_id; emit sorted divergent_atoms and Unreviewed obstructions (High for opposite polarity, Medium otherwise).",
+            "In 'compare' mode: status reflects inter-theory atom_tags divergence only (shared-fact contradictions or matching Ambiguous tags do not raise obstructions); run mode=defeasible to check per-theory internal contradictions or ambiguity.",
             "Pass --compact to omit empty extension/obstruction/comparison collections."
         ],
         "input_schema": {

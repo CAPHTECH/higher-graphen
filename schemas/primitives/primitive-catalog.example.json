@@ -15,8 +15,8 @@
     {
       "name": "argumentation",
       "category": "nl_logic",
-      "modes": ["framework", "defeasible"],
-      "summary": "Dung argumentation extensions (grounded/preferred/stable) and priority-aware defeasible rule/exception/counter-exception logic.",
+      "modes": ["framework", "defeasible", "compare"],
+      "summary": "Dung argumentation extensions (grounded/preferred/stable), priority-aware defeasible logic, and dual-theory defeasible comparison.",
       "schema_command": "highergraphen schema argumentation"
     },
     {
