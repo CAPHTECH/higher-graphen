@@ -33,7 +33,7 @@ jobs:
             ext: ""
             cross: true
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-15
             archive: tar.gz
             ext: ""
             cross: false
