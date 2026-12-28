@@ -487,7 +487,10 @@ higher-graphen-core = "0.20.0"
 higher-graphen-structure = "0.20.0"
 higher-graphen-evidence = "0.20.0"
 higher-graphen-reasoning = "0.20.0"</pre>
-          <pre class="code-panel" id="tab-mcp"># Claude Code
+          <pre class="code-panel" id="tab-mcp"># Install prebuilt binary (no Rust required)
+curl -fsSL https://raw.githubusercontent.com/CAPHTECH/higher-graphen/main/scripts/install.sh | sh
+
+# Claude Code
 claude mcp add highergraphen -- highergraphen mcp
 
 # Codex (~/.codex/config.toml)
@@ -521,7 +524,12 @@ let diff = solve_difference_constraints(&amp;difference_system)?;
 
 // 3. Deontic O/P/F conflicts with explicit version supersession
 let report = check_deontic_norms(&amp;norms, &amp;DeonticContext::default())?;</pre>
-          <pre class="code-panel" id="tab-cli">cargo install --path tools/highergraphen-cli --locked
+          <pre class="code-panel" id="tab-cli"># Prebuilt binary (no Rust required: Linux x64/arm64, macOS arm64)
+curl -fsSL https://raw.githubusercontent.com/CAPHTECH/higher-graphen/main/scripts/install.sh | sh
+# Or via cargo-binstall (from next release) / source build
+cargo binstall highergraphen-cli
+cargo install highergraphen-cli --locked
+
 highergraphen version
 highergraphen catalog --format json
 highergraphen schema sat --format json
