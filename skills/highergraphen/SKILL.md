@@ -117,6 +117,14 @@ promotions require an explicit `review` record.
 
 ## MCP Server Setup (`highergraphen mcp`)
 
+Install the prebuilt binary without Rust/Cargo (Linux x86_64/arm64, macOS Apple Silicon):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CAPHTECH/higher-graphen/main/scripts/install.sh | sh
+```
+
+Windows x64 zip archives are attached to GitHub Releases. Source fallback: `cargo install highergraphen-cli --locked` (or `cargo binstall highergraphen-cli` from the next crates.io release).
+
 Run the built-in pure-Rust stdio JSON-RPC 2.0 server (protocol `2024-11-05`):
 
 ```sh

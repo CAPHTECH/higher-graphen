@@ -15,6 +15,18 @@ For the underlying implementation contract, see
 agent-specific packaging guidance, see
 [`agent-tooling-handoff.md`](../specs/agent-tooling-handoff.md).
 
+## Install Prebuilt Binary (No Rust Required)
+
+Linux (`x86_64`, `aarch64`) and macOS Apple Silicon (`arm64`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CAPHTECH/higher-graphen/main/scripts/install.sh | sh
+```
+
+Set `HIGHERGRAPHEN_INSTALL_DIR` to customize the destination (default: `~/.local/bin`) or `HIGHERGRAPHEN_VERSION` to pin a release tag (e.g. `v0.20.0`). Windows x64 zip archives and `SHA256SUMS.txt` are published on GitHub Releases.
+
+For Rust toolchains, `cargo binstall highergraphen-cli` (metadata included from the next crates.io release) and `cargo install highergraphen-cli --locked` are also supported.
+
 ## Build or Run Locally
 
 From the repository root, build the CLI with the workspace:
