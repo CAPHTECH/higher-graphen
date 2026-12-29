@@ -1,5 +1,55 @@
 # Release Notes
 
+## v0.21.0
+
+Release scope:
+
+- Minor release aligning all 9 publishable HigherGraphen workspace crates at
+  `0.21.0`. Zero new external dependencies.
+- Published via Git tag `v0.21.0` and GitHub Release with prebuilt binaries
+  (4 platforms + `SHA256SUMS.txt`). `crates.io` publication is out of scope for
+  this release.
+
+Highlights:
+
+- **SQLite Schema v7 safety hardening & append-only audit histories (PR #55)**:
+  - **Forward-version fail-closed guard** (`schema.rs`): rejects database
+    schema versions newer than supported (or unparseable) before changing
+    journal mode or executing DDL, preventing downward clobbering.
+  - **Versioned session DDL & constraints** (`schema.rs`, `schema_migrate.rs`,
+    `session.rs`): promotes `hg_sessions`, `hg_session_snapshots`, and
+    `hg_session_reviews` into `DDL_SQL` with PK, `FOREIGN KEY ... ON DELETE
+    CASCADE`, `CHECK` constraints, and `idx_hg_session_reviews_branch`. Removes
+    lazy `CREATE TABLE IF NOT EXISTS` so session reads execute zero DDL even
+    under active `BEGIN IMMEDIATE` writers. Legacy `hg_session_reviews` tables
+    are rebuilt in-place during v6 → v7 migration (filtering orphan rows).
+  - **Atomic sessions & optimistic concurrency (CAS)** (`tx_guard.rs`,
+    `store-sqlite/src/session.rs`, `runtime/src/session.rs`): wraps writes in
+    `BEGIN IMMEDIATE` (or nested `SAVEPOINT`), adds
+    `session_append_snapshot_cas` / `SessionManager::assert_item_cas`, prevents
+    concurrent lost updates on `assert_item`, rejects duplicate `branch`
+    targets, and records compensating `'rolled_back'` audit rows on rollback.
+  - **Append-only ledger audit history** (`resolution.rs`, `evidence.rs`): adds
+    `hg_resolution_history` and `hg_evidence_history` with `FOREIGN KEY` to
+    `hg_spaces` and v6 → v7 `'migrated'` backfill. Every `upsert` / `remove`
+    (including shared `&self` `SqliteSpaceStore::upsert_evidence`) appends
+    history atomically. Exposes `ResolutionHistoryEntry`,
+    `EvidenceHistoryEntry`, `list_resolution_history`, and
+    `list_evidence_history` on `SqliteSpaceStore`, `SqliteSpaceTx`, and
+    `SessionManager`.
+  - **CLI & MCP exposure** (`highergraphen session`, `hg_session`): adds
+    optional `expected_seq` on `assert`, plus `resolution_history` and
+    `evidence_history` query ops (keeping MCP at 34 tools).
+  - **Specs & formal verification**: updated `docs/specs/space-store-adapter.md`
+    and `docs/specs/xiryu/sqlite_space_adapter.xry`; verified via `xiryu check`
+    (`VERIFIED`, unbounded k-induction `k=2`), `xiryu refine` against v3
+    (`REFINES`), and `xiryu trace check` against real `SqliteSpaceStore`
+    execution (`CONFORMS`; tampered negative control rejected with exit 5).
+- **Prebuilt release binary pipeline & CI fixes (PR #53, PR #54)**:
+  - Added `.github/workflows/release-binaries.yml`, `install.sh`, and
+    `cargo-binstall` metadata for Linux (x86_64/aarch64), macOS (arm64,
+    `macos-15`), and Windows (x86_64).
+
 ## v0.20.0
 
 Release scope:
