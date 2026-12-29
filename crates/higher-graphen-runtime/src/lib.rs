@@ -24,6 +24,7 @@ pub use feed_reports::{
 pub use higher_graphen_reasoning::completion::{
     CompletionReviewDecision, CompletionReviewRecord, CompletionReviewRequest,
 };
+pub use higher_graphen_store_sqlite::{EvidenceHistoryEntry, ResolutionHistoryEntry};
 pub use pr_review_reports::{
     PrReviewTarget, PrReviewTargetChangeType, PrReviewTargetChangedFile, PrReviewTargetContext,
     PrReviewTargetContextType, PrReviewTargetDependencyEdge, PrReviewTargetDependencyRelationType,

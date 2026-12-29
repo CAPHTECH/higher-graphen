@@ -2,7 +2,9 @@
 # savepoint rollback, boundary/coboundary inverse symmetry, incidence endpoint
 # integrity, space has_undirected fast-path synchronization, lossless
 # provenance_json omission/reconstruction, co-located sidecar table atomicity,
-# and persistent accepted-resolution ledger consistency.
+# persistent accepted-resolution ledger consistency, and Schema v7 guarantees
+# (atomic session review+audit, CAS no-lost-update, append-only history,
+# fail-closed newer-schema rejection, and read-only session queries).
 
 mode induction
 steps 1
@@ -19,12 +21,21 @@ var sidecar_synced
 var space_only_ctx_kept
 var res_live
 var res_tx_consistent
+var res_hist_kept
+var ev_hist_kept
+var sess_review_accepted
+var sess_audit_present
+var sess_lost_update
+var schema_ver_clobbered
+var sess_ro_ddl_blocked
 var snapshot_consistent
 
 init not cell_v0 and not cell_e1 and bnd_symmetry
 init not inc_dir_live and not inc_undir_live and not has_undirected and inc_endpoints_ok
 init prov_lossless and sidecar_synced and space_only_ctx_kept
-init not res_live and res_tx_consistent and snapshot_consistent
+init not res_live and res_tx_consistent and res_hist_kept and ev_hist_kept
+init not sess_review_accepted and not sess_audit_present and not sess_lost_update
+init not schema_ver_clobbered and not sess_ro_ddl_blocked and snapshot_consistent
 
 # Valid upsert of 0-cell v0 (standard or extended provenance) with co-located sidecar row.
 action tx_upsert_v0_and_sidecar: not cell_v0 => next.cell_v0 and next.prov_lossless and next.sidecar_synced and next.bnd_symmetry and next.inc_endpoints_ok and next.space_only_ctx_kept and next.res_tx_consistent and next.snapshot_consistent
@@ -68,6 +79,27 @@ action tx_remove_resolution: res_live => not next.res_live and next.res_tx_consi
 # Failing transaction inside with_transaction rolls back graph, has_undirected, sidecar, and ledger changes.
 action tx_sidecar_failure_rollback: true => true
 
+# Schema v7: atomic upsert/overwrite appends resolution history without losing prior records.
+action tx_overwrite_resolution_append_history: res_live => next.res_live and next.res_hist_kept
+
+# Schema v7: atomic upsert/overwrite of evidence (including shared &self path) appends evidence history.
+action tx_overwrite_evidence_append_history: true => next.ev_hist_kept
+
+# Schema v7: atomic session review commits snapshot and audit row in one BEGIN IMMEDIATE tx.
+action tx_session_review_atomic: not sess_review_accepted => next.sess_review_accepted and next.sess_audit_present and not next.sess_lost_update
+
+# Schema v7: session rollback restores snapshot and appends compensating 'rolled_back' audit row.
+action tx_session_rollback_audited: sess_review_accepted => not next.sess_review_accepted and next.sess_audit_present and not next.sess_lost_update
+
+# Schema v7: stale expected_seq CAS conflict rejects cleanly without dropping concurrent items.
+action tx_session_cas_reject: true => not next.sess_lost_update
+
+# Schema v7: opening a newer schema version fails closed without downgrading hg_meta.
+action open_newer_schema_reject: true => not next.schema_ver_clobbered
+
+# Schema v7: read-only session queries run zero DDL and never block on active writers.
+action session_read_no_ddl: true => not next.sess_ro_ddl_blocked
+
 # Invariant 1: 1-cell e1 cannot exist without its boundary 0-cell v0.
 invariant cell_e1 -> cell_v0
 
@@ -93,3 +125,15 @@ invariant res_tx_consistent
 
 # Invariant 7: Snapshot export always matches committed store state.
 invariant snapshot_consistent
+
+# Invariant 8 (Schema v7): Append-only resolution and evidence histories are always preserved.
+invariant res_hist_kept
+invariant ev_hist_kept
+
+# Invariant 9 (Schema v7): Accepted session review always has a matching audit row and zero lost updates.
+invariant sess_review_accepted -> sess_audit_present
+invariant not sess_lost_update
+
+# Invariant 10 (Schema v7): Newer schema versions are never clobbered downward; session reads execute no DDL.
+invariant not schema_ver_clobbered
+invariant not sess_ro_ddl_blocked

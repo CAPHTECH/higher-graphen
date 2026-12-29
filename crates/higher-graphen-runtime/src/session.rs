@@ -22,7 +22,9 @@ use higher_graphen_reasoning::{
         MultiClaimInformationGainReport, ObservationAction, UncertaintyState,
     },
 };
-use higher_graphen_store_sqlite::{SessionReviewRow, SqliteSpaceStore};
+use higher_graphen_store_sqlite::{
+    EvidenceHistoryEntry, ResolutionHistoryEntry, SessionReviewRow, SqliteSpaceStore,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,7 +161,8 @@ impl SessionManager {
         Ok(1)
     }
 
-    /// Asserts an item onto `branch` (or active branch), enforcing `ReviewStatus::Unreviewed`.
+    /// Atomically asserts an item onto `branch` (or active branch), enforcing
+    /// `ReviewStatus::Unreviewed` inside a `BEGIN IMMEDIATE` transaction.
     pub fn assert_item(
         &self,
         session_id: &str,
@@ -169,32 +172,47 @@ impl SessionManager {
         payload: Value,
         provenance: &str,
     ) -> RuntimeResult<i64> {
-        let branch = self.resolve_branch(session_id, branch)?;
-        let (_, raw, _) = self.store.session_latest_snapshot(session_id, &branch)?;
-        let mut state: SessionState = decode_state(&raw)?;
-        if state.item_reviews.contains_key(&item_id) {
+        let (seq, ()) =
+            self.store
+                .session_update_branch(session_id, branch, |br, _cur_seq, raw| {
+                    let encoded =
+                        build_assert_payload(br, raw, &item_id, kind, payload, provenance)?;
+                    Ok::<_, RuntimeError>((encoded, format!("assert:{item_id}"), ()))
+                })?;
+        Ok(seq)
+    }
+
+    /// Asserts an item using optimistic concurrency (`expected_seq` CAS check).
+    #[allow(clippy::too_many_arguments)]
+    pub fn assert_item_cas(
+        &self,
+        session_id: &str,
+        branch: Option<&str>,
+        expected_seq: i64,
+        item_id: Id,
+        kind: SessionItemKind,
+        payload: Value,
+        provenance: &str,
+    ) -> RuntimeResult<i64> {
+        let br = self.resolve_branch(session_id, branch)?;
+        let (cur_seq, raw, _) = self.store.session_latest_snapshot(session_id, &br)?;
+        if cur_seq != expected_seq {
             return Err(session_input_err(format!(
-                "item '{item_id}' already exists on branch '{branch}'"
+                "sequence mismatch on branch '{br}' in session '{session_id}': expected {expected_seq}, actual {cur_seq}"
             )));
         }
-        insert_typed_item(&mut state, &item_id, kind, payload)?;
-        state
-            .item_reviews
-            .insert(item_id.clone(), ReviewStatus::Unreviewed);
-        state
-            .provenance
-            .insert(item_id.clone(), provenance.to_owned());
-        let encoded = encode_state(&state)?;
-        let seq = self.store.session_append_snapshot(
+        let encoded = build_assert_payload(&br, &raw, &item_id, kind, payload, provenance)?;
+        let seq = self.store.session_append_snapshot_cas(
             session_id,
-            &branch,
+            &br,
+            expected_seq,
             &encoded,
             &format!("assert:{item_id}"),
         )?;
         Ok(seq)
     }
 
-    /// Forks `from_branch` into a new hypothesis branch `to_branch`.
+    /// Atomically forks `from_branch` into a new hypothesis branch `to_branch` (rejecting collisions).
     pub fn branch(
         &self,
         session_id: &str,
@@ -202,20 +220,9 @@ impl SessionManager {
         to_branch: &str,
         switch_active: bool,
     ) -> RuntimeResult<i64> {
-        let (_, raw, _) = self
+        Ok(self
             .store
-            .session_latest_snapshot(session_id, from_branch)?;
-        let seq = self.store.session_append_snapshot(
-            session_id,
-            to_branch,
-            &raw,
-            &format!("branch_from:{from_branch}"),
-        )?;
-        if switch_active {
-            self.store
-                .session_set_active_branch(session_id, to_branch)?;
-        }
-        Ok(seq)
+            .session_fork_branch(session_id, from_branch, to_branch, switch_active)?)
     }
 
     /// Verifies all populated reasoning collections on `branch` deterministically.
@@ -314,7 +321,7 @@ impl SessionManager {
         )?)
     }
 
-    /// Applies an AGM belief-revision operation and persists a new snapshot.
+    /// Applies an AGM belief-revision operation and persists a new snapshot atomically.
     pub fn revise(
         &self,
         session_id: &str,
@@ -322,32 +329,30 @@ impl SessionManager {
         operation: &RevisionOperation,
         supersedes_lower_versions: bool,
     ) -> RuntimeResult<(i64, RevisionReport)> {
-        let branch = self.resolve_branch(session_id, branch)?;
-        let (_, raw, _) = self.store.session_latest_snapshot(session_id, &branch)?;
-        let mut state: SessionState = decode_state(&raw)?;
-        let base = BeliefBase {
-            space_id: None,
-            items: state.beliefs.clone(),
-        };
-        let report = revise_belief_base(&base, operation, supersedes_lower_versions)?;
-        state.beliefs = report.resulting_base.items.clone();
-        for retracted in &report.retracted_ids {
-            state.item_reviews.remove(retracted);
-        }
-        for item in &state.beliefs {
-            state
-                .item_reviews
-                .entry(item.id.clone())
-                .or_insert(ReviewStatus::Unreviewed);
-        }
-        let encoded = encode_state(&state)?;
-        let seq =
-            self.store
-                .session_append_snapshot(session_id, &branch, &encoded, "agm_revise")?;
-        Ok((seq, report))
+        self.store
+            .session_update_branch(session_id, branch, |_br, _cur_seq, raw| {
+                let mut state: SessionState = decode_state(raw)?;
+                let base = BeliefBase {
+                    space_id: None,
+                    items: state.beliefs.clone(),
+                };
+                let report = revise_belief_base(&base, operation, supersedes_lower_versions)?;
+                state.beliefs = report.resulting_base.items.clone();
+                for retracted in &report.retracted_ids {
+                    state.item_reviews.remove(retracted);
+                }
+                for item in &state.beliefs {
+                    state
+                        .item_reviews
+                        .entry(item.id.clone())
+                        .or_insert(ReviewStatus::Unreviewed);
+                }
+                let encoded = encode_state(&state)?;
+                Ok::<_, RuntimeError>((encoded, "agm_revise".to_owned(), report))
+            })
     }
 
-    /// Records an explicit human/workflow review decision on `item_id`.
+    /// Records an explicit human/workflow review decision on `item_id` and its audit row atomically.
     pub fn review_item(
         &self,
         session_id: &str,
@@ -357,36 +362,28 @@ impl SessionManager {
         reviewer_id: &str,
         reason: &str,
     ) -> RuntimeResult<i64> {
-        let branch = self.resolve_branch(session_id, branch)?;
-        let (_, raw, _) = self.store.session_latest_snapshot(session_id, &branch)?;
-        let mut state: SessionState = decode_state(&raw)?;
-        if !state.item_reviews.contains_key(item_id) {
-            return Err(session_input_err(format!(
-                "unknown item '{item_id}' on branch '{branch}'"
-            )));
-        }
         let (new_status, label) = match decision {
             CompletionReviewDecision::Accepted => (ReviewStatus::Accepted, "accepted"),
             CompletionReviewDecision::Rejected => (ReviewStatus::Rejected, "rejected"),
         };
-        state.item_reviews.insert(item_id.clone(), new_status);
-        let encoded = encode_state(&state)?;
-        let seq = self.store.session_append_snapshot(
+        self.store.session_commit_review(
             session_id,
-            &branch,
-            &encoded,
-            &format!("review:{item_id}:{label}"),
-        )?;
-        self.store.session_record_review(
-            session_id,
-            &branch,
+            branch,
             item_id.as_str(),
             label,
             reviewer_id,
             reason,
-            seq,
-        )?;
-        Ok(seq)
+            |br, _cur_seq, raw| {
+                let mut state: SessionState = decode_state(raw)?;
+                if !state.item_reviews.contains_key(item_id) {
+                    return Err(session_input_err(format!(
+                        "unknown item '{item_id}' on branch '{br}'"
+                    )));
+                }
+                state.item_reviews.insert(item_id.clone(), new_status);
+                encode_state(&state)
+            },
+        )
     }
 
     /// Computes item and review-status differences between two branches.
@@ -433,24 +430,17 @@ impl SessionManager {
         })
     }
 
-    /// Restores the state from historical `target_seq` by appending a new snapshot (append-only).
+    /// Restores the state from historical `target_seq` by appending a new snapshot
+    /// and a compensating `'rolled_back'` audit row atomically (append-only).
     pub fn rollback(
         &self,
         session_id: &str,
         branch: Option<&str>,
         target_seq: i64,
     ) -> RuntimeResult<i64> {
-        let branch = self.resolve_branch(session_id, branch)?;
-        let (_, raw, _) = self
+        Ok(self
             .store
-            .session_snapshot_at(session_id, &branch, target_seq)?;
-        let seq = self.store.session_append_snapshot(
-            session_id,
-            &branch,
-            &raw,
-            &format!("rollback_to:{target_seq}"),
-        )?;
-        Ok(seq)
+            .session_rollback_to(session_id, branch, target_seq, "system")?)
     }
 
     /// Exports the latest snapshot, branch list, and review audit log for `branch`.
@@ -472,6 +462,26 @@ impl SessionManager {
             branches,
             reviews,
         })
+    }
+
+    /// Lists append-only accepted-resolution history entries for `space_id`.
+    pub fn resolution_history(
+        &self,
+        space_id: &Id,
+        resolution_key: Option<&str>,
+    ) -> RuntimeResult<Vec<ResolutionHistoryEntry>> {
+        Ok(self
+            .store
+            .list_resolution_history(space_id, resolution_key)?)
+    }
+
+    /// Lists append-only evidence history entries for `space_id`.
+    pub fn evidence_history(
+        &self,
+        space_id: &Id,
+        evidence_id: Option<&str>,
+    ) -> RuntimeResult<Vec<EvidenceHistoryEntry>> {
+        Ok(self.store.list_evidence_history(space_id, evidence_id)?)
     }
 
     fn resolve_branch(&self, session_id: &str, branch: Option<&str>) -> RuntimeResult<String> {
@@ -547,6 +557,30 @@ fn insert_typed_item(
         }
     }
     Ok(())
+}
+
+fn build_assert_payload(
+    branch: &str,
+    raw: &str,
+    item_id: &Id,
+    kind: SessionItemKind,
+    payload: Value,
+    provenance: &str,
+) -> RuntimeResult<String> {
+    let mut state: SessionState = decode_state(raw)?;
+    if state.item_reviews.contains_key(item_id) {
+        return Err(session_input_err(format!(
+            "item '{item_id}' already exists on branch '{branch}'"
+        )));
+    }
+    insert_typed_item(&mut state, item_id, kind, payload)?;
+    state
+        .item_reviews
+        .insert(item_id.clone(), ReviewStatus::Unreviewed);
+    state
+        .provenance
+        .insert(item_id.clone(), provenance.to_owned());
+    encode_state(&state)
 }
 
 fn session_input_err(reason: impl Into<String>) -> RuntimeError {

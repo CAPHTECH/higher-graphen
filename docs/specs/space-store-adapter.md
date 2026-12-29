@@ -38,15 +38,49 @@ signatures.
 - All HigherGraphen tables are prefixed `hg_` (`hg_meta`, `hg_spaces`, `hg_uris`,
   `hg_cells`, `hg_cell_contexts`, `hg_cell_boundaries`, `hg_incidences`,
   `hg_complexes`, `hg_complex_cells`, `hg_complex_incidences`,
-  `hg_accepted_resolutions`) so downstream applications can co-locate sidecar
-  tables in the same database file.
-- Schema version `3` uses internal integer surrogate keys (`space_pk`,
-  `cell_pk`, `uri_pk`, `from_pk`, `to_pk`) with partial indexes on optional
-  `uri_pk`/`label`/`undirected` columns, eliminating repeated text-ID storage
-  in `hg_incidences` and its covering indexes while keeping all public `Id`
-  APIs unchanged. Schema v1/v2 databases migrate automatically inside the
-  initialization `IMMEDIATE` transaction (`schema_migrate.rs`), and cold-open
-  WAL setup retries bounded `SQLITE_BUSY`/`SQLITE_LOCKED` contention.
+  `hg_accepted_resolutions`, `hg_resolution_history`, `hg_evidence`,
+  `hg_evidence_history`, `hg_mat_views`, `hg_mat_reach`, `hg_morphisms`,
+  `hg_sessions`, `hg_session_snapshots`, `hg_session_reviews`) so downstream
+  applications can co-locate sidecar tables in the same database file.
+- Schema evolution:
+  - **Schema v3**: internal integer surrogate keys (`space_pk`, `cell_pk`,
+    `uri_pk`, `from_pk`, `to_pk`) with partial indexes on optional
+    `uri_pk`/`label`/`undirected` columns, eliminating repeated text-ID storage
+    in `hg_incidences` and its covering indexes while keeping all public `Id`
+    APIs unchanged. Schema v1/v2 databases migrate automatically inside the
+    initialization `IMMEDIATE` transaction (`schema_migrate.rs`), and cold-open
+    WAL setup retries bounded `SQLITE_BUSY`/`SQLITE_LOCKED` contention.
+  - **Schema v4**: adds `hg_evidence` ledger and persistent DBSP
+    `hg_mat_views` / `hg_mat_reach`.
+  - **Schema v5**: adds priority/bounded reachability columns on
+    `hg_mat_views` / `hg_mat_reach` and persistent `hg_morphisms`.
+  - **Schema v6**: adds `hg_mat_views.exclude_target_cell_types_json`.
+  - **Schema v7**:
+    - **Forward-version fail-closed guard**: `initialize_schema` parses
+      `hg_meta.hg_sqlite_schema_version` as `u32` and rejects any database newer
+      than the binary's supported version (or unparseable version strings) before
+      changing journal mode or executing DDL.
+    - **Versioned session DDL**: promotes `hg_sessions`,
+      `hg_session_snapshots`, and `hg_session_reviews` into `DDL_SQL` with PK,
+      `FOREIGN KEY ... ON DELETE CASCADE`, `CHECK` constraints
+      (`seq >= 1`, `decision IN ('accepted', 'rejected', 'rolled_back')`), and
+      `idx_hg_session_reviews_branch`, removing lazy `CREATE TABLE IF NOT EXISTS`
+      from read and write session methods. Legacy `hg_session_reviews` tables
+      without `review_seq` are rebuilt in-place during v6 → v7 migration.
+    - **Atomic sessions & CAS**: `session_create`, `session_update_branch`,
+      `session_append_snapshot`, `session_append_snapshot_cas`,
+      `session_commit_review`, `session_fork_branch` (collision-rejecting), and
+      `session_rollback_to` (appending a compensating `'rolled_back'` audit row)
+      execute inside `BEGIN IMMEDIATE` (or a nested savepoint when already in a
+      transaction) via `tx_guard.rs`.
+    - **Append-only ledger audit history**: adds `hg_resolution_history` and
+      `hg_evidence_history` with `FOREIGN KEY(space_id) REFERENCES hg_spaces(space_id)`
+      and `event_kind IN ('upsert', 'remove', 'migrated')`. Every upsert/remove
+      appends a history row atomically (including shared `&self`
+      `SqliteSpaceStore::upsert_evidence`), and v6 → v7 migration backfills
+      pre-existing ledger rows with `'migrated'`. Exposed via
+      `list_resolution_history` and `list_evidence_history` on both
+      `SqliteSpaceStore` and `SqliteSpaceTx`.
 - Legacy schema version `2` introduced:
   - `hg_cells.source_kind` and `hg_incidences.source_kind` allow standard
     `Provenance` records to store `provenance_json = NULL` and reconstruct

@@ -102,6 +102,15 @@ impl<'a> SqliteSpaceTx<'a> {
         resolution::list_accepted_resolutions(&self.tx, space_id, from_cell_id, relation_type)
     }
 
+    /// Lists append-only accepted-resolution history rows inside this transaction.
+    pub fn list_resolution_history(
+        &self,
+        space_id: &Id,
+        resolution_key: Option<&str>,
+    ) -> Result<Vec<resolution::ResolutionHistoryEntry>> {
+        resolution::list_resolution_history(&self.tx, space_id, resolution_key)
+    }
+
     /// Inserts or updates an evidence ledger record inside this transaction.
     pub fn upsert_evidence(
         &mut self,
@@ -126,6 +135,15 @@ impl<'a> SqliteSpaceTx<'a> {
     /// Removes all evidence ledger records of `kind` within `space_id`.
     pub fn remove_evidence_by_kind(&mut self, space_id: &Id, kind: &str) -> Result<usize> {
         crate::evidence::remove_evidence_by_kind(&self.tx, space_id, kind)
+    }
+
+    /// Lists append-only evidence history rows inside this transaction.
+    pub fn list_evidence_history(
+        &self,
+        space_id: &Id,
+        evidence_id: Option<&str>,
+    ) -> Result<Vec<crate::evidence::EvidenceHistoryEntry>> {
+        crate::evidence::list_evidence_history(&self.tx, space_id, evidence_id)
     }
 
     /// Registers or replaces a materialized reachability view and builds its rows.

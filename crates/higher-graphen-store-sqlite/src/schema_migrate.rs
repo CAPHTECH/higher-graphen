@@ -206,3 +206,95 @@ pub(crate) fn migrate_to_v6(conn: &Connection) -> Result<()> {
     conn.execute_batch(DDL_SQL)
         .map_err(|err| sql_err("migrate_v6.ddl", err))
 }
+
+/// Schema v6 -> v7 migration:
+/// - Promotes `hg_session*` tables into versioned DDL with PK/FK/CHECK constraints.
+/// - Rebuilds legacy lazy `hg_session_reviews` if present without `review_seq`.
+/// - Creates `hg_resolution_history` and `hg_evidence_history` and backfills
+///   existing ledger rows with `event_kind = 'migrated'`.
+pub(crate) fn migrate_to_v7(conn: &Connection) -> Result<()> {
+    let rebuild_reviews = table_exists(conn, "hg_session_reviews")?
+        && !table_has_column(conn, "hg_session_reviews", "review_seq")?;
+    if rebuild_reviews {
+        conn.execute_batch("ALTER TABLE hg_session_reviews RENAME TO _v6_hg_session_reviews;")
+            .map_err(|err| sql_err("migrate_v7.rename_reviews", err))?;
+    }
+    conn.execute_batch(DDL_SQL)
+        .map_err(|err| sql_err("migrate_v7.ddl", err))?;
+    if rebuild_reviews {
+        copy_legacy_session_reviews(conn)?;
+    }
+    backfill_resolution_history(conn)?;
+    backfill_evidence_history(conn)
+}
+
+fn copy_legacy_session_reviews(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "INSERT INTO hg_session_reviews (session_id, branch_name, item_id, decision, reviewer_id, reason, seq)
+         SELECT r.session_id, r.branch_name, r.item_id, r.decision, r.reviewer_id, r.reason, r.seq
+         FROM _v6_hg_session_reviews r
+         WHERE r.decision IN ('accepted', 'rejected', 'rolled_back')
+           AND EXISTS (
+               SELECT 1 FROM hg_session_snapshots s
+               WHERE s.session_id = r.session_id
+                 AND s.branch_name = r.branch_name
+                 AND s.seq = r.seq
+           );
+         DROP TABLE _v6_hg_session_reviews;",
+    )
+    .map_err(|err| sql_err("migrate_v7.copy_reviews", err))
+}
+
+fn table_row_count(conn: &Connection, table: &str) -> Result<i64> {
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    conn.query_row(&sql, [], |r| r.get(0))
+        .map_err(|err| sql_err("migrate_v7.count", err))
+}
+
+fn backfill_resolution_history(conn: &Connection) -> Result<()> {
+    if !table_exists(conn, "hg_accepted_resolutions")? {
+        return Ok(());
+    }
+    if table_row_count(conn, "hg_resolution_history")? > 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO hg_resolution_history (
+            space_id, resolution_key, event_kind, from_cell_id, target_cell_id,
+            relation_type, confidence, notes, review_status, updated_at
+         )
+         SELECT r.space_id, r.resolution_key, 'migrated', r.from_cell_id, r.target_cell_id,
+                r.relation_type, r.confidence, r.notes, r.review_status, r.updated_at
+         FROM hg_accepted_resolutions r
+         WHERE EXISTS (SELECT 1 FROM hg_spaces s WHERE s.space_id = r.space_id)
+         ORDER BY r.space_id, r.resolution_key",
+        [],
+    )
+    .map_err(|err| sql_err("migrate_v7.backfill_res", err))?;
+    Ok(())
+}
+
+fn backfill_evidence_history(conn: &Connection) -> Result<()> {
+    if !table_exists(conn, "hg_evidence")? {
+        return Ok(());
+    }
+    if table_row_count(conn, "hg_evidence_history")? > 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO hg_evidence_history (
+            space_id, evidence_id, event_kind, kind, subject_cell_id, target_cell_id,
+            verdict, scope, confidence, observation_count, review_status, source_uri,
+            recorded_at, watermarks_json, propagation_scopes_json, witness_json
+         )
+         SELECT e.space_id, e.evidence_id, 'migrated', e.kind, e.subject_cell_id, e.target_cell_id,
+                e.verdict, e.scope, e.confidence, e.observation_count, e.review_status, e.source_uri,
+                e.recorded_at, e.watermarks_json, e.propagation_scopes_json, e.witness_json
+         FROM hg_evidence e
+         WHERE EXISTS (SELECT 1 FROM hg_spaces s WHERE s.space_id = e.space_id)
+         ORDER BY e.space_id, e.evidence_id",
+        [],
+    )
+    .map_err(|err| sql_err("migrate_v7.backfill_ev", err))?;
+    Ok(())
+}

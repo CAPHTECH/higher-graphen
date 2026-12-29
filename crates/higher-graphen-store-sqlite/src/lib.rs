@@ -19,6 +19,7 @@ mod schema;
 mod schema_migrate;
 mod session;
 mod surrogate;
+mod tx_guard;
 
 use codec::sql_err;
 use higher_graphen_core::{CoreError, Id, Result};
@@ -36,6 +37,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use evidence::EvidenceHistoryEntry;
 pub use higher_graphen_evidence::ledger::{
     AssuranceCounts, AssuranceEvalConfig, AssuranceReport, AssuranceSubject, AssuranceTier,
     EvidenceQuery, EvidenceVerdict, FreshnessState, LedgerEvidenceRecord, SymbolAssuranceEntry,
@@ -43,7 +45,7 @@ pub use higher_graphen_evidence::ledger::{
 };
 pub use mat_view::MaterializedReachSpec;
 pub use patch::SqliteSpaceTx;
-pub use resolution::AcceptedResolution;
+pub use resolution::{AcceptedResolution, ResolutionHistoryEntry};
 pub use schema::SQLITE_SCHEMA_VERSION;
 pub use session::SessionReviewRow;
 
@@ -125,6 +127,15 @@ impl SqliteSpaceStore {
         resolution::list_accepted_resolutions(&self.conn, space_id, from_cell_id, relation_type)
     }
 
+    /// Lists append-only accepted-resolution history rows in chronological `history_id` order.
+    pub fn list_resolution_history(
+        &self,
+        space_id: &Id,
+        resolution_key: Option<&str>,
+    ) -> Result<Vec<ResolutionHistoryEntry>> {
+        resolution::list_resolution_history(&self.conn, space_id, resolution_key)
+    }
+
     /// Inserts or updates an evidence ledger record in `hg_evidence`.
     ///
     /// Uses a single atomic SQLite upsert statement so callers holding a shared
@@ -169,6 +180,15 @@ impl SqliteSpaceStore {
         query: &EvidenceQuery,
     ) -> Result<Vec<LedgerEvidenceRecord>> {
         evidence::list_evidence(&self.conn, space_id, query)
+    }
+
+    /// Lists append-only evidence history rows in chronological `history_id` order.
+    pub fn list_evidence_history(
+        &self,
+        space_id: &Id,
+        evidence_id: Option<&str>,
+    ) -> Result<Vec<EvidenceHistoryEntry>> {
+        evidence::list_evidence_history(&self.conn, space_id, evidence_id)
     }
 
     /// Registers or replaces a materialized reachability view and populates `hg_mat_reach`.

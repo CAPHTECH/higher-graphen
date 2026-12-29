@@ -245,6 +245,55 @@ fn mcp_calls_all_categories_session_workflow_and_errors() {
         }),
     );
     assert!(!err, "session verify failed: {verified}");
+
+    // Schema v7 CAS assert (match succeeds, stale expected_seq errors) + history query ops.
+    let (err, cas_ok) = client.call_tool(
+        "hg_session",
+        json!({
+            "db": db_str,
+            "session_id": "mcp-s1",
+            "op": {
+                "op": "assert",
+                "expected_seq": 2,
+                "request": {
+                    "id": "c_cas",
+                    "kind": "clause",
+                    "payload": { "id": "c_cas", "literals": [{ "variable": "k", "negated": false }] }
+                }
+            }
+        }),
+    );
+    assert!(!err, "CAS assert failed: {cas_ok}");
+    assert_eq!(cas_ok["seq"], 3);
+    let (is_err, cas_stale) = client.call_tool(
+        "hg_session",
+        json!({
+            "db": db_str,
+            "session_id": "mcp-s1",
+            "op": {
+                "op": "assert",
+                "expected_seq": 1,
+                "request": {
+                    "id": "c_stale",
+                    "kind": "clause",
+                    "payload": { "id": "c_stale", "literals": [{ "variable": "m", "negated": false }] }
+                }
+            }
+        }),
+    );
+    assert!(is_err, "stale CAS should return isError=true: {cas_stale}");
+    let (err, rh) = client.call_tool(
+        "hg_session",
+        json!({ "db": db_str, "session_id": "mcp-s1", "op": { "op": "resolution_history", "space_id": "sp:none" } }),
+    );
+    assert!(!err, "resolution_history failed: {rh}");
+    assert_eq!(rh["entries"], json!([]));
+    let (err, eh) = client.call_tool(
+        "hg_session",
+        json!({ "db": db_str, "session_id": "mcp-s1", "op": { "op": "evidence_history", "space_id": "sp:none" } }),
+    );
+    assert!(!err, "evidence_history failed: {eh}");
+    assert_eq!(eh["entries"], json!([]));
     let _ = fs::remove_file(&db);
 
     // Self-repairable errors never crash the server
