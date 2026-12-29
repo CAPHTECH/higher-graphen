@@ -2,19 +2,36 @@
 
 use crate::codec::{from_json, normalize_required, sql_err, to_json};
 use crate::read::require_space_exists;
+use crate::tx_guard::with_immediate_or_savepoint;
 use higher_graphen_core::{Confidence, Id, Result, ReviewStatus};
 use higher_graphen_evidence::ledger::{
     EvidenceQuery, EvidenceVerdict, LedgerEvidenceRecord, VerificationScope, Watermark,
 };
 use rusqlite::{params, types::Value, Connection, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 const EVIDENCE_SELECT: &str = "SELECT space_id, evidence_id, kind, subject_cell_id, target_cell_id, verdict, scope, confidence, observation_count, review_status, source_uri, recorded_at, watermarks_json, propagation_scopes_json, witness_json FROM hg_evidence";
 
+const EVIDENCE_HISTORY_SELECT: &str = "SELECT history_id, event_kind, space_id, evidence_id, kind, subject_cell_id, target_cell_id, verdict, scope, confidence, observation_count, review_status, source_uri, recorded_at, watermarks_json, propagation_scopes_json, witness_json FROM hg_evidence_history";
+
+/// Append-only history row capturing every evidence ledger mutation (`upsert`, `remove`, or `migrated`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceHistoryEntry {
+    /// Monotonic history identifier assigned by SQLite.
+    pub history_id: i64,
+    /// Mutation event kind (`upsert`, `remove`, or `migrated`).
+    pub event_kind: String,
+    /// Evidence record snapshot recorded at this history event.
+    pub record: LedgerEvidenceRecord,
+}
+
 pub(crate) fn upsert_evidence(conn: &Connection, record: &LedgerEvidenceRecord) -> Result<()> {
-    require_space_exists(conn, &record.space_id)?;
-    record.validate()?;
-    write_evidence_row(conn, record)
+    with_immediate_or_savepoint(conn, "upsert_evidence", |tx_conn| {
+        require_space_exists(tx_conn, &record.space_id)?;
+        record.validate()?;
+        write_evidence_row(tx_conn, record)
+    })
 }
 
 pub(crate) fn upsert_evidence_batch(
@@ -77,16 +94,70 @@ fn write_evidence_row(conn: &Connection, rec: &LedgerEvidenceRecord) -> Result<(
         rec.witness_json.as_deref(),
     ])
     .map_err(|err| sql_err("upsert_evidence.exec", err))?;
+    append_evidence_history(conn, "upsert", rec, &wm_json, &prop_json)
+}
+
+fn append_evidence_history(
+    conn: &Connection,
+    event_kind: &str,
+    rec: &LedgerEvidenceRecord,
+    wm_json: &str,
+    prop_json: &str,
+) -> Result<()> {
+    let obs_count = rec.observation_count.map(|c| c as i64);
+    conn.prepare_cached(
+        "INSERT INTO hg_evidence_history (
+            space_id, evidence_id, event_kind, kind, subject_cell_id, target_cell_id,
+            verdict, scope, confidence, observation_count, review_status,
+            source_uri, recorded_at, watermarks_json, propagation_scopes_json, witness_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+    )
+    .map_err(|err| sql_err("append_evidence_history.prepare", err))?
+    .execute(params![
+        rec.space_id.as_str(),
+        rec.evidence_id.trim(),
+        event_kind,
+        rec.kind.trim(),
+        rec.subject_cell_id.as_str(),
+        rec.target_cell_id.as_ref().map(Id::as_str),
+        rec.verdict.as_str(),
+        rec.scope.as_str(),
+        rec.confidence.value(),
+        obs_count,
+        rec.review_status.as_str(),
+        rec.source_uri.trim(),
+        rec.recorded_at,
+        wm_json,
+        prop_json,
+        rec.witness_json.as_deref(),
+    ])
+    .map_err(|err| sql_err("append_evidence_history.exec", err))?;
     Ok(())
+}
+
+fn append_evidence_record_history(
+    conn: &Connection,
+    event_kind: &str,
+    rec: &LedgerEvidenceRecord,
+) -> Result<()> {
+    let wm_json = to_json("append_evidence_history.watermarks", &rec.watermarks)?;
+    let prop_json = to_json("append_evidence_history.scopes", &rec.propagation_scopes)?;
+    append_evidence_history(conn, event_kind, rec, &wm_json, &prop_json)
 }
 
 pub(crate) fn remove_evidence(conn: &Connection, space_id: &Id, evidence_id: &str) -> Result<bool> {
     let eid = normalize_required("evidence_id", evidence_id.to_owned())?;
+    let existing = get_evidence(conn, space_id, &eid)?;
     let deleted = conn
         .prepare_cached("DELETE FROM hg_evidence WHERE space_id = ?1 AND evidence_id = ?2")
         .map_err(|err| sql_err("remove_evidence.prepare", err))?
         .execute(params![space_id.as_str(), eid])
         .map_err(|err| sql_err("remove_evidence.exec", err))?;
+    if deleted > 0 {
+        if let Some(prev) = existing {
+            append_evidence_record_history(conn, "remove", &prev)?;
+        }
+    }
     Ok(deleted > 0)
 }
 
@@ -96,12 +167,64 @@ pub(crate) fn remove_evidence_by_kind(
     kind: &str,
 ) -> Result<usize> {
     let k = normalize_required("kind", kind.to_owned())?;
+    let query = EvidenceQuery {
+        kind: Some(k.clone()),
+        ..EvidenceQuery::default()
+    };
+    let existing = list_evidence(conn, space_id, &query)?;
     let deleted = conn
         .prepare_cached("DELETE FROM hg_evidence WHERE space_id = ?1 AND kind = ?2")
         .map_err(|err| sql_err("remove_evidence_by_kind.prepare", err))?
         .execute(params![space_id.as_str(), k])
         .map_err(|err| sql_err("remove_evidence_by_kind.exec", err))?;
+    for prev in existing {
+        append_evidence_record_history(conn, "remove", &prev)?;
+    }
     Ok(deleted)
+}
+
+pub(crate) fn list_evidence_history(
+    conn: &Connection,
+    space_id: &Id,
+    evidence_id: Option<&str>,
+) -> Result<Vec<EvidenceHistoryEntry>> {
+    let mut clauses = vec!["space_id = ?1".to_owned()];
+    let mut args = vec![Value::Text(space_id.as_str().to_owned())];
+    if let Some(raw_id) = evidence_id {
+        let eid = normalize_required("evidence_id", raw_id.to_owned())?;
+        clauses.push("evidence_id = ?2".to_owned());
+        args.push(Value::Text(eid));
+    }
+    let sql = format!(
+        "{EVIDENCE_HISTORY_SELECT} WHERE {} ORDER BY history_id ASC",
+        clauses.join(" AND ")
+    );
+    let mut stmt = conn
+        .prepare_cached(&sql)
+        .map_err(|err| sql_err("list_evidence_history.prepare", err))?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(args))
+        .map_err(|err| sql_err("list_evidence_history.query", err))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .map_err(|err| sql_err("list_evidence_history.next", err))?
+    {
+        let history_id: i64 = row
+            .get(0)
+            .map_err(|err| sql_err("ev_hist.history_id", err))?;
+        let event_kind: String = row
+            .get(1)
+            .map_err(|err| sql_err("ev_hist.event_kind", err))?;
+        let tuple = row_to_tuple_offset(row, 2)
+            .map_err(|err| sql_err("list_evidence_history.row", err))?;
+        out.push(EvidenceHistoryEntry {
+            history_id,
+            event_kind,
+            record: decode_tuple(tuple)?,
+        });
+    }
+    Ok(out)
 }
 
 pub(crate) fn count_evidence(conn: &Connection, space_id: &Id) -> Result<usize> {
@@ -205,22 +328,26 @@ struct RawEvidenceRow {
 }
 
 fn row_to_tuple(row: &Row<'_>) -> rusqlite::Result<RawEvidenceRow> {
+    row_to_tuple_offset(row, 0)
+}
+
+fn row_to_tuple_offset(row: &Row<'_>, off: usize) -> rusqlite::Result<RawEvidenceRow> {
     Ok(RawEvidenceRow {
-        space_id: row.get(0)?,
-        evidence_id: row.get(1)?,
-        kind: row.get(2)?,
-        subject_cell_id: row.get(3)?,
-        target_cell_id: row.get(4)?,
-        verdict: row.get(5)?,
-        scope: row.get(6)?,
-        confidence: row.get(7)?,
-        observation_count: row.get(8)?,
-        review_status: row.get(9)?,
-        source_uri: row.get(10)?,
-        recorded_at: row.get(11)?,
-        watermarks_json: row.get(12)?,
-        propagation_scopes_json: row.get(13)?,
-        witness_json: row.get(14)?,
+        space_id: row.get(off)?,
+        evidence_id: row.get(off + 1)?,
+        kind: row.get(off + 2)?,
+        subject_cell_id: row.get(off + 3)?,
+        target_cell_id: row.get(off + 4)?,
+        verdict: row.get(off + 5)?,
+        scope: row.get(off + 6)?,
+        confidence: row.get(off + 7)?,
+        observation_count: row.get(off + 8)?,
+        review_status: row.get(off + 9)?,
+        source_uri: row.get(off + 10)?,
+        recorded_at: row.get(off + 11)?,
+        watermarks_json: row.get(off + 12)?,
+        propagation_scopes_json: row.get(off + 13)?,
+        witness_json: row.get(off + 14)?,
     })
 }
 

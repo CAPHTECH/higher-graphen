@@ -61,6 +61,7 @@ pub use semantic_proof_reports::{
     SemanticProofSource, SemanticProofStatus, SemanticProofTheorem,
     SemanticProofVerificationPolicy,
 };
+pub use higher_graphen_store_sqlite::{EvidenceHistoryEntry, ResolutionHistoryEntry};
 pub use session::{
     SessionDiffReport, SessionExportReport, SessionItemKind, SessionManager, SessionState,
     SessionVerifyReport,

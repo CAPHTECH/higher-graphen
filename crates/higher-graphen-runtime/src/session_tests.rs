@@ -196,3 +196,61 @@ fn verify_with_policy_respects_supersedes_lower_entrenchment() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn concurrent_assert_item_preserves_all_updates_and_audits_rollback() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let dir = std::env::temp_dir().join(format!("hg-session-conc-{}", std::process::id()));
+    let db = dir.join("sessions.sqlite");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mgr = SessionManager::open(&db).expect("open");
+    mgr.create("s_conc", "init").expect("create");
+    // Branch collision must be rejected.
+    assert!(mgr.branch("s_conc", "main", "main", false).is_err());
+
+    let n = 8usize;
+    let barrier = Arc::new(Barrier::new(n));
+    let mut handles = Vec::with_capacity(n);
+    for idx in 0..n {
+        let db_path = db.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let local = SessionManager::open(&db_path).expect("open worker");
+            b.wait();
+            local
+                .assert_item(
+                    "s_conc",
+                    Some("main"),
+                    id(&format!("c_{idx}")),
+                    SessionItemKind::Clause,
+                    json!({
+                        "id": format!("c_{idx}"),
+                        "literals": [{ "variable": format!("v_{idx}"), "negated": false }]
+                    }),
+                    "worker",
+                )
+                .expect("concurrent assert must succeed without lost update")
+        }));
+    }
+    for h in handles {
+        h.join().expect("worker panicked");
+    }
+
+    let exp = mgr.export("s_conc", Some("main")).expect("export");
+    assert_eq!(exp.state.clauses.len(), n, "no concurrent item may be lost");
+    assert_eq!(exp.seq, (n + 1) as i64);
+
+    let rb_seq = mgr.rollback("s_conc", Some("main"), 1).expect("rollback");
+    assert_eq!(rb_seq, (n + 2) as i64);
+    let exp_after = mgr.export("s_conc", Some("main")).expect("export after rb");
+    assert!(exp_after.state.clauses.is_empty());
+    assert!(exp_after
+        .reviews
+        .iter()
+        .any(|r| r.decision == "rolled_back" && r.seq == rb_seq));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

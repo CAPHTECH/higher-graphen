@@ -1,13 +1,14 @@
 //! SQLite DDL schema initialization, WAL retry, and pragmas for `higher-graphen-store-sqlite`.
 
 use crate::codec::sql_err;
-use crate::schema_migrate::{migrate_to_v3, migrate_to_v5, migrate_to_v6};
-use higher_graphen_core::Result;
+use crate::schema_migrate::{migrate_to_v3, migrate_to_v5, migrate_to_v6, migrate_to_v7};
+use higher_graphen_core::{CoreError, Result};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use std::time::Duration;
 
 /// Current `hg_*` SQLite adapter schema version stored in `hg_meta`.
-pub const SQLITE_SCHEMA_VERSION: &str = "6";
+pub const SQLITE_SCHEMA_VERSION: &str = "7";
+const SQLITE_SCHEMA_VERSION_NUM: u32 = 7;
 
 const CONNECTION_PRAGMAS_SQL: &str = "
 PRAGMA busy_timeout = 15000;
@@ -196,6 +197,75 @@ CREATE INDEX IF NOT EXISTS idx_hg_morphisms_source
     ON hg_morphisms(source_space_id, morphism_id);
 CREATE INDEX IF NOT EXISTS idx_hg_morphisms_target
     ON hg_morphisms(target_space_id, morphism_id);
+
+CREATE TABLE IF NOT EXISTS hg_sessions (
+    session_id TEXT PRIMARY KEY,
+    active_branch TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS hg_session_snapshots (
+    session_id TEXT NOT NULL REFERENCES hg_sessions(session_id) ON DELETE CASCADE,
+    branch_name TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    payload_json TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (session_id, branch_name, seq)
+);
+
+CREATE TABLE IF NOT EXISTS hg_session_reviews (
+    review_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES hg_sessions(session_id) ON DELETE CASCADE,
+    branch_name TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('accepted', 'rejected', 'rolled_back')),
+    reviewer_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    FOREIGN KEY (session_id, branch_name, seq)
+        REFERENCES hg_session_snapshots(session_id, branch_name, seq)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_hg_session_reviews_branch
+    ON hg_session_reviews(session_id, branch_name, seq, item_id);
+
+CREATE TABLE IF NOT EXISTS hg_resolution_history (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT NOT NULL REFERENCES hg_spaces(space_id),
+    resolution_key TEXT NOT NULL,
+    event_kind TEXT NOT NULL CHECK (event_kind IN ('upsert', 'remove', 'migrated')),
+    from_cell_id TEXT NOT NULL,
+    target_cell_id TEXT NOT NULL,
+    relation_type TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    notes TEXT,
+    review_status TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hg_res_hist_key
+    ON hg_resolution_history(space_id, resolution_key, history_id);
+
+CREATE TABLE IF NOT EXISTS hg_evidence_history (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id TEXT NOT NULL REFERENCES hg_spaces(space_id),
+    evidence_id TEXT NOT NULL,
+    event_kind TEXT NOT NULL CHECK (event_kind IN ('upsert', 'remove', 'migrated')),
+    kind TEXT NOT NULL,
+    subject_cell_id TEXT NOT NULL,
+    target_cell_id TEXT,
+    verdict TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    observation_count INTEGER,
+    review_status TEXT NOT NULL,
+    source_uri TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    watermarks_json TEXT NOT NULL DEFAULT '[]',
+    propagation_scopes_json TEXT NOT NULL DEFAULT '[]',
+    witness_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_hg_ev_hist_key
+    ON hg_evidence_history(space_id, evidence_id, history_id);
 ";
 
 const WAL_RETRY_ATTEMPTS: usize = 30;
@@ -204,14 +274,14 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
     retry_busy("connection_pragmas", || {
         conn.execute_batch(CONNECTION_PRAGMAS_SQL)
     })?;
-    if current_schema_version(conn)?.as_deref() == Some(SQLITE_SCHEMA_VERSION) {
+    if check_schema_version(conn)? == Some(SQLITE_SCHEMA_VERSION_NUM) {
         return Ok(());
     }
     ensure_wal_mode(conn)?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|err| sql_err("initialize_schema.begin", err))?;
-    if current_schema_version(&tx)?.as_deref() == Some(SQLITE_SCHEMA_VERSION) {
+    if check_schema_version(&tx)? == Some(SQLITE_SCHEMA_VERSION_NUM) {
         tx.commit()
             .map_err(|err| sql_err("initialize_schema.commit", err))?;
         return Ok(());
@@ -219,6 +289,7 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
     migrate_to_v3(&tx)?;
     migrate_to_v5(&tx)?;
     migrate_to_v6(&tx)?;
+    migrate_to_v7(&tx)?;
     tx.execute(
         "INSERT INTO hg_meta (key, value) VALUES ('hg_sqlite_schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -230,6 +301,27 @@ pub(crate) fn initialize_schema(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn check_schema_version(conn: &Connection) -> Result<Option<u32>> {
+    let Some(raw) = current_schema_version(conn)? else {
+        return Ok(None);
+    };
+    let parsed: u32 = raw.parse().map_err(|_| {
+        CoreError::storage_failure(
+            "schema_version",
+            format!("invalid database schema version {raw:?}"),
+        )
+    })?;
+    if parsed > SQLITE_SCHEMA_VERSION_NUM {
+        return Err(CoreError::storage_failure(
+            "schema_version",
+            format!(
+                "database schema version {parsed} is newer than supported version {SQLITE_SCHEMA_VERSION_NUM}"
+            ),
+        ));
+    }
+    Ok(Some(parsed))
+}
+
 fn is_busy_or_locked(err: &rusqlite::Error) -> bool {
     matches!(
         err,
@@ -238,7 +330,7 @@ fn is_busy_or_locked(err: &rusqlite::Error) -> bool {
     )
 }
 
-fn retry_busy<T>(op: &str, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
+pub(crate) fn retry_busy<T>(op: &str, mut f: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
     let mut attempt = 0usize;
     loop {
         match f() {

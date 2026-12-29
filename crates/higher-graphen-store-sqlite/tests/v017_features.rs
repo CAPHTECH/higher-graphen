@@ -157,14 +157,14 @@ fn schema_v5_migrates_in_place_to_v6_preserving_views_and_defaults() {
         .expect("seed v5");
     }
 
-    assert_eq!(SQLITE_SCHEMA_VERSION, "6");
-    let store = SqliteSpaceStore::open(&path).expect("upgrade to v6");
+    assert_eq!(SQLITE_SCHEMA_VERSION, "7");
+    let store = SqliteSpaceStore::open(&path).expect("upgrade to v7");
     assert_eq!(
         store
             .get_meta("hg_sqlite_schema_version")
             .expect("meta")
             .as_deref(),
-        Some("6")
+        Some("7")
     );
     let views = store
         .list_materialized_reach_views(&id("sp:1"))

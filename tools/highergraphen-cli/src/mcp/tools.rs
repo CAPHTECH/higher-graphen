@@ -87,7 +87,7 @@ fn tool_schema() -> Value {
 fn tool_session() -> Value {
     json!({
         "name": "hg_session",
-        "description": "Run a SQLite-backed stateful reasoning session operation (create, assert, branch, verify, ask_voi, revise, review, diff, rollback, export). Assertions remain review_status='unreviewed' until explicitly reviewed.",
+        "description": "Run a SQLite-backed stateful reasoning session operation (create, assert [with optional expected_seq CAS], branch, verify, ask_voi, revise, review, diff, rollback, export, resolution_history, evidence_history). Assertions remain review_status='unreviewed' until explicitly reviewed.",
         "inputSchema": {
             "type": "object",
             "required": ["db", "session_id", "op"],

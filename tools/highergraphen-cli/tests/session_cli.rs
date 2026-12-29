@@ -8,6 +8,30 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_highergraphen");
 
+fn call_session_raw(db: &str, session_id: &str, payload: &Value) -> (bool, Value) {
+    let mut child = Command::new(BIN)
+        .args(["session", "--db", db, "--session", session_id])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(payload.to_string().as_bytes())
+        .expect("write");
+    let out = child.wait_with_output().expect("wait");
+    let raw = if out.status.success() {
+        &out.stdout
+    } else {
+        &out.stderr
+    };
+    let parsed: Value = serde_json::from_slice(raw).expect("valid JSON");
+    (out.status.success(), parsed)
+}
+
 fn call_session(db: &str, session_id: &str, payload: &Value) -> Value {
     let mut child = Command::new(BIN)
         .args(["session", "--db", db, "--session", session_id])
@@ -173,6 +197,86 @@ fn session_cli_verify_supports_supersedes_lower_entrenchment_flag() {
         strict_v["deontic"]["conflicts"].as_array().unwrap().len(),
         1
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_cli_supports_cas_branch_collision_rollback_audit_and_histories() {
+    let dir = std::env::temp_dir().join(format!("hg-session-cli-v7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db = dir.join("s.sqlite");
+    let db_str = db.to_str().unwrap();
+
+    let created = call_session(db_str, "s_v7", &json!({ "op": "create", "note": "v7" }));
+    assert_eq!(created["seq"], 1);
+
+    // Matching expected_seq=1 succeeds -> seq=2.
+    let (ok, res) = call_session_raw(
+        db_str,
+        "s_v7",
+        &json!({
+            "op": "assert",
+            "expected_seq": 1,
+            "request": {
+                "id": "c1", "kind": "clause",
+                "payload": { "id": "c1", "literals": [{ "variable": "a", "negated": false }] },
+                "provenance": "doc1"
+            }
+        }),
+    );
+    assert!(ok, "expected CAS match to succeed: {res}");
+    assert_eq!(res["seq"], 2);
+
+    // Stale expected_seq=1 fails with JSON error.
+    let (ok, err) = call_session_raw(
+        db_str,
+        "s_v7",
+        &json!({
+            "op": "assert",
+            "expected_seq": 1,
+            "request": {
+                "id": "c2", "kind": "clause",
+                "payload": { "id": "c2", "literals": [{ "variable": "b", "negated": false }] },
+                "provenance": "doc2"
+            }
+        }),
+    );
+    assert!(!ok, "expected stale CAS to fail");
+    assert_eq!(err["schema"], "highergraphen.primitive.error.v1");
+
+    // Duplicate branch collision fails.
+    let (ok, _) = call_session_raw(
+        db_str,
+        "s_v7",
+        &json!({ "op": "branch", "from": "main", "to": "main" }),
+    );
+    assert!(!ok, "duplicate branch must fail");
+
+    // Rollback records compensating rolled_back review row.
+    let rb = call_session(db_str, "s_v7", &json!({ "op": "rollback", "seq": 1 }));
+    let rb_seq = rb["seq"].as_i64().unwrap();
+    let exp = call_session(db_str, "s_v7", &json!({ "op": "export" }));
+    assert!(exp["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["decision"] == "rolled_back" && r["seq"] == rb_seq));
+
+    // Append-only ledger history query ops return valid JSON arrays.
+    let rh = call_session(
+        db_str,
+        "s_v7",
+        &json!({ "op": "resolution_history", "space_id": "sp:empty" }),
+    );
+    assert_eq!(rh["entries"], json!([]));
+    let eh = call_session(
+        db_str,
+        "s_v7",
+        &json!({ "op": "evidence_history", "space_id": "sp:empty" }),
+    );
+    assert_eq!(eh["entries"], json!([]));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -66,6 +66,8 @@ enum SessionOp {
     Assert {
         #[serde(default)]
         branch: Option<String>,
+        #[serde(default)]
+        expected_seq: Option<i64>,
         request: AssertRequest,
     },
     Branch {
@@ -112,6 +114,16 @@ enum SessionOp {
         #[serde(default)]
         branch: Option<String>,
     },
+    ResolutionHistory {
+        space_id: Id,
+        #[serde(default)]
+        resolution_key: Option<String>,
+    },
+    EvidenceHistory {
+        space_id: Id,
+        #[serde(default)]
+        evidence_id: Option<String>,
+    },
 }
 
 fn default_one() -> f64 {
@@ -149,7 +161,9 @@ fn execute_session_op(
         SessionOp::Verify { .. }
         | SessionOp::AskVoi { .. }
         | SessionOp::Diff { .. }
-        | SessionOp::Export { .. } => exec_query_op(mgr, session_id, op),
+        | SessionOp::Export { .. }
+        | SessionOp::ResolutionHistory { .. }
+        | SessionOp::EvidenceHistory { .. } => exec_query_op(mgr, session_id, op),
     }
 }
 
@@ -161,21 +175,11 @@ fn exec_write_op(mgr: &SessionManager, session_id: &str, op: SessionOp) -> Resul
                 .map_err(|e| session_err(e.to_string()))?;
             Ok(json!({ "session_id": session_id, "branch": "main", "seq": seq }))
         }
-        SessionOp::Assert { branch, request } => {
-            let seq = mgr
-                .assert_item(
-                    session_id,
-                    branch.as_deref(),
-                    request.id.clone(),
-                    request.kind,
-                    request.payload,
-                    &request.provenance,
-                )
-                .map_err(|e| session_err(e.to_string()))?;
-            Ok(
-                json!({ "session_id": session_id, "item_id": request.id, "review_status": "unreviewed", "seq": seq }),
-            )
-        }
+        SessionOp::Assert {
+            branch,
+            expected_seq,
+            request,
+        } => exec_assert_op(mgr, session_id, branch, expected_seq, request),
         SessionOp::Branch {
             from,
             to,
@@ -228,6 +232,38 @@ fn exec_write_op(mgr: &SessionManager, session_id: &str, op: SessionOp) -> Resul
     }
 }
 
+fn exec_assert_op(
+    mgr: &SessionManager,
+    session_id: &str,
+    branch: Option<String>,
+    expected_seq: Option<i64>,
+    request: AssertRequest,
+) -> Result<Value, CliError> {
+    let seq = match expected_seq {
+        Some(exp) => mgr.assert_item_cas(
+            session_id,
+            branch.as_deref(),
+            exp,
+            request.id.clone(),
+            request.kind,
+            request.payload,
+            &request.provenance,
+        ),
+        None => mgr.assert_item(
+            session_id,
+            branch.as_deref(),
+            request.id.clone(),
+            request.kind,
+            request.payload,
+            &request.provenance,
+        ),
+    }
+    .map_err(|e| session_err(e.to_string()))?;
+    Ok(
+        json!({ "session_id": session_id, "item_id": request.id, "review_status": "unreviewed", "seq": seq }),
+    )
+}
+
 fn exec_query_op(mgr: &SessionManager, session_id: &str, op: SessionOp) -> Result<Value, CliError> {
     match op {
         SessionOp::Verify { branch, request } => {
@@ -263,6 +299,24 @@ fn exec_query_op(mgr: &SessionManager, session_id: &str, op: SessionOp) -> Resul
                 .map_err(|e| session_err(e.to_string()))?;
             to_json_value("session", &report)
         }
+        SessionOp::ResolutionHistory {
+            space_id,
+            resolution_key,
+        } => {
+            let entries = mgr
+                .resolution_history(&space_id, resolution_key.as_deref())
+                .map_err(|e| session_err(e.to_string()))?;
+            Ok(json!({ "space_id": space_id, "entries": entries }))
+        }
+        SessionOp::EvidenceHistory {
+            space_id,
+            evidence_id,
+        } => {
+            let entries = mgr
+                .evidence_history(&space_id, evidence_id.as_deref())
+                .map_err(|e| session_err(e.to_string()))?;
+            Ok(json!({ "space_id": space_id, "entries": entries }))
+        }
         _ => unreachable!("query op only"),
     }
 }
@@ -273,6 +327,6 @@ fn session_err(message: impl Into<String>) -> CliError {
         "session_error",
         message,
         None,
-        "verify --db <path>, --session <id>, and JSON op payload (create, assert, branch, verify, ask_voi, revise, review, diff, rollback, export)",
+        "verify --db <path>, --session <id>, and JSON op payload (create, assert [expected_seq], branch, verify, ask_voi, revise, review, diff, rollback, export, resolution_history, evidence_history)",
     )
 }
