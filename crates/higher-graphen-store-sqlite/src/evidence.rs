@@ -216,8 +216,8 @@ pub(crate) fn list_evidence_history(
         let event_kind: String = row
             .get(1)
             .map_err(|err| sql_err("ev_hist.event_kind", err))?;
-        let tuple = row_to_tuple_offset(row, 2)
-            .map_err(|err| sql_err("list_evidence_history.row", err))?;
+        let tuple =
+            row_to_tuple_offset(row, 2).map_err(|err| sql_err("list_evidence_history.row", err))?;
         out.push(EvidenceHistoryEntry {
             history_id,
             event_kind,

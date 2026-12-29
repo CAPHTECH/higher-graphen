@@ -201,17 +201,27 @@ fn schema_v6_migrates_in_place_rebuilding_reviews_and_backfilling_history() {
 fn session_reads_succeed_under_active_writer_and_cas_review_rollback_work() {
     let path = temp_db_path("session_v7");
     let store = SqliteSpaceStore::open(&path).expect("open");
-    store.session_create("s1", "main", r#"{"v":0}"#, "init").expect("create");
+    store
+        .session_create("s1", "main", r#"{"v":0}"#, "init")
+        .expect("create");
 
     // Verify pure read operations succeed while another connection holds BEGIN IMMEDIATE.
     let writer = Connection::open(&path).expect("raw writer");
     writer.execute_batch("BEGIN IMMEDIATE;").expect("lock");
     let reader = SqliteSpaceStore::open(&path).expect("ro open");
     assert_eq!(reader.session_active_branch("s1").expect("active"), "main");
-    let (seq, _, _) = reader.session_latest_snapshot("s1", "main").expect("latest");
+    let (seq, _, _) = reader
+        .session_latest_snapshot("s1", "main")
+        .expect("latest");
     assert_eq!(seq, 1);
-    assert_eq!(reader.session_list_branches("s1").expect("branches"), vec![("main".to_owned(), 1)]);
-    assert!(reader.session_list_reviews("s1", "main").expect("reviews").is_empty());
+    assert_eq!(
+        reader.session_list_branches("s1").expect("branches"),
+        vec![("main".to_owned(), 1)]
+    );
+    assert!(reader
+        .session_list_reviews("s1", "main")
+        .expect("reviews")
+        .is_empty());
     writer.execute_batch("ROLLBACK;").expect("unlock");
     drop(reader);
     drop(writer);
@@ -226,20 +236,39 @@ fn session_reads_succeed_under_active_writer_and_cas_review_rollback_work() {
         .is_err());
 
     // Fork branch succeeds once and rejects duplicate branch name.
-    assert_eq!(store.session_fork_branch("s1", "main", "alt", false).expect("fork"), 1);
-    assert!(store.session_fork_branch("s1", "main", "alt", false).is_err());
+    assert_eq!(
+        store
+            .session_fork_branch("s1", "main", "alt", false)
+            .expect("fork"),
+        1
+    );
+    assert!(store
+        .session_fork_branch("s1", "main", "alt", false)
+        .is_err());
 
     // Atomic review + rollback append compensating audit rows.
     let s3 = store
-        .session_commit_review("s1", None, "item1", "accepted", "alice", "looks good", |_b, _s, _r| {
-            Ok::<_, higher_graphen_core::CoreError>(r#"{"v":2,"accepted":"item1"}"#.to_owned())
-        })
+        .session_commit_review(
+            "s1",
+            None,
+            "item1",
+            "accepted",
+            "alice",
+            "looks good",
+            |_b, _s, _r| {
+                Ok::<_, higher_graphen_core::CoreError>(r#"{"v":2,"accepted":"item1"}"#.to_owned())
+            },
+        )
         .expect("commit review");
     assert_eq!(s3, 3);
-    let s4 = store.session_rollback_to("s1", None, 1, "alice").expect("rollback");
+    let s4 = store
+        .session_rollback_to("s1", None, 1, "alice")
+        .expect("rollback");
     assert_eq!(s4, 4);
 
-    let reviews = store.session_list_reviews("s1", "main").expect("list reviews");
+    let reviews = store
+        .session_list_reviews("s1", "main")
+        .expect("list reviews");
     assert_eq!(reviews.len(), 2);
     assert_eq!(reviews[0].decision, "accepted");
     assert_eq!(reviews[0].seq, 3);
@@ -253,7 +282,9 @@ fn session_reads_succeed_under_active_writer_and_cas_review_rollback_work() {
 fn append_only_ledger_histories_preserve_overwrites_and_removals() {
     let mut store = SqliteSpaceStore::open_in_memory().expect("open");
     let sp = id("sp:hist");
-    store.create_space(Space::new(sp.clone(), "hist")).expect("space");
+    store
+        .create_space(Space::new(sp.clone(), "hist"))
+        .expect("space");
 
     let r1 = AcceptedResolution::new(
         sp.clone(),
@@ -277,9 +308,13 @@ fn append_only_ledger_histories_preserve_overwrites_and_removals() {
     );
     store.upsert_accepted_resolution(&r1).expect("upsert r1");
     store.upsert_accepted_resolution(&r2).expect("upsert r2");
-    assert!(store.remove_accepted_resolution(&sp, "rk:1").expect("remove rk:1"));
+    assert!(store
+        .remove_accepted_resolution(&sp, "rk:1")
+        .expect("remove rk:1"));
 
-    let r_hist = store.list_resolution_history(&sp, Some("rk:1")).expect("res hist");
+    let r_hist = store
+        .list_resolution_history(&sp, Some("rk:1"))
+        .expect("res hist");
     assert_eq!(r_hist.len(), 3);
     assert_eq!(r_hist[0].event_kind, "upsert");
     assert_eq!(r_hist[0].resolution.target_cell_id, id("c:v1"));
@@ -318,7 +353,9 @@ fn append_only_ledger_histories_preserve_overwrites_and_removals() {
     shared.upsert_evidence(&ev2).expect("upsert ev2");
     assert!(store.remove_evidence(&sp, "ev:1").expect("remove ev1"));
 
-    let e_hist = store.list_evidence_history(&sp, Some("ev:1")).expect("ev hist");
+    let e_hist = store
+        .list_evidence_history(&sp, Some("ev:1"))
+        .expect("ev hist");
     assert_eq!(e_hist.len(), 3);
     assert_eq!(e_hist[0].event_kind, "upsert");
     assert_eq!(e_hist[0].record.verdict, EvidenceVerdict::Observed);
@@ -338,7 +375,10 @@ fn foreign_keys_reject_orphan_session_and_history_rows() {
          VALUES ('missing_session', 'main', 1, '{}', '')",
         [],
     );
-    assert!(orphan_snap.is_err(), "FK must reject orphan session snapshot");
+    assert!(
+        orphan_snap.is_err(),
+        "FK must reject orphan session snapshot"
+    );
 
     let orphan_res_hist = conn.execute(
         "INSERT INTO hg_resolution_history
@@ -346,7 +386,10 @@ fn foreign_keys_reject_orphan_session_and_history_rows() {
          VALUES ('missing_space', 'rk:1', 'upsert', 'a', 'b', 'calls', 0.5, NULL, 'unreviewed', '2026-01-01T00:00:00Z')",
         [],
     );
-    assert!(orphan_res_hist.is_err(), "FK must reject orphan resolution history");
+    assert!(
+        orphan_res_hist.is_err(),
+        "FK must reject orphan resolution history"
+    );
 
     let orphan_ev_hist = conn.execute(
         "INSERT INTO hg_evidence_history
@@ -354,5 +397,8 @@ fn foreign_keys_reject_orphan_session_and_history_rows() {
          VALUES ('missing_space', 'ev:1', 'upsert', 'xiryu', 'a', NULL, 'observed', 'static_reach', 0.5, NULL, 'unreviewed', 's.xry', 1, '[]', '[]', NULL)",
         [],
     );
-    assert!(orphan_ev_hist.is_err(), "FK must reject orphan evidence history");
+    assert!(
+        orphan_ev_hist.is_err(),
+        "FK must reject orphan evidence history"
+    );
 }

@@ -175,7 +175,8 @@ impl SessionManager {
         let (seq, ()) =
             self.store
                 .session_update_branch(session_id, branch, |br, _cur_seq, raw| {
-                    let encoded = build_assert_payload(br, raw, &item_id, kind, payload, provenance)?;
+                    let encoded =
+                        build_assert_payload(br, raw, &item_id, kind, payload, provenance)?;
                     Ok::<_, RuntimeError>((encoded, format!("assert:{item_id}"), ()))
                 })?;
         Ok(seq)

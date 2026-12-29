@@ -228,7 +228,8 @@ fn decode_resolution_history_row(row: &Row<'_>) -> Result<ResolutionHistoryEntry
         .get(1)
         .map_err(|err| sql_err("res_hist.event_kind", err))?;
     let tuple: ResolutionTuple = (
-        row.get(2).map_err(|err| sql_err("res_hist.space_id", err))?,
+        row.get(2)
+            .map_err(|err| sql_err("res_hist.space_id", err))?,
         row.get(3).map_err(|err| sql_err("res_hist.key", err))?,
         row.get(4).map_err(|err| sql_err("res_hist.from", err))?,
         row.get(5).map_err(|err| sql_err("res_hist.target", err))?,
