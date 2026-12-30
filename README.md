@@ -163,31 +163,50 @@ objects rather than hidden implementation details.
 ## Release And Install
 
 The latest release is
-[`v0.8.0`](https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.8.0),
-which includes Darwin arm64 binaries for the `casegraphen` and `highergraphen`
-CLIs.
+[`v0.21.0`](https://github.com/CAPHTECH/higher-graphen/releases/tag/v0.21.0),
+which provides prebuilt `highergraphen` binaries for Linux (`x86_64`,
+`aarch64`), macOS Apple Silicon (`arm64`), and Windows (`x86_64`) along with
+`SHA256SUMS.txt`.
 
-The workspace crates are published on crates.io. Install the CLI surfaces with:
+### Install Prebuilt Binary (No Rust Required)
+
+On Linux (`x86_64`, `aarch64`) and macOS Apple Silicon (`arm64`), run
+[`scripts/install.sh`](scripts/install.sh):
 
 ```sh
-cargo install highergraphen-cli
-cargo install casegraphen
+curl -fsSL https://raw.githubusercontent.com/CAPHTECH/higher-graphen/main/scripts/install.sh | sh
+```
+
+The script verifies downloads against `SHA256SUMS.txt` and installs
+`highergraphen` to `~/.local/bin` by default. You can customize the install
+with environment variables:
+
+- `HIGHERGRAPHEN_INSTALL_DIR`: destination directory (default: `~/.local/bin`)
+- `HIGHERGRAPHEN_VERSION`: pin a specific release tag (e.g. `v0.21.0`)
+
+Windows `x86_64` zip archives are available directly on
+[GitHub Releases](https://github.com/CAPHTECH/higher-graphen/releases/latest).
+See [`docs/cli/highergraphen.md`](docs/cli/highergraphen.md) for full CLI and
+MCP setup details.
+
+### Install With Cargo Or Build From Source
+
+For Rust toolchains, install from crates.io or build from source:
+
+```sh
+cargo install highergraphen-cli --locked
+# Prebuilt binary via cargo-binstall (available once crates.io publishes binstall metadata)
+cargo binstall highergraphen-cli
 ```
 
 CaseGraphen now lives at
 [`CAPHTECH/casegraphen`](https://github.com/CAPHTECH/casegraphen); the crate
 name and `cargo install casegraphen` command remain valid.
 
-Library consumers can depend on the workspace crates directly, for example:
-
-```toml
-[dependencies]
-higher-graphen-core = "0.8.0"
-higher-graphen-runtime = "0.8.0"
-```
-
-The example workspace packages remain unpublished validation fixtures. To build
-locally from source, use Cargo from the repository root:
+Library consumers can depend on published workspace crates on crates.io (or pin
+the Git release tag `v0.21.0` directly). The example workspace packages remain
+unpublished validation fixtures. To build locally from source, use Cargo from
+the repository root:
 
 ```sh
 cargo build --workspace --release --locked
